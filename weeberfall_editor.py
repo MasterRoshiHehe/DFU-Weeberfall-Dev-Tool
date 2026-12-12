@@ -492,16 +492,18 @@ class Editor:
         self.flb = self._listbox(f, 6); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file()); Tip(self.flb, self.file_tip)
         olab(f, "Records").pack(anchor="w", pady=(6, 0))
         self.rlb = self._listbox(f, 6); self.rlb.bind("<<ListboxSelect>>", lambda e: self.pick_record()); Tip(self.rlb, self.rec_tip)
-        row = tk.Frame(f, bg=PANEL); row.pack(fill="x", pady=(4, 0))
-        for t, c in (("New", self.new_record), ("Copy", self.dup_record), ("Delete", self.del_record), ("▲", lambda: self.move(-1)), ("▼", lambda: self.move(1))):
+        row = tk.Frame(f, bg=PANEL)
+        for t, c in (("New NPC", self.new_npc_dialog), ("Copy", self.dup_record), ("Delete", self.del_record)):
             btn(row, t, c).pack(side="left", padx=(0, 3))
-        row2 = tk.Frame(f, bg=PANEL); row2.pack(fill="x", pady=(4, 0))
-        btn(row2, "Import PNGs…", self.import_pngs).pack(side="left")
-        btn(row2, "Export zip…", self.export_zip).pack(side="left", padx=(3, 0))
+        for t, c in (("▼", lambda: self.move(1)), ("▲", lambda: self.move(-1))):
+            btn(row, t, c).pack(side="right", padx=(3, 0))
+        row2 = tk.Frame(f, bg=PANEL)
+        bi = btn(row2, "Import…", self.import_pngs); bi.pack(side="left")
+        be = btn(row2, "Export…", self.export_zip); be.pack(side="left", padx=(3, 0))
+        Tip(bi, lambda e: "Import a folder of PNGs as new records"); Tip(be, lambda e: "Export a zip: FlatReplacements + .dfmod + portrait sounds")
         self.save_btn = btn(row2, "Save file", self.save_file, accent=True); self.save_btn.pack(side="right")
-        self.status = olab(f, "", fg=DIM, wraplength=310); self.status.pack(fill="x", pady=(4, 0))
+        self.status = olab(f, "", fg=DIM, wraplength=310)
         # buttons + status keep their room at the bottom; the two lists shrink instead
-        for w in (row, row2, self.status): w.pack_forget()
         top.pack_configure(side="top")
         self.status.pack(side="bottom", fill="x", pady=(4, 0), before=top)
         row2.pack(side="bottom", fill="x", pady=(4, 0), after=self.status)
@@ -1182,6 +1184,103 @@ class Editor:
         else:
             self.unc_index = self.index
         self.res = D.PortraitResolver(self.index, self.a2)
+
+    # ---------- New NPC: one dialog to drop the PNGs in, pick the vanilla NPC it replaces, numbers filled automatically
+    def next_free_record(self, f):
+        arch = f.archive or 69000
+        used = {x.get("ReplaceTextureRecord") for x in f.records if x.get("ReplaceTextureArchive") == arch}
+        used |= {int(m.group(1)) for (stem, ext) in self.index.files if ext == ".png"
+                 for m in [re.match(rf"^0*{arch}_(\d+)-0$", stem)] if m}
+        n = 0
+        while n in used: n += 1
+        return arch, n
+
+    def new_npc_dialog(self):
+        if not self.files: return messagebox.showinfo("New NPC", "Load the NPCFR folder first (Folders…).")
+        d = tk.Toplevel(self.cv, bg=PANEL, padx=12, pady=10); d.title("New NPC"); d.transient(self.cv.winfo_toplevel())
+        st = dict(sprite=[], portrait=[])
+        names = [f.name for f in self.files]
+        fvar = tk.StringVar(value=self.files[self.fi].name if self.fi is not None else names[0])
+        lab(d, "Faction / category file").grid(row=0, column=0, sticky="w")
+        ttk.Combobox(d, textvariable=fvar, values=names, state="readonly", width=40, style="Stone.TCombobox").grid(row=0, column=1, sticky="ew", pady=2)
+        lab(d, "Replaces vanilla NPC").grid(row=1, column=0, sticky="w")
+        ovar = tk.StringVar()
+        ocb = ttk.Combobox(d, textvariable=ovar, width=40, style="Stone.TCombobox"); ocb.grid(row=1, column=1, sticky="ew", pady=2)
+        lab(d, "Description").grid(row=2, column=0, sticky="w")
+        dvar = tk.StringVar(); tk.Entry(d, textvariable=dvar, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2).grid(row=2, column=1, sticky="ew", pady=2)
+        zones = {}
+        for row, (k, text) in enumerate((("sprite", "Sprite PNGs (frames, in name order)"), ("portrait", "Portrait PNGs (neutral idle frames)")), start=3):
+            z = tk.Label(d, text=f"{text}\n\ndrop files here or click to browse", bg=BG, fg=DIM, relief="sunken", bd=2, height=5, wraplength=420)
+            z.grid(row=row, column=0, columnspan=2, sticky="ew", pady=4); zones[k] = z
+        info = lab(d, "", fg=TEXT, wraplength=460, justify="left"); info.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 6))
+        d.columnconfigure(1, weight=1)
+
+        def originals():
+            f = self.files[names.index(fvar.get())]; seen = {}
+            for x in f.records + [y for g in self.files for y in g.records]:
+                ta, tr = x.get("TextureArchive"), x.get("TextureRecord")
+                if isinstance(ta, int) and isinstance(tr, int) and (ta, tr) not in seen:
+                    cap = self.a2.caption(ta, tr) if self.a2.ok else ""
+                    seen[(ta, tr)] = f"{ta}_{tr}" + (f" - {cap}" if cap else (f" - {x.get('Description')}" if x.get("Description") else ""))
+            return list(seen.values())
+
+        def update(*a):
+            f = self.files[names.index(fvar.get())]; arch, rec = self.next_free_record(f)
+            ocb.config(values=originals())
+            fp = arch * 100 + rec
+            for k, z in zones.items():
+                n = len(st[k])
+                z.config(fg=FG if n else DIM, text=(f"{n} file(s): " + ", ".join(Path(p).name for p in st[k][:4]) + (" ..." if n > 4 else "")) if n
+                         else z.cget("text") if "drop files" in z.cget("text") else z.cget("text"))
+            o = D.parse_label(ovar.get().split("_")[0]) if ovar.get() else None
+            info.config(text=f"New record: {arch}_{rec} (sprite {arch}_{rec}-0.png ...), Portrait ID {fp}"
+                             + (f", replaces {ovar.get().split(' - ')[0]}" if o is not None else ", pick the NPC it replaces"))
+            return f, arch, rec, fp
+
+        def add(k, paths):
+            ps = []
+            for p in paths:
+                p = Path(p)
+                if p.is_dir(): ps += [q for q in p.iterdir() if q.suffix.lower() == ".png"]
+                elif p.suffix.lower() == ".png": ps.append(p)
+            st[k] = sorted(ps, key=self._natural); update()
+
+        for k, z in zones.items():
+            z.bind("<Button-1>", lambda e, k=k: add(k, filedialog.askopenfilenames(parent=d, filetypes=[("PNG", "*.png")])))
+            if self.dnd_ok:
+                import tkinterdnd2
+                z.drop_target_register(tkinterdnd2.DND_FILES)
+                z.dnd_bind("<<Drop>>", lambda e, k=k: (add(k, self.app.tk.splitlist(e.data)), e.action)[1])
+        fvar.trace_add("write", update); ovar.trace_add("write", update); update()
+
+        def create():
+            f, arch, rec, fp = update()
+            m = re.match(r"\s*(\d+)_(\d+)", ovar.get())
+            if not m: return messagebox.showinfo("New NPC", "Pick (or type, e.g. 182_24) the vanilla NPC it replaces.", parent=d)
+            if not st["sprite"]: return messagebox.showinfo("New NPC", "Drop the sprite PNG(s) first.", parent=d)
+            tex = self.weeb_textures()
+            if not tex: return
+            ta, tr = int(m.group(1)), int(m.group(2))
+            tmpl = next((x for x in f.records if x.get("TextureArchive") == ta and x.get("TextureRecord") == tr), None) or \
+                   next((x for x in f.records), None) or NEW_RECORD
+            r = json.loads(json.dumps(tmpl))
+            for k2, v in (("TextureArchive", ta), ("TextureRecord", tr), ("ReplaceTextureArchive", arch), ("ReplaceTextureRecord", rec),
+                          ("FlatPortrait", fp), ("Description", dvar.get().strip()), ("FlatTextureName", "-1")):
+                N.set_field(r, k2, v)
+            for k2 in ("Width", "Height"): r.pop(k2, None)
+            r["UseExactDimensions"] = False
+            N.set_field(r, "Replacement", N.replacement_label(r))
+            for i, p in enumerate(st["sprite"]): shutil.copyfile(p, tex / f"{arch:03d}_{rec}-{i}.png")
+            if st["portrait"]:
+                cr = next((q for q in tex.iterdir() if q.is_dir() and q.name.lower() == "cifrci"), None) or tex / "CifRci"
+                cr.mkdir(parents=True, exist_ok=True)
+                for i, p in enumerate(st["portrait"]): shutil.copyfile(p, cr / f"TFAC00I0.RCI_{fp}-{i}.png")
+            f.records.append(r); f.dirty = True; d.destroy()
+            self.reload_index_only(); self.select_file(self.files.index(f)); self.fill_files(); self.fill_records(); self.select_rec(len(f.records) - 1)
+            self.say(f"New NPC {arch}_{rec} added to {f.name} (not saved yet). Fill in the rest on the right, then Save file.")
+
+        b = tk.Frame(d, bg=PANEL); b.grid(row=6, column=0, columnspan=2, sticky="e")
+        btn(b, "Cancel", d.destroy).pack(side="right", padx=(4, 0)); btn(b, "Create", create, accent=True).pack(side="right")
 
     # ---------- filter: show only records that can appear in a region / building type / faction, or contain a text
     ANY_REGION, ANY_BT, ANY_FAC = "Any region", "Any building", "Any faction"

@@ -3,8 +3,8 @@
 Ideas from Glarthon. Not built yet: wait until the current version has been tested and they say go.
 
 - [x] Double-click a sprite or portrait to open it in the default image editor; the GUI reloads it when the file is saved.
-- [ ] "New NPC" button: opens a blank record page; drag & drop the PNGs (sprite frames, portraits) in, choose the vanilla NPC it replaces, and the name/numbers are set automatically from the next free index in the chosen faction file (archive_record, Portrait ID, label).
-- [ ] Auto-pair sprites and portraits by the naming rule: sprite `69xxx_R-F.png` <-> portrait `TFAC00I0.RCI_{69xxx*100+R}-0.png` in CifRci (reserved banks: 69000+ PNG archives, 6900000+ portrait IDs).
+- [x] "New NPC" button: opens a blank record page; drag & drop the PNGs (sprite frames, portraits) in, choose the vanilla NPC it replaces, and the name/numbers are set automatically from the next free index in the chosen faction file (archive_record, Portrait ID, label).
+- [x] Auto-pair sprites and portraits by the naming rule: sprite `69xxx_R-F.png` <-> portrait `TFAC00I0.RCI_{69xxx*100+R}-0.png` in CifRci (reserved banks: 69000+ PNG archives, 6900000+ portrait IDs).
 - [ ] Open an existing .dfmod (e.g. Weeberfall's) directly: unpack to a chosen workspace folder, edit, save back into the .dfmod. Parts only Unity can build (DLLs, prefabs) stay untouched.
 - [x] Export to a zip with the FlatReplacements folder, the mod (.dfmod) and Sound if needed.
 - [ ] Weeberfall patches for other mods (e.g. Redguards of Hammerfell): load other .dfmod files, view them on their own or merged into the file overview, read any NPCFR they carry, change those records to Weeberfall content, export as a patch.
