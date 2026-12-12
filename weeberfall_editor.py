@@ -495,8 +495,8 @@ class Editor:
                                  finfo=CText(self.cv, width=300, fill=FG), pinfo=CText(self.cv, width=200, fill=FG))
             self.views[k]["title"].config(text=title)
         # small variant boxes next to each portrait: rows Up / Down (_Low), columns Neutral / Happy / Angry
-        self.variants = {k: [] for k in ("orig", "repl")}; self._var_imgs = {}
-        for k in ("orig", "repl"):
+        self.variants = {"repl": []}; self._var_imgs = {}
+        for k in ("repl",):
             for low in (False, True):
                 for mood in ("", "_Hap", "_Ang"):
                     bgi = self.cv.create_rectangle(0, 0, 1, 1, fill="#1a1612", outline="#000000", width=1, tags=("edview", "var"))
@@ -504,7 +504,8 @@ class Editor:
                     for it in (bgi, im):
                         self.cv.tag_bind(it, "<Button-1>", lambda e, l=low, m=mood: self.pick_variant(l, m))
                     self.variants[k].append(dict(low=low, mood=mood, bg=bgi, im=im))
-        self.var_head = CText(self.cv, width=200, fill=DIM)
+        self.var_labels = {t: CText(self.cv, width=120, fill=TEXT) for t in ("Neutral", "Happy", "Angry", "Up", "Down")}
+        for t, c in self.var_labels.items(): c.config(text=t)
         self.mid = tk.Frame(self.cv, bg=PANEL); f = skin(self.mid, inner_pad=2)
         r2 = tk.Frame(f, bg=PANEL); r2.pack(anchor="center")
         for t, res in (("Greeting", "_Grt"), ("Win", "_Win"), ("Lose", "_Los")):
@@ -524,7 +525,7 @@ class Editor:
         """Fill the variant boxes: first idle frame of each Up/Down x mood state. A state without its own files
         (falls back like the game) is dimmed; the state being previewed gets a yellow outline."""
         cur = (self.low.get(), self.mood.get()); t = getattr(self, "_var_t", 32)
-        for k in ("orig", "repl"):
+        for k in self.variants:
             rec = self.views[k]["rec"]
             for v in self.variants[k]:
                 sel = (v["low"], v["mood"]) == cur
@@ -630,12 +631,13 @@ class Editor:
         lx, rx = pw["l"], W - pw["r"]
         self.mid.update_idletasks(); ch, cw = self.mid.winfo_reqheight(), self.mid.winfo_reqwidth()
         mw = rx - lx; plat = art.get("Platform")
-        # bottom tray: [portrait][variants]  controls  [variants][portrait]
-        side = (mw - cw - 40) / 2
-        ps = int(max(56, min(130, H * 0.14, (side - 52) / 2.08)))   # portrait size; frame = ps + 36
-        vt = int(max(22, ps * 0.36))                                  # variant box size
+        # bottom tray: [original portrait]  variant grid + controls  [replacement portrait]
+        vt = int(max(30, min(52, H * 0.055)))                           # variant box size
+        gw, gh = 44 + 3 * (vt + 22), 18 + 2 * (vt + 4)                  # grid incl. labels
+        center_w, center_h = max(cw, gw), gh + 6 + ch
+        ps = int(max(80, min(170, H * 0.19, (mw - center_w - 40) / 2 - 40)))   # portrait size; frame = ps + 36
         fs = ps + 36
-        th_ = int(max(fs + 8, ch + 8, 2 * (vt + 3) + 40) + 42); ttop = H - th_
+        th_ = int(max(fs + 30, center_h + 8) + 40); ttop = H - th_
         tray = art.get("tray")
         ratio = (plat.height / plat.width) if plat else 0.58
         pwid = int(min(mw / 2 * 0.86, H * 0.22 / ratio)); ph = int(pwid * ratio)
@@ -646,7 +648,7 @@ class Editor:
             for x in cx.values(): bg.alpha_composite(pim, (int(x - pwid / 2), ptop))
         if tray is not None:      # tray in front of the platform steps
             bg.alpha_composite(self.nine(tray, mw + 40, th_, 22, 21, 21, 21), (lx - 20, ttop))
-        self._tray = dict(ps=ps, vt=vt, fs=fs, th=th_)
+        self._tray = dict(ps=ps, vt=vt, fs=fs, th=th_, gw=gw, gh=gh, ch=ch)
         self.geo = dict(lx=lx, rx=rx, cx=cx, foot=ptop + ph * self.PLATFORM_STAND, ptop=ptop, pbot=pbot, pwid=pwid, ch=ch, ttop=ttop)
         return bg.convert("RGB")
 
@@ -670,9 +672,9 @@ class Editor:
         lx, rx = max(260, g["lx"]), min(W - 280, g["rx"])
         self.cv.coords(self.wins[self.left], 0, top); self.cv.itemconfig(self.wins[self.left], width=lx, height=H - top)
         self.cv.coords(self.wins[self.right], rx, 0); self.cv.itemconfig(self.wins[self.right], width=W - rx, height=H)
-        T = self._tray; ps, vt, fs, th = T["ps"], T["vt"], T["fs"], T["th"]
-        mx = (g["lx"] + g["rx"]) / 2; cy = g["ttop"] + th / 2 + 1
-        self.cv.coords(self.wins[self.mid], mx, cy); self.cv.itemconfig(self.wins[self.mid], anchor="center")
+        T = self._tray; ps, vt, fs, th, gw, gh, ch = T["ps"], T["vt"], T["fs"], T["th"], T["gw"], T["gh"], T["ch"]
+        mx = (g["lx"] + g["rx"]) / 2; top_in = g["ttop"] + 22; bot_in = g["ttop"] + th - 20
+        cy = (top_in + bot_in) / 2 - 8
         if getattr(self, "_pf_size", None) != fs:
             self._pf_size = fs
             try:
@@ -683,25 +685,27 @@ class Editor:
         self._var_t = vt; sprite_top = 46
         for k in ("orig", "repl"):
             V = self.views[k]; sgn = 1 if k == "orig" else -1
-            edge = g["lx"] + 8 if k == "orig" else g["rx"] - 8
+            edge = g["lx"] + 10 if k == "orig" else g["rx"] - 10
             px_ = edge + sgn * fs / 2
             self.cv.coords(self.pframes[0 if k == "orig" else 1], px_, cy)
             V["portrait"].set_box(px_, cy, ps, ps)
-            gx0 = edge + sgn * (fs + 8)             # inner edge of the portrait frame -> variant grid
-            gy0 = cy - fs / 2 + 6
-            for i, v in enumerate(self.variants[k]):
-                row, col = divmod(i, 3)
-                x0 = gx0 + (col * (vt + 3) if k == "orig" else -(3 - col) * (vt + 3))
-                y0 = gy0 + row * (vt + 3)
-                self.cv.coords(v["bg"], x0, y0, x0 + vt, y0 + vt); self.cv.coords(v["im"], x0 + vt / 2, y0 + vt / 2)
-            gcx = gx0 + sgn * (3 * (vt + 3)) / 2
-            V["pinfo"].place(gcx, gy0 + 2 * (vt + 3) + 2, "n", int(3 * (vt + 3) + 30))
+            V["pinfo"].place(px_, cy + fs / 2 + 1, "n", fs + 40)
             x = g["cx"][k]
             V["title"].place(x, 30, "s", 300)
             V["flat"].set_box(x, g["foot"], (g["rx"] - g["lx"]) / 2 * 0.9, max(60, g["foot"] - sprite_top))
             V["finfo"].place(x, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.55, "n", int(g["pwid"] * 1.05))
-        self.var_head.place(mx, g["ttop"] + 18, "n", 300)
-        self.var_head.config(text="")
+        # replacement's Up/Down x mood grid, labelled, centred above the controls
+        gx0 = mx - gw / 2 + 44; gy0 = top_in + 16
+        cwid = vt + 22
+        for i, t in enumerate(("Neutral", "Happy", "Angry")):
+            self.var_labels[t].place(gx0 + i * cwid + cwid / 2, gy0 - 16, "n", cwid + 10)
+        for j, t in enumerate(("Up", "Down")):
+            self.var_labels[t].place(gx0 - 24, gy0 + j * (vt + 4) + vt / 2 - 7, "n", 50)
+        for i, v in enumerate(self.variants["repl"]):
+            row, col = divmod(i, 3)
+            x0 = gx0 + col * cwid + 11; y0 = gy0 + row * (vt + 4)
+            self.cv.coords(v["bg"], x0, y0, x0 + vt, y0 + vt); self.cv.coords(v["im"], x0 + vt / 2, y0 + vt / 2)
+        self.cv.coords(self.wins[self.mid], mx, gy0 + gh - 16 + 4); self.cv.itemconfig(self.wins[self.mid], anchor="n")
         self.fit_world()
         self.draw_variants()
         self.repaint()
@@ -1081,47 +1085,53 @@ class Editor:
         self.draw_variants()
 
     def world_size(self, r, k, a, rec, ta, tr, frames):
-        """In-game size used to scale the preview so both NPCs are shown at the same scale.
-        Exact dimensions (Width/Height) win; else the vanilla NPC's billboard size (arena2) times the sprite's XML
-        scaleX/scaleY, keeping the PNG's proportions (height decides). Without arena2: PNG size, and 320x320 sprites
-        (sitting characters) count as 0.6 tall."""
-        self._tall = getattr(self, "_tall", {}); self._tall[k] = 1.0
+        """In-game size in world units, following NPC Flat Replacer (numidium/dfu-mods ReplacementBillboard.SetMaterial)
+        for records that use ReplaceTextureArchive/Record:
+          1. Width or Height not 0  -> exactly Width x Height (UseExactDimensions ignored)
+          2. UseExactDimensions off -> the replaced vanilla NPC's billboard size (TextureArchive/Record)
+          3. UseExactDimensions on  -> the PNG's pixel size x 0.025
+        then times the replacement's XML scaleX/scaleY (DFU sets transform.localScale; when the replacement has no XML
+        the original's scale stays). The PNG is stretched to that box, like in game."""
         if not frames: return None, "-"
         pw, ph = frames[0].size
-        if k == "repl" and r.get("UseExactDimensions") is True:
-            W, H = r.get("Width"), r.get("Height")
-            if isinstance(W, (int, float)) and isinstance(H, (int, float)) and W > 0 and H > 0:
-                return (float(W), float(H)), f"{float(W):.2f}x{float(H):.2f} (exact dimensions)"
-        xp = self.index.get(f"{a}_{rec}-0", ".xml") or self.index.get(f"{a:03d}_{rec}-0", ".xml")
-        sc = D.read_xml_scale(xp) if xp else None
+        def xml(a_, r_):
+            if a_ is None or r_ is None: return None
+            xp = self.index.get(f"{a_}_{r_}-0", ".xml") or self.index.get(f"{a_:03d}_{r_}-0", ".xml")
+            return D.read_xml_scale(xp) if xp else None
+        sc, note = xml(a, rec), ""
+        if k == "repl" and not sc and (ta, tr) != (a, rec):
+            sc = xml(ta, tr); note = " of original" if sc else ""
         sx, sy = sc or (1.0, 1.0)
+        xs = f" x XML{note} {sx:g}/{sy:g}" if sc else ""
+        num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+        if k == "repl":
+            W, H = num(r.get("Width")), num(r.get("Height"))
+            if W > 0 or H > 0:
+                w, h = max(W, 0.01) * sx, max(H, 0.01) * sy
+                warn = "  ! Width or Height is 0" if W <= 0 or H <= 0 else ""
+                return (w, h), f"{w:.2f}x{h:.2f} (Width/Height {W:g}x{H:g}{xs}){warn}"
+            if r.get("UseExactDimensions") is True:
+                w, h = pw * 0.025 * sx, ph * 0.025 * sy
+                return (w, h), f"{w:.2f}x{h:.2f} (exact: PNG {pw}x{ph}px{xs})"
         base = self.a2.flat_size(ta, tr) if (ta is not None and tr is not None) else None
-        tall = ph / 320 if ph > 320 else 1.0     # Weeberfall rule: 320 px = one character; taller sprites (pole dancers) add height above
-        self._tall[k] = tall
-        if tall > 1 and sc:                      # the 320 px rule decides their size; their XML stretch is shown but not applied
-            sc_note = f" XML {sx:g}/{sy:g} not applied"; sx = sy = 1.0; sc = None
-        else:
-            sc_note = ""
-        if base:                                  # world units, like NPCFR Width/Height (MeshReader.GlobalScale 0.025 per pixel)
-            h = base[1] * 0.025 * sy * tall; w = h * pw / ph * (sx / sy if sy else 1)
-            return (w, h), f"{w:.2f}x{h:.2f} (vanilla {ta}_{tr} {base[0]}x{base[1]}px" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (f", {ph}px = {tall:.2f} chars tall{sc_note})" if tall > 1 else ")")
-        f = 0.6 if (pw, ph) == (320, 320) else 1.0
-        u = 1.9 / 320                             # no arena2: a 320 px character ~ a vanilla NPC (about 76 px = 1.9 units)
-        w, h = pw * sx * f * u, ph * sy * f * u
-        return (w, h), (f"{w:.2f}x{h:.2f}, PNG size" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (" x0.6 (sitting)" if f < 1 else "")
-                        + (f", {ph}px = {tall:.2f} chars tall{sc_note}" if tall > 1 else "") + " (no arena2)")
+        if base:
+            w, h = base[0] * 0.025 * sx, base[1] * 0.025 * sy
+            what = "size of vanilla" if k == "repl" else "vanilla"
+            return (w, h), f"{w:.2f}x{h:.2f} ({what} {ta}_{tr} {base[0]}x{base[1]}px{xs})"
+        h = 1.9 * sy; w = 1.9 * pw / ph * sx       # no arena2: vanilla size unknown, a typical human is ~1.9 units tall
+        return (w, h), f"{w:.2f}x{h:.2f} (guess, set arena2 for the vanilla size{xs})"
+
+    VIEW_UNITS = 2.6     # world units shown in the sprite box height (a vanilla human is about 1.9)
 
     def fit_world(self):
-        """One pixels-per-unit for both sprites: the taller one fills its box."""
+        """One fixed pixels-per-unit for every record, so sizes compare between records too. Only if a sprite would not
+        fit under the window top (very tall ones) does the scale shrink."""
         boxes = [(self.views[k]["flat"]) for k in ("orig", "repl")]
-        tall = getattr(self, "_tall", {})
         ppu = None
-        for k, p in zip(("orig", "repl"), boxes):
-            if p.world:
-                _, foot, bw, bh = p.box; t = tall.get(k, 1.0)
-                # the character (one 320 px unit) fills the box; extra height (a pole) may rise above it up to the window top
-                q = min(bh / (p.world[1] / t), (foot - 4) / p.world[1], bw / p.world[0])
-                ppu = q if ppu is None else min(ppu, q)
+        for p in boxes:
+            _, foot, bw, bh = p.box; q = bh / self.VIEW_UNITS
+            if p.world: q = min(q, (foot - 4) / p.world[1], bw / p.world[0])
+            ppu = q if ppu is None else min(ppu, q)
         for p in boxes:
             p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
 
