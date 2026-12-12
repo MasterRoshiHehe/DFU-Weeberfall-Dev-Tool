@@ -852,7 +852,8 @@ class Editor:
         f.dirty = True; self.fill_files()
         self.rlb.delete(self.ri); self.rlb.insert(self.ri, self.rec_label(self.ri, r)); self.rlb.selection_set(self.ri)
         self.show_msgs()
-        if key in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait"):
+        if key in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait",
+                   "Width", "Height", "UseExactDimensions"):
             if self._prev_job: self.cv.after_cancel(self._prev_job)
             self._prev_job = self.cv.after(350, self.refresh_preview)
 
