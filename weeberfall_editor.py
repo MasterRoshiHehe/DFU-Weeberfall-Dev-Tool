@@ -823,6 +823,7 @@ class Editor:
         if self.files: self.flb.selection_set(0); self.pick_file()
 
     def fill_files(self):
+        ytop = self.flb.yview()[0]
         self.flb.delete(0, "end"); act = self.filter_active(); self.fmap = []
         view = self.view.get()
         for fi, f in enumerate(self.files):
@@ -837,6 +838,7 @@ class Editor:
             if f.error or any(l == "error" for l, _, _ in iss): self.flb.itemconfig("end", fg=WARN_LIGHT)
             elif iss: self.flb.itemconfig("end", fg=WARN_SOFT)
         if self.fi in self.fmap: self.flb.selection_set(self.fmap.index(self.fi))
+        self.flb.yview_moveto(ytop)          # keep the scroll position when the list is rebuilt
 
     def issues(self, r, f=None):
         f = f or (self.files[self.fi] if self.fi is not None else None)
@@ -915,6 +917,8 @@ class Editor:
         return f"{i + 1}. {r.get('Description') or r.get('Replacement') or N.replacement_label(r)}"
 
     def fill_records(self):
+        same = getattr(self, "_rlb_fi", None) == self.fi; ytop = self.rlb.yview()[0] if same else 0.0
+        self._rlb_fi = self.fi
         self.rlb.delete(0, "end"); self.rmap = []
         if self.fi is None: return
         act = self.filter_active()
@@ -925,6 +929,7 @@ class Editor:
             iss = self.issues(r)
             if any(l == "error" for l, _, _ in iss): self.rlb.itemconfig("end", fg=WARN_LIGHT)
             elif iss: self.rlb.itemconfig("end", fg=WARN_SOFT)
+        self.rlb.yview_moveto(ytop)
 
     def pick_file(self):
         s = self.flb.curselection()
@@ -1519,11 +1524,12 @@ class Editor:
         self._flt_job = None
         if not self.files: return
         self.fill_files()
+        if self.fi in self.fmap: self.flb.see(self.fmap.index(self.fi))
         if self.fi not in self.fmap:
             self.fi = self.fmap[0] if self.fmap else None
             if self.fi is not None: self.flb.selection_set(0)
         self.fill_records()
-        if self.ri in self.rmap: self.rlb.selection_set(self.rmap.index(self.ri)); self.rlb.see(self.rmap.index(self.ri))
+        if self.ri in self.rmap: self.rlb.selection_set(self.rmap.index(self.ri))
         elif self.rmap: self.rlb.selection_set(0); self.pick_record()
         if self.filter_active():
             n = sum(1 for i in self.fmap for r in self.files[i].records if self.rec_matches(r))
