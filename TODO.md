@@ -3,12 +3,12 @@
 Ideas from Glarthon. Not built yet: wait until the current version has been tested and they say go.
 
 - [x] Double-click a sprite or portrait to open it in the default image editor; the GUI reloads it when the file is saved.
-- [ ] Drag PNGs from Explorer into a "Replacer" slot to start a new record.
+- [ ] "New NPC" button: opens a blank record page; drag & drop the PNGs (sprite frames, portraits) in, choose the vanilla NPC it replaces, and the name/numbers are set automatically from the next free index in the chosen faction file (archive_record, Portrait ID, label).
 - [ ] Auto-pair sprites and portraits by the naming rule: sprite `69xxx_R-F.png` <-> portrait `TFAC00I0.RCI_{69xxx*100+R}-0.png` in CifRci (reserved banks: 69000+ PNG archives, 6900000+ portrait IDs).
 - [ ] Open an existing .dfmod (e.g. Weeberfall's) directly: unpack to a chosen workspace folder, edit, save back into the .dfmod. Parts only Unity can build (DLLs, prefabs) stay untouched.
 - [x] Export to a zip with the FlatReplacements folder, the mod (.dfmod) and Sound if needed.
 - [ ] Weeberfall patches for other mods (e.g. Redguards of Hammerfell): load other .dfmod files, view them on their own or merged into the file overview, read any NPCFR they carry, change those records to Weeberfall content, export as a patch.
 - [x] Filter/sort the left lists by JSON values across all files, e.g. every record that can spawn or be replaced in a region (Orsinium), every shopkeeper of a building type (alchemists selling potions), every record for guild halls (faction / building type), etc.
 - [ ] Sync with the real DFU load order for the category views (interior/location mods change which NPCs spawn where). Plan: a small DFU report mod adds a console command that walks every region/location/block through the game's own loading (so mod overrides of RMB/RDB blocks, buildings and locations are applied) and writes one JSON: load order + hash, and per location/building: region, building type, quality, faction, every NPC flat (archive/record). The editor imports the newest report, runs the NPCFR match rules on it (which record would replace each flat), and warns when the current load order no longer matches the report.
-- [ ] Censored/uncensored toggle: when a sprite (or portrait) exists in both the uncensored mod and the censored patch (WeeberfallSFW), flip the preview between the two versions, and flag differences (frame count, PNG size, XML scale) so the censor patch matches the uncensored settings exactly.
+- [x] Censored/uncensored toggle: when a sprite (or portrait) exists in both the uncensored mod and the censored patch (WeeberfallSFW), flip the preview between the two versions, and flag differences (frame count, PNG size, XML scale) so the censor patch matches the uncensored settings exactly.
 - [x] "Fit" button: set the record's Width/Height from the replacement PNG's aspect ratio (320 px baseline = the replaced NPC's height).

@@ -450,6 +450,8 @@ class Editor:
         self.streaming_dir = tk.StringVar(value=cfg.get("streaming", ""))
         wd = cfg.get("weeb") or (WEEB_DEFAULT if Path(WEEB_DEFAULT).is_dir() else "")
         self.weeb_dir = tk.StringVar(value=wd)
+        self.sfw_dir = tk.StringVar(value=cfg.get("sfw", "")); self.censored = tk.BooleanVar(value=bool(cfg.get("censored", False)))
+        self.sfw_index = None; self._size_cache = {}; self._iss_cache = {}
         self.files = []; self.fi = None; self.ri = None; self.fmap = []; self.rmap = []; self._loading = False; self._prev_job = None
         self.index = D.AssetIndex([]); self.a2 = D.Arena2(None); self.res = D.PortraitResolver(self.index, self.a2)
         self.low = tk.BooleanVar(value=False); self.mood = tk.StringVar(value=""); self.sound = tk.BooleanVar(value=True)
@@ -542,6 +544,9 @@ class Editor:
         r4 = tk.Frame(f, bg=PANEL); r4.pack(anchor="center", pady=(4, 0))
         OCheck(r4, "Sound", self.sound).pack(side="left", padx=(0, 6))
         btn(r4, "Portrait files…", self.coverage_dialog).pack(side="left")
+        cc = OCheck(r4, "Censored", self.censored, command=self.toggle_censored); cc.pack(side="left", padx=(6, 0))
+        Tip(cc, lambda e: "Show the censor patch's version of sprites/portraits where it has one (set its folder under Folders…). "
+                          "Differences in frame count or PNG size between the two versions are flagged as problems.")
         olab(f, "Original NPC from:").pack(anchor="center", pady=(6, 0))
         r3 = tk.Frame(f, bg=PANEL); r3.pack(anchor="center")
         self._radio(r3, "Weeberfall mod", self.orig_src, "weeb")
@@ -764,7 +769,8 @@ class Editor:
         rows = (("NPCFR FlatReplacements folder (the JSON files)", self.npcfr_dir),
                 ("Weeberfall mod folder (its sprites + CifRci portraits are used for the original NPCs)", self.weeb_dir),
                 ("Daggerfall arena2 folder (only for 'Vanilla Daggerfall' originals, optional)", self.arena2_dir),
-                ("DFU StreamingAssets folder (loose Textures/Sound, optional)", self.streaming_dir))
+                ("DFU StreamingAssets folder (loose Textures/Sound, optional)", self.streaming_dir),
+                ("Censor patch folder (e.g. WeeberfallSFW; for the Censored toggle, optional)", self.sfw_dir))
         for text, var in rows:
             lab(d, text).pack(anchor="w")
             r = tk.Frame(d, bg=PANEL); r.pack(fill="x", pady=(2, 8))
@@ -775,7 +781,8 @@ class Editor:
 
     def save_cfg(self):
         self.app.cfg.update(npcfr=self.npcfr_dir.get(), arena2=self.arena2_dir.get(), streaming=self.streaming_dir.get(),
-                            weeb=self.weeb_dir.get(), orig_src=self.orig_src.get())
+                            weeb=self.weeb_dir.get(), orig_src=self.orig_src.get(), sfw=self.sfw_dir.get(),
+                            censored=self.censored.get())
         self.app.store_cfg()
 
     def reload(self):
@@ -787,7 +794,7 @@ class Editor:
         if npc and npc.is_dir() and npc.name.lower() != "flatreplacements" and (npc / "FlatReplacements").is_dir():
             npc = npc / "FlatReplacements"
         self.status.config(text="Scanning folders…"); self.cv.update_idletasks()
-        self.index = D.AssetIndex(roots); self.a2 = D.Arena2(self.arena2_dir.get()); self.res = D.PortraitResolver(self.index, self.a2)
+        self.a2 = D.Arena2(self.arena2_dir.get()); self.reload_index_only()
         self.files = [N.NpcFile(p) for p in sorted(npc.glob("*.json"))] if npc and npc.is_dir() else []
         cats = sorted({r.get("Category") for f in self.files for r in f.records if r.get("Category")})
         self.w["Category"]["widget"].config(values=cats)
@@ -817,7 +824,40 @@ class Editor:
 
     def issues(self, r, f=None):
         f = f or (self.files[self.fi] if self.fi is not None else None)
-        return N.record_issues(r, f.archive if f else None, self.index, self.res)
+        key = json.dumps(r, sort_keys=True, default=str) + f"|{f.archive if f else None}"
+        c = self._iss_cache.get(id(r))
+        if c and c[0] == key: return c[1]
+        res = N.record_issues(r, f.archive if f else None, self.index, self.res) + self.censor_issues(r)
+        self._iss_cache[id(r)] = (key, res); return res
+
+    def png_size(self, p):
+        try: m = p.stat().st_mtime
+        except OSError: return None
+        k = (str(p), m)
+        if k not in self._size_cache:
+            try:
+                with Image.open(p) as im: self._size_cache[k] = im.size
+            except Exception: self._size_cache[k] = None
+        return self._size_cache[k]
+
+    def censor_issues(self, r):
+        """Where the censor patch has its own version of this record's sprite / portrait files, they should match the
+        uncensored ones in frame count and PNG size."""
+        sfw, unc = self.sfw_index, getattr(self, "unc_index", None)
+        if sfw is None or unc is None: return []
+        out = []; ra, rr, fp = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait")
+        bases = []
+        if isinstance(ra, int) and isinstance(rr, int): bases.append(("ReplaceTextureRecord", f"{ra:03d}_{rr}", f"sprite {ra}_{rr}"))
+        if isinstance(fp, int) and fp > 502:
+            stems = self.sfw_pbases.get(fp, ())
+            bases += [("FlatPortrait", b, "portrait " + b.split("_", 1)[1]) for b in sorted(stems)]
+        for key, b, what in bases:
+            cf, uf = sfw.frames(b), unc.frames(b)
+            if not cf or not uf: continue
+            if len(cf) != len(uf): out.append(("warn", key, f"censored {what}: {len(cf)} frame(s), uncensored has {len(uf)}"))
+            cs, us = self.png_size(cf[0]), self.png_size(uf[0])
+            if cs and us and cs != us: out.append(("warn", key, f"censored {what}: {cs[0]}x{cs[1]}px, uncensored is {us[0]}x{us[1]}px"))
+        return out
 
     def file_tip(self, e):
         if not self.files: return ""
@@ -1104,9 +1144,22 @@ class Editor:
         self.reload_index_only()
         self.select_rec(len(f.records) - len(new))
 
+    def sfw_roots(self):
+        w = Path(self.sfw_dir.get()) if self.sfw_dir.get() else None
+        if not w or not w.is_dir(): return []
+        return [w / n for n in ("Textures", "Sound") if (w / n).is_dir()] or [w]
+
+    def toggle_censored(self):
+        if self.censored.get() and not self.sfw_roots():
+            self.censored.set(False)
+            return messagebox.showinfo("Censored", "Set the censor patch folder (e.g. WeeberfallSFW) under Folders… first.")
+        self.save_cfg_soon(); self.reload_index_only(); self.refresh_preview()
+        self.say("Showing the censored versions where the patch has one." if self.censored.get() else "Showing the uncensored versions.")
+
     def index_roots(self):
-        """Weeberfall mod first (only its Textures/Sound, not backups), then StreamingAssets, then the packer's Mods folder."""
-        roots = []
+        """(Censored on: the censor patch first.) Weeberfall mod (only its Textures/Sound, not backups), then StreamingAssets,
+        then the packer's Mods folder."""
+        roots = list(self.sfw_roots()) if self.censored.get() else []
         w = Path(self.weeb_dir.get()) if self.weeb_dir.get() else None
         if w and w.is_dir():
             sub = [w / n for n in ("Textures", "Sound") if (w / n).is_dir()]
@@ -1117,6 +1170,17 @@ class Editor:
 
     def reload_index_only(self):
         self.index = D.AssetIndex(self.index_roots())
+        self._iss_cache = {}
+        sr = self.sfw_roots(); self.sfw_index = D.AssetIndex(sr) if sr else None
+        self.sfw_pbases = {}
+        if self.sfw_index:
+            for stem, ext in self.sfw_index.files:
+                m = re.match(r"^(?:chld00i0\.rci|faces\.cif|tfac00i0\.rci)_(\d+)", stem)
+                if ext == ".png" and m: self.sfw_pbases.setdefault(int(m.group(1)), set()).add(stem.rsplit("-", 1)[0])
+        if sr and self.censored.get():
+            self.unc_index = D.AssetIndex([x for x in self.index_roots() if x not in sr])
+        else:
+            self.unc_index = self.index
         self.res = D.PortraitResolver(self.index, self.a2)
 
     # ---------- filter: show only records that can appear in a region / building type / faction, or contain a text
