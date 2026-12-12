@@ -890,8 +890,15 @@ class Editor:
         if self.fi is None: return ""
         recs = self.files[self.fi].records; i = self.rlb.nearest(e.y); bb = self.rlb.bbox(i)
         if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(self.rmap): return ""
-        iss = self.issues(recs[self.rmap[i]])
-        return "\n".join(("Error: " if l == "error" else "") + m + ("" if k in self.w or k is None else "") for l, k, m in iss)
+        r = recs[self.rmap[i]]; iss = self.issues(r)
+        rows = self.report_rows(r)
+        rep_line = ""
+        if rows is not None:
+            regs = sorted({D.REGIONS[g] for g, *_ in rows if 0 <= g < len(D.REGIONS)})
+            n = sum(x[5] for x in rows)
+            rep_line = (f"In game: NPC {r.get('TextureArchive')}_{r.get('TextureRecord')} is placed {n}x in {len(regs)} region(s)"
+                        + (f": {', '.join(regs[:6])}{' ...' if len(regs) > 6 else ''}" if regs else " (not found in any interior)"))
+        return "\n".join([rep_line] * bool(rep_line) + [("Error: " if l == "error" else "") + m + ("" if k in self.w or k is None else "") for l, k, m in iss])
 
     def mark_fields(self, r):
         """Red fields on the right for problems that can be fixed there; their tooltip says what is wrong."""
@@ -1397,9 +1404,13 @@ class Editor:
 
     def build_filter(self, f):
         self.flt = dict(region=tk.StringVar(value=self.ANY_REGION), bt=tk.StringVar(value=self.ANY_BT),
-                        fac=tk.StringVar(value=self.ANY_FAC), text=tk.StringVar(), exact=tk.BooleanVar(value=False))
+                        fac=tk.StringVar(value=self.ANY_FAC), text=tk.StringVar(), exact=tk.BooleanVar(value=False),
+                        report=tk.BooleanVar(value=False))
         box = tk.Frame(f, bg=PANEL); box.pack(fill="x", pady=(6, 0))
-        olab(box, "Filter").grid(row=0, column=0, sticky="w")
+        hl = tk.Frame(box, bg=PANEL); hl.grid(row=0, column=0, sticky="w")
+        olab(hl, "Filter").pack(side="left")
+        oc = OCheck(hl, "in game", self.flt["report"], command=self.toggle_report); oc.pack(side="left", padx=(6, 0))
+        Tip(oc, lambda e: self.report_tip())
         OCheck(box, "exact only", self.flt["exact"], command=self.apply_filter).grid(row=0, column=1, sticky="e")
         self.flt_region = ttk.Combobox(box, textvariable=self.flt["region"], values=[self.ANY_REGION] + sorted(D.REGIONS), height=20,
                                        style="Stone.TCombobox", width=16, state="readonly")
@@ -1417,10 +1428,71 @@ class Editor:
         box.columnconfigure(0, weight=1); box.columnconfigure(1, weight=1)
         for k in ("region", "bt", "fac", "text"): self.flt[k].trace_add("write", lambda *a: self.apply_filter_soon())
 
+    REPORT_DEFAULT = os.path.join(os.environ.get("USERPROFILE", str(Path.home())), "AppData", "LocalLow", "Daggerfall Workshop",
+                                  "Daggerfall Unity", "WeeberfallReport.json")
+
+    def report_tip(self):
+        R = getattr(self, "report", None)
+        if not R:
+            return ("Use a game report: install the Weeberfall Report mod (report-mod folder of the tool's repo), start DFU with your "
+                    "load order, open the console and run weeb_report. Ticking this loads WeeberfallReport.json; then Region / "
+                    "Building / Faction only keep records whose original NPC really appears there in your game.")
+        return (f"Report {R['date']} ({R['locations']} locations, {len(R['load'])} mods: " + ", ".join(R['load'][:8])
+                + (" ..." if len(R['load']) > 8 else "") + "). Run weeb_report again after changing the load order.")
+
+    def load_report(self, path):
+        d = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        by = {}
+        for row in d.get("rows", []):
+            reg, lt, bt, q, fac, a, rec, n, ex = row
+            by.setdefault((a, rec), []).append((reg, lt, bt, q, fac, n, ex))
+        self.report = dict(by=by, date=d.get("date", "?"), load=d.get("loadOrder", []), locations=d.get("locations", 0), path=str(path))
+        self._iss_cache = {}
+
+    def toggle_report(self):
+        if self.flt["report"].get() and not getattr(self, "report", None):
+            p = self.app.cfg.get("report") or (self.REPORT_DEFAULT if os.path.isfile(self.REPORT_DEFAULT) else "")
+            if not p or not os.path.isfile(p):
+                p = filedialog.askopenfilename(title="Open WeeberfallReport.json (written by weeb_report in DFU)",
+                                               filetypes=[("Report", "*.json")], initialdir=os.path.dirname(self.REPORT_DEFAULT))
+            try:
+                self.load_report(p); self.app.cfg["report"] = p; self.app.store_cfg()
+            except Exception as ex:
+                self.flt["report"].set(False)
+                return messagebox.showinfo("Game report", f"No report loaded.\n\n{self.report_tip() if not p else ex}")
+        self.apply_filter()
+
+    def report_rows(self, r):
+        R = getattr(self, "report", None)
+        if not R: return None
+        return R["by"].get((r.get("TextureArchive"), r.get("TextureRecord")), [])
+
+    def report_match(self, r):
+        """Original NPC appears (per the report) where the filter asks AND where this record's own conditions allow."""
+        F = self.flt; rows = self.report_rows(r)
+        if rows is None: return True
+        reg = D.REGIONS.index(F["region"].get()) if F["region"].get() in D.REGIONS else None
+        bt = D.parse_label(F["bt"].get()) if F["bt"].get() != self.ANY_BT else None
+        fac = D.parse_label(F["fac"].get()) if F["fac"].get() != self.ANY_FAC else None
+        regs = r.get("Regions") if isinstance(r.get("Regions"), list) and r.get("Regions") and -1 not in r.get("Regions") else None
+        rbt = r.get("BuildingType"); rbt = None if rbt in (None, -1) else rbt
+        try: qmin, qmax = int(r.get("QualityMin", 1)), int(r.get("QualityMax", 20))
+        except Exception: qmin, qmax = 1, 20
+        for (g, lt, b, q, f, n, ex) in rows:
+            if reg is not None and g != reg: continue
+            if bt is not None and b != bt: continue
+            if fac is not None and f != fac: continue
+            if regs is not None and g not in regs: continue
+            if rbt is not None and b != rbt: continue
+            if not qmin <= q <= qmax: continue
+            return True
+        return False
+
     def filter_active(self):
         F = getattr(self, "flt", None)
         return bool(F) and (F["region"].get() != self.ANY_REGION or F["bt"].get() != self.ANY_BT
-                            or F["fac"].get() != self.ANY_FAC or F["text"].get().strip() != "")
+                            or F["fac"].get() != self.ANY_FAC or F["text"].get().strip() != ""
+                            or (F["report"].get() and bool(getattr(self, "report", None))))
 
     def rec_matches(self, r):
         F = self.flt; exact = F["exact"].get()
@@ -1436,6 +1508,7 @@ class Editor:
             if (wild and exact) or (not wild and v != want): return False
         t = F["text"].get().strip().lower()
         if t and t not in json.dumps(r, ensure_ascii=False).lower(): return False
+        if F["report"].get() and getattr(self, "report", None) and not self.report_match(r): return False
         return True
 
     def apply_filter_soon(self):
