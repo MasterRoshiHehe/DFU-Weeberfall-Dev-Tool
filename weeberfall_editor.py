@@ -566,10 +566,10 @@ class Editor:
     def art(cls):
         if cls._art is None:
             cls._art = {}
-            for k in ("PillarL", "PillarR", "Platform", "Editor background NEW"):
+            for k in ("PillarL", "PillarR", "Platform", "Editor background NEW", "tray"):
                 try:
                     im = Image.open(SRC / f"{k}.png").convert("RGBA")
-                    cls._art[k] = im if k.startswith("Editor") else im.crop(im.getbbox())
+                    cls._art[k] = im if k.startswith("Editor") or k == "tray" else im.crop(im.getbbox())
                 except Exception: cls._art[k] = None
         return cls._art
 
@@ -595,13 +595,30 @@ class Editor:
         mw = rx - lx; plat = art.get("Platform")
         ratio = (plat.height / plat.width) if plat else 0.58
         pwid = int(min(mw / 2 * 0.86, H * 0.24 / ratio)); ph = int(pwid * ratio)
-        pbot = H - ch - 10; ptop = pbot - ph
+        # parchment tray under the platforms for the portrait controls (src/tray.png, 9-sliced: rods top/bottom, torn sides)
+        tw_, th_ = self.mid.winfo_reqwidth() + 56, ch + 44; ttop = H - th_
+        tray = art.get("tray")
+        if tray is not None:
+            bg.alpha_composite(self.nine(tray, tw_, th_, 22, 21, 21, 21), (int((lx + rx) / 2 - tw_ / 2), ttop))
+        pbot = ttop - 4; ptop = pbot - ph
         cx = {"orig": lx + mw / 4, "repl": lx + mw * 3 / 4}
         if plat:
             pim = plat.resize((pwid, ph), Image.NEAREST)
             for x in cx.values(): bg.alpha_composite(pim, (int(x - pwid / 2), ptop))
-        self.geo = dict(lx=lx, rx=rx, cx=cx, foot=ptop + ph * self.PLATFORM_STAND, ptop=ptop, pbot=pbot, pwid=pwid, ch=ch)
+        self.geo = dict(lx=lx, rx=rx, cx=cx, foot=ptop + ph * self.PLATFORM_STAND, ptop=ptop, pbot=pbot, pwid=pwid, ch=ch, ttop=ttop)
         return bg.convert("RGB")
+
+    @staticmethod
+    def nine(im, w, h, t, b, l, r):
+        """Stretch an image to w x h keeping its borders (t/b/l/r px) unscaled."""
+        W0, H0 = im.size; out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        xs = [(0, l, 0, l), (l, W0 - r, l, w - r), (W0 - r, W0, w - r, w)]
+        ys = [(0, t, 0, t), (t, H0 - b, t, h - b), (H0 - b, H0, h - b, h)]
+        for sx0, sx1, dx0, dx1 in xs:
+            for sy0, sy1, dy0, dy1 in ys:
+                if dx1 > dx0 and dy1 > dy0:
+                    out.paste(im.crop((sx0, sy0, sx1, sy1)).resize((dx1 - dx0, dy1 - dy0), Image.NEAREST), (dx0, dy0))
+        return out
 
     def place(self, W, H, top, tf=None):
         """Menus fill the pillars edge to edge, sprites stand on the platforms, portraits above them,
@@ -611,7 +628,7 @@ class Editor:
         lx, rx = max(260, g["lx"]), min(W - 280, g["rx"])
         self.cv.coords(self.wins[self.left], 0, top); self.cv.itemconfig(self.wins[self.left], width=lx, height=H - top)
         self.cv.coords(self.wins[self.right], rx, 0); self.cv.itemconfig(self.wins[self.right], width=W - rx, height=H)
-        self.cv.coords(self.wins[self.mid], (g["lx"] + g["rx"]) / 2, H - g["ch"] - 4); self.cv.itemconfig(self.wins[self.mid], anchor="n")
+        self.cv.coords(self.wins[self.mid], (g["lx"] + g["rx"]) / 2, g["ttop"] + 22); self.cv.itemconfig(self.wins[self.mid], anchor="n")
         half = (g["cx"]["repl"] - g["cx"]["orig"]) / 2
         s = int(max(64, min(150, H * 0.17, half * 0.9)))
         py = 52 + s / 2; sprite_top = py + s / 2 + 60
@@ -638,6 +655,7 @@ class Editor:
         if getattr(self, "_rp_job", None): self.cv.after_cancel(self._rp_job)
         def go():
             self._rp_job = None
+            self.cv.update_idletasks()       # widgets must be at their new spots before cropping
             for p in self.panels: Glass.paint(p)
             if getattr(self.app, "mode", None) == "edit": Glass.paint(self.app.tabs)
         self._rp_job = self.cv.after(40, go)
