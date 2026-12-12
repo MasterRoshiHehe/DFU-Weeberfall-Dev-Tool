@@ -464,6 +464,11 @@ class Editor:
         self.others = list(cfg.get("others", [])); self.patch_dir = tk.StringVar(value=cfg.get("patch_dir", ""))
         self.view = tk.StringVar(value="All")
         self.files = []; self.fi = None; self.ri = None; self.fmap = []; self.rmap = []; self._loading = False; self._prev_job = None
+        self._undo, self._redo, self._snap_tag, self._snap_t, self._hold_snap = [], [], None, 0.0, False
+        top = self.cv.winfo_toplevel()
+        for seq, fn in (("<Control-z>", self.undo), ("<Control-Z>", self.undo), ("<Control-y>", self.redo), ("<Control-Y>", self.redo),
+                        ("<Control-Shift-z>", self.redo), ("<Control-Shift-Z>", self.redo)):
+            top.bind(seq, lambda e, fn=fn: self._key_undo(e, fn), add="+")
         self.index = D.AssetIndex([]); self.a2 = D.Arena2(None); self.res = D.PortraitResolver(self.index, self.a2)
         self.low = tk.BooleanVar(value=False); self.mood = tk.StringVar(value=""); self.sound = tk.BooleanVar(value=True)
         self.orig_src = tk.StringVar(value=cfg.get("orig_src", "weeb"))
@@ -990,6 +995,7 @@ class Editor:
         r = self.cur()
         if r is None: return
         f = self.files[self.fi]
+        self.snap(("field", self.fi, self.ri, key))
         if key == "__extra__":
             txt = self.extra.get("1.0", "end").strip()
             try:
@@ -1018,6 +1024,40 @@ class Editor:
                    "Width", "Height", "UseExactDimensions"):
             if self._prev_job: self.cv.after_cancel(self._prev_job)
             self._prev_job = self.cv.after(350, self.refresh_preview)
+
+    # ---------- undo / redo (Ctrl+Z / Ctrl+Y): snapshots of one file's records; typing in one field is one step
+    def snap(self, tag=None, fi=None):
+        if self._hold_snap or self._loading: return
+        fi = self.fi if fi is None else fi
+        if fi is None: return
+        now = time.time()
+        if tag is not None and tag == self._snap_tag and now - self._snap_t < 2.0:
+            self._snap_t = now; return
+        self._snap_tag, self._snap_t = tag, now
+        self._undo.append(self._state(fi)); del self._undo[:-300]; self._redo.clear()
+
+    def _state(self, fi):
+        f = self.files[fi]
+        return (f, json.loads(json.dumps(f.records)), f.dirty, self.ri if fi == self.fi else None)
+
+    def _key_undo(self, e, fn):
+        if getattr(self.app, "mode", "edit") != "edit": return
+        if isinstance(e.widget, tk.Toplevel) and e.widget is not self.cv.winfo_toplevel(): return
+        fn(); return "break"
+
+    def _restore(self, src, dst, what):
+        if not src: return self.say(f"Nothing to {what}.")
+        f, recs, dirty, ri = src.pop()
+        if f not in self.files: return self.say(f"Nothing to {what} (file was closed).")
+        dst.append(self._state(self.files.index(f)))
+        f.records = recs; f.dirty = dirty; self._snap_tag = None; self._iss_cache = {}
+        fi = self.files.index(f)
+        self.fill_files(); self.select_file(fi); self.fill_records()
+        if f.records: self.select_rec(min(ri if ri is not None else 0, len(f.records) - 1))
+        self.say(f"{what.capitalize()}: {f.name} ({len(self._undo)} undo / {len(self._redo)} redo left). Files moved on disk are not undone.")
+
+    def undo(self): self._restore(self._undo, self._redo, "undo")
+    def redo(self): self._restore(self._redo, self._undo, "redo")
 
     def parse(self, w):
         kind, raw = w["kind"], w["var"].get()
@@ -1062,7 +1102,7 @@ class Editor:
 
         def ok():
             v = [-1] if allv.get() or not lb.curselection() else list(lb.curselection())
-            N.set_field(r, "Regions", v); self.w["Regions"]["var"].set(self.regions_text(v))
+            self.snap(); N.set_field(r, "Regions", v); self.w["Regions"]["var"].set(self.regions_text(v))
             self.files[self.fi].dirty = True; self.fill_files(); self.show_msgs(); d.destroy()
         btn(d, "OK", ok, accent=True).pack(anchor="e")
 
@@ -1075,7 +1115,7 @@ class Editor:
             r["FlatPortrait"] = N.auto_portrait(r); r["Replacement"] = N.replacement_label(r)
             cats = [x.get("Category") for x in f.records if x.get("Category")]
             if cats: r["Category"] = cats[0]
-        f.records.append(r); f.dirty = True; self.fill_files(); self.fill_records()
+        self.snap(); f.records.append(r); f.dirty = True; self.fill_files(); self.fill_records()
         self.select_rec(len(f.records) - 1)
 
     def dup_record(self):
@@ -1085,7 +1125,7 @@ class Editor:
     def del_record(self):
         r = self.cur()
         if r is None or not messagebox.askyesno("Weeberfall Editor", f"Delete record {self.ri + 1}?"): return
-        f = self.files[self.fi]; del f.records[self.ri]; f.dirty = True; self.fill_files(); self.fill_records()
+        self.snap(); f = self.files[self.fi]; del f.records[self.ri]; f.dirty = True; self.fill_files(); self.fill_records()
         if f.records: self.select_rec(min(self.ri, len(f.records) - 1))
 
     def move(self, d):
@@ -1093,7 +1133,7 @@ class Editor:
         if r is None: return
         recs = self.files[self.fi].records; j = self.ri + d
         if not 0 <= j < len(recs): return
-        recs[self.ri], recs[j] = recs[j], recs[self.ri]; self.files[self.fi].dirty = True
+        self.snap(); recs[self.ri], recs[j] = recs[j], recs[self.ri]; self.files[self.fi].dirty = True
         self.fill_files(); self.fill_records(); self.select_rec(j)
 
     def save_file(self):
@@ -1179,6 +1219,7 @@ class Editor:
                 for src, nm in copies:
                     shutil.copy2(src, Path(dest) / nm)
         tmpl = self.cur() or NEW_RECORD
+        self.snap(fi=self.files.index(f))
         for a, rec in new:
             r = json.loads(json.dumps(tmpl)); r["ReplaceTextureArchive"], r["ReplaceTextureRecord"] = a, rec
             r["FlatPortrait"] = N.auto_portrait(r)
@@ -1318,7 +1359,7 @@ class Editor:
         nr = json.loads(json.dumps(r))
         if isinstance(nr.get("Priority"), int): nr["Priority"] += 1
         if "Replacement" in nr: nr["Replacement"] = N.replacement_label(nr)
-        pf.records.append(nr); pf.dirty = True
+        self.snap(fi=self.files.index(pf)); pf.records.append(nr); pf.dirty = True
         self.fill_files(); self.select_file(self.files.index(pf)); self.select_rec(len(pf.records) - 1)
         self.say(f"Copied into {name} with Priority {nr.get('Priority')} (wins over the original). Change it to your content, then Save file.")
 
@@ -1412,7 +1453,7 @@ class Editor:
                 cr = next((q for q in tex.iterdir() if q.is_dir() and q.name.lower() == "cifrci"), None) or tex / "CifRci"
                 cr.mkdir(parents=True, exist_ok=True)
                 for i, p in enumerate(st["portrait"]): shutil.copyfile(p, cr / f"TFAC00I0.RCI_{fp}-{i}.png")
-            f.records.append(r); f.dirty = True; d.destroy()
+            self.snap(fi=self.files.index(f)); f.records.append(r); f.dirty = True; d.destroy()
             self.reload_index_only(); self.select_file(self.files.index(f)); self.fill_files(); self.fill_records(); self.select_rec(len(f.records) - 1)
             self.say(f"New NPC {arch}_{rec} added to {f.name} (not saved yet). Fill in the rest on the right, then Save file.")
 
@@ -1700,8 +1741,11 @@ class Editor:
         else:
             nsx, nsy = sx, sy
         W, H = round(w / (nsx or 1), 3), round(h / (nsy or 1), 3)
-        for key, val in (("Width", W), ("Height", H)):
-            wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
+        self.snap(); self._hold_snap = True
+        try:
+            for key, val in (("Width", W), ("Height", H)):
+                wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
+        finally: self._hold_snap = False
         msg = f"Width/Height set to {W:g} x {H:g} from the XML"
         if move:
             moved, mani = self.move_xmls(xs + sfw)
@@ -1751,8 +1795,11 @@ class Editor:
         sx, sy = (D.read_xml_scale(xp) if xp else None) or (1.0, 1.0)
         h = base_h * ph / 320; w = h * pw / ph
         H, W = round(h / (sy or 1), 3), round(w / (sx or 1), 3)
-        for key, val in (("Width", W), ("Height", H)):
-            wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
+        self.snap(); self._hold_snap = True
+        try:
+            for key, val in (("Width", W), ("Height", H)):
+                wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
+        finally: self._hold_snap = False
         self.say(f"Width/Height set to {W:g} x {H:g} ({pw}x{ph}px, 320 px = {base_h:.2f} units"
                  + ("" if base else ", guessed: set arena2 for the vanilla height") + (f", XML {sx:g}/{sy:g}" if xp else "") + ").")
 
@@ -2003,8 +2050,11 @@ class Editor:
         if not d or not d["moved"]: return
         P = self.views["repl"]["flat"]; w, h = P.world
         sx, sy = getattr(self, "_xml_scale", {}).get("repl", (1.0, 1.0))
-        for key, val in (("Width", round(w / (sx or 1), 3)), ("Height", round(h / (sy or 1), 3))):
-            wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
+        self.snap(); self._hold_snap = True
+        try:
+            for key, val in (("Width", round(w / (sx or 1), 3)), ("Height", round(h / (sy or 1), 3))):
+                wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
+        finally: self._hold_snap = False
         self.say(f"Width/Height set to {self.w['Width']['var'].get()} x {self.w['Height']['var'].get()} (not saved yet).")
 
     # ---------- previews
