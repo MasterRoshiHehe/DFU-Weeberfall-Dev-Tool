@@ -11,6 +11,9 @@ import weeberfall_editor
 APP = "DFMod Packer + Weeberfall Editor"
 DEFAULT_MODS = r"D:\Modding\DFU\mods\DFU Source Codes\daggerfall-unity-1.1.1-cve-2025\Assets\Game\Mods"
 CFG = Path(os.environ.get("APPDATA", Path.home())) / "DfmodPacker" / "settings.json"
+PROJECTS = CFG.parent / "projects"          # <name>.dfproj.json; Save as… / Load… also take any path
+PROJECT_KEYS = ("mods", "out", "targets", "npcfr", "arena2", "streaming", "weeb", "sfw", "censored", "orig_src",
+                "others", "patch_dir", "report")
 
 
 def load_cfg():
@@ -63,6 +66,16 @@ class App(tk.Tk):
 
         # left panel: folders + mod list (sits over the left arch)
         left = tk.Frame(self.cv, bg=PANEL, padx=8, pady=8)
+        # project: every folder of both tabs + which mods to build + notes, saved as one JSON
+        self.proj = tk.StringVar(value=cfg.get("project", ""))
+        tk.Label(left, text="Project", bg=PANEL, fg=FG, font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+        prow = tk.Frame(left, bg=PANEL); prow.pack(fill="x", pady=(2, 2))
+        self.proj_cb = ttk.Combobox(prow, textvariable=self.proj, values=self.project_names(), state="readonly")
+        self.proj_cb.pack(side="left", fill="x", expand=True); self.proj_cb.bind("<<ComboboxSelected>>", lambda e: self.load_project(self.proj.get()))
+        prow2 = tk.Frame(left, bg=PANEL); prow2.pack(fill="x", pady=(0, 8))
+        for t, c in (("New", self.new_project), ("Save", self.save_project), ("Save as…", self.save_project_as),
+                     ("Load…", self.load_project_file), ("Delete", self.delete_project)):
+            self.btn_(prow2, t, c).pack(side="left", fill="x", expand=True, padx=1)
         for label, var, cmd in (("Mods folder", self.mods, self.pick_mods), ("Output folder  (empty = <DFU project>\\ModBuilds)", self.out, self.pick_out)):
             tk.Label(left, text=label, bg=PANEL, fg=FG).pack(anchor="w")
             row = tk.Frame(left, bg=PANEL); row.pack(fill="x", pady=(2, 6))
@@ -81,6 +94,11 @@ class App(tk.Tk):
 
         # right panel: log + platforms + build (sits over the right arch)
         right = tk.Frame(self.cv, bg=PANEL, padx=8, pady=8)
+        tk.Label(right, text="Project notes", bg=PANEL, fg=FG).pack(anchor="w")
+        self.notes = tk.Text(right, height=6, wrap="word", bg=BG, fg=FG, insertbackground=FG, relief="flat", highlightthickness=0)
+        self.notes.pack(fill="x", pady=(2, 6))
+        self.proj_info = tk.Label(right, text="", bg=PANEL, fg=DIM, justify="left", anchor="w", wraplength=300)
+        self.proj_info.pack(fill="x", pady=(0, 6))
         tk.Label(right, text="Log", bg=PANEL, fg=FG).pack(anchor="w")
         self.log = tk.Text(right, wrap="word", state="disabled", bg=BG, fg=FG, relief="flat", highlightthickness=0, font=("Consolas", 9))
         self.log.pack(fill="both", expand=True, pady=(2, 6))
@@ -96,7 +114,7 @@ class App(tk.Tk):
 
         # tab strip
         tabs = tk.Frame(self.cv, bg=PANEL, padx=4, pady=4); self.tabbtn = {}
-        for key, text in (("pack", "DFMod Packer"), ("edit", "Weeberfall Editor")):
+        for key, text in (("pack", "Projects"), ("edit", "Weeberfall Editor")):
             b = tk.Button(tabs, text=text, relief="flat", padx=14, pady=3, cursor="hand2", command=lambda k=key: self.show(k))
             b.text_ = text; b.pack(side="left", padx=2); self.tabbtn[key] = b
         self.tabs = tabs
@@ -104,9 +122,11 @@ class App(tk.Tk):
         self.editor = weeberfall_editor.Editor(self, self.cv)
         self.wins = {w: self.cv.create_window(0, 0, window=w, anchor="nw") for w in (left, right, tabs, *self.editor.panels)}
         self.editor.wins = self.wins
-        self.mode = None; self.show(cfg.get("tab", "pack"))
+        self.mode = None; self.show("pack")      # always open on the Projects page
         self.cv.bind("<Configure>", self.layout)
         self.refresh(); self.after(100, self.pump)
+        if self.proj.get(): self.after(200, lambda: self.show_project_info(self.read_project(self.proj.get())))
+        self.bind("<Control-s>", lambda e: self.save_project() if self.mode == "pack" else None, add="+")
         if self.editor.npcfr_dir.get(): self.after(300, self.editor.reload)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -133,6 +153,111 @@ class App(tk.Tk):
 
     def store_cfg(self):
         save_cfg(self.cfg)
+
+    # ---------- projects
+    def project_names(self):
+        try: return sorted((p.name[:-len(".dfproj.json")] for p in PROJECTS.glob("*.dfproj.json")), key=str.lower)
+        except Exception: return []
+
+    def project_path(self, name):
+        return Path(name) if str(name).lower().endswith(".json") and Path(name).is_absolute() else PROJECTS / f"{name}.dfproj.json"
+
+    def read_project(self, name):
+        try: return json.loads(self.project_path(name).read_text(encoding="utf-8"))
+        except Exception: return None
+
+    def current_state(self):
+        self.editor.save_cfg()
+        self.cfg.update(mods=self.mods.get(), out=self.out.get(), targets=[k for k, v in self.tw.items() if v.get()])
+        sel = [str(self.found[i]) for i in self.lb.curselection()]
+        return dict(tool="DfmodPacker project 1", name=self.proj.get(), notes=self.notes.get("1.0", "end").rstrip(),
+                    build=sel, saved=time.strftime("%Y-%m-%d %H:%M"), **{k: self.cfg.get(k) for k in PROJECT_KEYS if k in self.cfg})
+
+    def write_project(self, path, d):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            try: (path.parent / (path.name + ".bak")).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+            except Exception: pass
+        path.write_text(json.dumps(d, indent=2), encoding="utf-8")
+
+    def save_project(self):
+        if not self.proj.get(): return self.save_project_as()
+        d = self.current_state(); self.write_project(self.project_path(self.proj.get()), d)
+        self.cfg["project"] = self.proj.get(); self.store_cfg(); self.show_project_info(d)
+        self.say(f"Saved project {self.proj.get()}.\n")
+
+    def save_project_as(self):
+        from tkinter import simpledialog
+        name = simpledialog.askstring(APP, "Project name:", initialvalue=self.proj.get() or "Weeberfall", parent=self)
+        if not name: return
+        name = "".join(c for c in name if c not in '\\/:*?"<>|').strip()
+        if not name: return
+        if self.project_path(name).exists() and name != self.proj.get() and not messagebox.askyesno(APP, f"Overwrite project {name}?"): return
+        self.proj.set(name); self.save_project(); self.proj_cb.config(values=self.project_names())
+
+    def new_project(self):
+        from tkinter import simpledialog
+        name = simpledialog.askstring(APP, "New project name (starts from the current folders; change them, then Save):", parent=self)
+        if not name: return
+        name = "".join(c for c in name if c not in '\\/:*?"<>|').strip()
+        if not name or (self.project_path(name).exists() and not messagebox.askyesno(APP, f"Overwrite project {name}?")): return
+        self.proj.set(name); self.notes.delete("1.0", "end"); self.lb.selection_clear(0, "end")
+        self.save_project(); self.proj_cb.config(values=self.project_names())
+
+    def load_project_file(self):
+        p = filedialog.askopenfilename(title="Load project", filetypes=[("DfmodPacker project", "*.dfproj.json"), ("JSON", "*.json")],
+                                       initialdir=str(PROJECTS) if PROJECTS.is_dir() else None)
+        if not p: return
+        d = self.read_project(p)
+        if d is None: return messagebox.showerror(APP, f"Not a readable project:\n{p}")
+        name = d.get("name") or Path(p).name.split(".")[0]
+        if Path(p).parent != PROJECTS and messagebox.askyesno(APP, f"Copy {name} into your project list?"):
+            self.write_project(self.project_path(name), d); self.proj_cb.config(values=self.project_names())
+            self.load_project(name)
+        else:
+            self.load_project(p, d)
+
+    def load_project(self, name, d=None):
+        d = d or self.read_project(name)
+        if d is None: return messagebox.showerror(APP, f"Could not read project {name}.")
+        ed = self.editor
+        if any(f.dirty for f in ed.files) and not messagebox.askyesno(APP, "Unsaved Weeberfall edits will be lost. Load the project anyway?"):
+            self.proj.set(self.cfg.get("project", "")); return
+        for k in PROJECT_KEYS:
+            if k in d: self.cfg[k] = d[k]
+        self.mods.set(d.get("mods", self.mods.get())); self.out.set(d.get("out", ""))
+        for k, v in self.tw.items(): v.set(k in (d.get("targets") or ["win"]))
+        for var, k in ((ed.npcfr_dir, "npcfr"), (ed.arena2_dir, "arena2"), (ed.streaming_dir, "streaming"), (ed.weeb_dir, "weeb"),
+                       (ed.sfw_dir, "sfw"), (ed.patch_dir, "patch_dir")):
+            var.set(d.get(k) or "")
+        ed.censored.set(bool(d.get("censored"))); ed.orig_src.set(d.get("orig_src") or "weeb")
+        ed.others = list(d.get("others") or []); ed.report = None
+        if hasattr(ed, "flt"): ed.flt["report"].set(False)
+        self.notes.delete("1.0", "end"); self.notes.insert("1.0", d.get("notes", ""))
+        self.refresh()
+        want = set(d.get("build") or [])
+        for i, j in enumerate(self.found):
+            if str(j) in want: self.lb.selection_set(i)
+        self.proj.set(d.get("name") or str(name)); self.cfg["project"] = self.proj.get() if not Path(str(name)).is_absolute() else ""
+        self.store_cfg(); self.show_project_info(d)
+        for f in ed.files: f.dirty = False
+        if ed.npcfr_dir.get(): ed.reload()
+        self.say(f"Loaded project {self.proj.get()}.\n")
+
+    def delete_project(self):
+        n = self.proj.get(); p = self.project_path(n) if n else None
+        if not p or not p.exists(): return
+        if not messagebox.askyesno(APP, f"Delete project {n}? (Only the project file; no mod files are touched. A .bak stays.)"): return
+        try: p.replace(p.parent / (p.name + ".bak"))
+        except Exception as ex: return messagebox.showerror(APP, str(ex))
+        self.proj.set(""); self.cfg["project"] = ""; self.store_cfg(); self.proj_cb.config(values=self.project_names())
+        self.show_project_info(None)
+
+    def show_project_info(self, d):
+        if not d: self.proj_info.config(text="No project loaded: the folders below and in the editor are just your last settings."); return
+        n = len(d.get("build") or [])
+        self.proj_info.config(text=f"Saved {d.get('saved', '?')}. NPCFR: {d.get('npcfr') or '-'}. Weeberfall: {d.get('weeb') or '-'}. "
+                                   f"{n} mod(s) selected to build. Ctrl+S saves the project here.")
 
     def on_close(self):
         if any(f.dirty for f in self.editor.files) and not messagebox.askyesno(APP, "Unsaved Weeberfall edits will be lost. Quit anyway?"):

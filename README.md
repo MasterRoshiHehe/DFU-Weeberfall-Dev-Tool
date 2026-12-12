@@ -1,12 +1,19 @@
 # DFU Weeberfall Dev Tool
 
-One Windows exe (`DfmodPacker.exe`) with two tabs: **DFMod Packer** (build .dfmod files without Unity) and
+One Windows exe (`DfmodPacker.exe`) with two tabs: **Projects** (save/load projects and build .dfmod files without Unity; the start page) and
 **Weeberfall Editor** (edit NPC Flat Replacer JSON with live previews). Build it with `build-exe.bat`
 (uv + Python 3.12 + PyInstaller); output is `dist\DfmodPacker.exe`. Wishlist: [TODO.md](TODO.md).
 
 ![Weeberfall Editor](docs/editor-preview.png)
 
-## DFMod Packer tab
+## Projects tab
+
+The start page. A project saves every folder of both tabs (Mods/Output, NPCFR, arena2, StreamingAssets, Weeberfall, censor patch,
+patch folder, other mods, game report), the platforms, which mods are selected to build, and notes, as
+`%APPDATA%\DfmodPacker\projects\<name>.dfproj.json`. Pick one from the list to switch everything at once; New starts one from
+the current folders, Save (or Ctrl+S on this tab) / Save as… / Load… (any .dfproj.json, e.g. shared by someone) / Delete (keeps a .bak).
+Below it is the packer:
+
 
 Packs a mod straight from its `<Mod>.dfmod.json` (the same file Mod Builder uses) into a Unity 2019.4.40f1
 AssetBundle. Unity doesn't have to be open or even installed. It was made for Weeberfall-style mods.
