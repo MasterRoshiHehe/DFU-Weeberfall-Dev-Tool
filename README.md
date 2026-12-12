@@ -12,6 +12,8 @@ The start page. A project saves every folder of both tabs (Mods/Output, NPCFR, a
 patch folder, other mods, game report), the platforms, which mods are selected to build, and notes, as
 `%APPDATA%\DfmodPacker\projects\<name>.dfproj.json`. Pick one from the list to switch everything at once; New starts one from
 the current folders, Save (or Ctrl+S on this tab) / Save as… / Load… (any .dfproj.json, e.g. shared by someone) / Delete (keeps a .bak).
+Updates: at start the app asks GitHub for the latest release. If it's newer than the app (version button next to the tabs), the button turns red; click it for the release notes, Open on GitHub, Skip this version, or Download and install (needs `DfmodPacker.exe` attached to the release: it downloads next to the running exe, swaps it in after the app closes and restarts it). Releasing: bump `VERSION` in dfmod_pack_gui.py, build, create release `v<VERSION>` and attach `dist\DfmodPacker.exe`.
+
 Below it is the packer:
 
 

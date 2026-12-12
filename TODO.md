@@ -21,3 +21,4 @@ Ideas from Glarthon. Not built yet: wait until the current version has been test
 - [x] Keyboard shortcuts; Fix all with a pick list (2026-12-12).
 - [ ] QoL ideas (proposed 2026-12-12, not chosen yet): conflict view for same-NPC records with overlapping conditions and equal Priority; bulk edit of several records; diff before save; dark/dungeon preview background.
 - [x] Projects page as the start page: save/load projects (all folders, build selection, notes) + the packer (2026-12-12). Covers the "workspace profiles" idea.
+- [x] Update check against GitHub releases + one-click install (2026-12-12).

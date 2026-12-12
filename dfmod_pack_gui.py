@@ -9,6 +9,8 @@ import dfmod_pack
 import weeberfall_editor
 
 APP = "DFMod Packer + Weeberfall Editor"
+VERSION = "0.3.0"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
+REPO = "MasterRoshiHehe/DFU-Weeberfall-Dev-Tool"
 DEFAULT_MODS = r"D:\Modding\DFU\mods\DFU Source Codes\daggerfall-unity-1.1.1-cve-2025\Assets\Game\Mods"
 CFG = Path(os.environ.get("APPDATA", Path.home())) / "DfmodPacker" / "settings.json"
 PROJECTS = CFG.parent / "projects"          # <name>.dfproj.json; Save as… / Load… also take any path
@@ -117,6 +119,9 @@ class App(tk.Tk):
         for key, text in (("pack", "Projects"), ("edit", "Weeberfall Editor")):
             b = tk.Button(tabs, text=text, relief="flat", padx=14, pady=3, cursor="hand2", command=lambda k=key: self.show(k))
             b.text_ = text; b.pack(side="left", padx=2); self.tabbtn[key] = b
+        self.upd_btn = tk.Button(tabs, text=f"v{VERSION}", relief="flat", padx=10, pady=3, cursor="hand2", command=self.update_dialog,
+                                 bg=BG, fg=DIM, activebackground=ACCENT, activeforeground="white", bd=0)
+        self.upd_btn.pack(side="left", padx=(8, 2)); self.latest = None
         self.tabs = tabs
 
         self.editor = weeberfall_editor.Editor(self, self.cv)
@@ -125,6 +130,10 @@ class App(tk.Tk):
         self.mode = None; self.show("pack")      # always open on the Projects page
         self.cv.bind("<Configure>", self.layout)
         self.refresh(); self.after(100, self.pump)
+        threading.Thread(target=self.check_update, daemon=True).start()
+        if getattr(sys, "frozen", False):          # leftover from the last self-update
+            try: Path(sys.executable).with_name(Path(sys.executable).stem + ".old.exe").unlink()
+            except Exception: pass
         if self.proj.get(): self.after(200, lambda: self.show_project_info(self.read_project(self.proj.get())))
         self.bind("<Control-s>", lambda e: self.save_project() if self.mode == "pack" else None, add="+")
         if self.editor.npcfr_dir.get(): self.after(300, self.editor.reload)
@@ -153,6 +162,87 @@ class App(tk.Tk):
 
     def store_cfg(self):
         save_cfg(self.cfg)
+
+    # ---------- updates from GitHub releases
+    @staticmethod
+    def _ver(t):
+        import re
+        return tuple(int(x) for x in re.findall(r"\d+", t or "")[:3]) or (0,)
+
+    def check_update(self, manual=False):
+        import urllib.request
+        try:
+            req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                         headers={"Accept": "application/vnd.github+json", "User-Agent": "DfmodPacker"})
+            with urllib.request.urlopen(req, timeout=10) as r: rel = json.loads(r.read().decode("utf-8"))
+            self.latest = rel
+            newer = self._ver(rel.get("tag_name")) > self._ver(VERSION)
+            self.after(0, lambda: self.show_update(newer, manual))
+        except Exception as ex:
+            self.latest = None
+            if manual: self.after(0, lambda: messagebox.showinfo(APP, f"Could not check GitHub for updates:\n{ex}"))
+
+    def show_update(self, newer, manual):
+        if newer:
+            self.upd_btn.config(text=f"Update: {self.latest.get('tag_name')}", bg="#b0302a", fg="white")
+            if self.cfg.get("skip_update") != self.latest.get("tag_name"):
+                self.say(f"Update available: {self.latest.get('tag_name')} (you have v{VERSION}). Click the red button at the top.\n")
+        else:
+            self.upd_btn.config(text=f"v{VERSION}", bg=BG, fg=DIM)
+            if manual: messagebox.showinfo(APP, f"You have the newest version (v{VERSION}).")
+
+    def update_dialog(self):
+        rel = self.latest
+        if not rel or self._ver(rel.get("tag_name")) <= self._ver(VERSION):
+            return threading.Thread(target=self.check_update, args=(True,), daemon=True).start()
+        exe = next((a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".exe")), None)
+        d = tk.Toplevel(self, bg=PANEL, padx=10, pady=10); d.title("Update"); d.transient(self); d.geometry("620x440")
+        tk.Label(d, text=f"{rel.get('name') or rel.get('tag_name')} is out (you have v{VERSION}).", bg=PANEL, fg=FG,
+                 font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+        t = tk.Text(d, wrap="word", bg=BG, fg=FG, relief="flat", height=14); t.pack(fill="both", expand=True, pady=6)
+        t.insert("1.0", rel.get("body") or "(no release notes)"); t.config(state="disabled")
+        row = tk.Frame(d, bg=PANEL); row.pack(fill="x")
+        import webbrowser
+        self.btn_(row, "Open on GitHub", lambda: webbrowser.open(rel.get("html_url") or f"https://github.com/{REPO}/releases")).pack(side="left")
+        self.btn_(row, "Skip this version", lambda: (self.cfg.__setitem__("skip_update", rel.get("tag_name")), self.store_cfg(), d.destroy())).pack(side="left", padx=4)
+        if exe and getattr(sys, "frozen", False):
+            self.btn_(row, f"Download and install ({exe.get('size', 0) // 1048576} MB)", lambda: self.install_update(exe, d), accent=True).pack(side="right")
+        else:
+            tk.Label(row, text="No .exe attached to this release: download it from GitHub." if not exe else
+                     "Running from source: update with git pull.", bg=PANEL, fg=DIM, wraplength=260, justify="left").pack(side="right")
+
+    def install_update(self, asset, dlg):
+        """Download the new exe next to this one, then a small .bat swaps them once this app has closed and starts it."""
+        if any(f.dirty for f in self.editor.files) and not messagebox.askyesno(APP, "Unsaved Weeberfall edits will be lost. Update anyway?"):
+            return
+        me = Path(sys.executable); new = me.with_name(me.stem + ".new.exe")
+        dlg.destroy(); self.say(f"Downloading {asset.get('name')}...\n")
+
+        def work():
+            import urllib.request
+            try:
+                req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "DfmodPacker"})
+                with urllib.request.urlopen(req, timeout=60) as r, open(new, "wb") as f:
+                    while True:
+                        b = r.read(1 << 20)
+                        if not b: break
+                        f.write(b)
+                if new.stat().st_size < 1_000_000: raise IOError("download too small")
+                bat = me.with_name("update-dfmodpacker.bat")
+                bat.write_text("@echo off\r\n"
+                               f"set PID={os.getpid()}\r\n"
+                               ":wait\r\n"
+                               'tasklist /FI "PID eq %PID%" | find "%PID%" >nul && (timeout /t 1 >nul & goto wait)\r\n'
+                               f'move /y "{me}" "{me.with_name(me.stem + ".old.exe")}" >nul\r\n'
+                               f'move /y "{new}" "{me}" >nul\r\n'
+                               f'start "" "{me}"\r\n'
+                               'del "%~f0"\r\n', encoding="ascii")
+                import subprocess
+                subprocess.Popen(["cmd", "/c", str(bat)], creationflags=0x08000000)   # CREATE_NO_WINDOW
+                self.after(0, lambda: (self.say("Update downloaded; restarting...\n"), self.editor.save_cfg(), self.destroy()))
+            except Exception as ex:
+                self.after(0, lambda: messagebox.showerror(APP, f"Update failed:\n{ex}\n\nDownload it from GitHub instead."))
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------- projects
     def project_names(self):
