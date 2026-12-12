@@ -8,3 +8,4 @@ Ideas from Glarthon. Not built yet: wait until the current version has been test
 - [ ] Open an existing .dfmod (e.g. Weeberfall's) directly: unpack to a chosen workspace folder, edit, save back into the .dfmod. Parts only Unity can build (DLLs, prefabs) stay untouched.
 - [ ] Export to a zip with the FlatReplacements folder, the mod (.dfmod) and Sound if needed.
 - [ ] Weeberfall patches for other mods (e.g. Redguards of Hammerfell): load other .dfmod files, view them on their own or merged into the file overview, read any NPCFR they carry, change those records to Weeberfall content, export as a patch.
+- [ ] Filter/sort the left lists by JSON values across all files, e.g. every record that can spawn or be replaced in a region (Orsinium), every shopkeeper of a building type (alchemists selling potions), every record for guild halls (faction / building type), etc.
