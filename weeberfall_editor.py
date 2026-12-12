@@ -470,6 +470,18 @@ class Editor:
         for seq, fn in (("<Control-z>", self.undo), ("<Control-Z>", self.undo), ("<Control-y>", self.redo), ("<Control-Y>", self.redo),
                         ("<Control-Shift-z>", self.redo), ("<Control-Shift-Z>", self.redo)):
             top.bind(seq, lambda e, fn=fn: self._key_undo(e, fn), add="+")
+        # keyboard shortcuts (editor tab only)
+        for cls in ("Entry", "Text"):     # Tk's Ctrl+D deletes a character there; we use it for Copy record
+            for seq in ("<Control-d>", "<Control-D>"): top.bind_class(cls, seq, lambda e: None)
+        for seq, fn, typing_ok in (("<Control-s>", self.save_file, True), ("<Control-S>", self.save_file, True),
+                                   ("<Control-n>", self.new_npc_dialog, True), ("<Control-N>", self.new_npc_dialog, True),
+                                   ("<Control-d>", self.dup_record, True), ("<Control-D>", self.dup_record, True),
+                                   ("<Control-f>", self.focus_filter, True), ("<Control-F>", self.focus_filter, True),
+                                   ("<Delete>", self.del_record, False),
+                                   ("<Up>", lambda: self.step_record(-1), False), ("<Down>", lambda: self.step_record(1), False),
+                                   ("<Control-Up>", lambda: self.move(-1), False), ("<Control-Down>", lambda: self.move(1), False),
+                                   ("<F5>", self.reload, True)):
+            top.bind(seq, lambda e, fn=fn, t=typing_ok: self._key_cmd(e, fn, t), add="+")
         self.index = D.AssetIndex([]); self.a2 = D.Arena2(None); self.res = D.PortraitResolver(self.index, self.a2)
         self.low = tk.BooleanVar(value=False); self.mood = tk.StringVar(value=""); self.sound = tk.BooleanVar(value=True)
         self.orig_src = tk.StringVar(value=cfg.get("orig_src", "weeb"))
@@ -1053,6 +1065,66 @@ class Editor:
         return [(self.files[i], json.loads(json.dumps(self.files[i].records)), self.files[i].dirty, self.ri if i == self.fi else None)
                 for i in fis]
 
+    def _key_cmd(self, e, fn, typing_ok):
+        if getattr(self.app, "mode", "edit") != "edit": return
+        if isinstance(e.widget, tk.Toplevel) and e.widget is not self.cv.winfo_toplevel(): return
+        w = e.widget
+        if not typing_ok and isinstance(w, (tk.Entry, tk.Text, ttk.Combobox, ttk.Entry, tk.Listbox)): return   # keep normal keys there
+        fn(); return "break"
+
+    def focus_filter(self):
+        e = getattr(self, "flt_entry", None)
+        if e: e.focus_set(); e.select_range(0, "end")
+
+    def step_record(self, d):
+        if self.fi is None or not self.rmap: return
+        row = self.rmap.index(self.ri) if self.ri in self.rmap else -1
+        row = max(0, min(len(self.rmap) - 1, row + d))
+        self.rlb.selection_clear(0, "end"); self.rlb.selection_set(row); self.rlb.see(row); self.pick_record()
+
+    # ---------- Fix all: the Auto fixes for every Weeberfall / patch record, picked from a list first
+    def fix_candidates(self):
+        out = []   # (fi, ri, key, old, new)
+        for fi, f in enumerate(self.files):
+            if getattr(f, "source", None) not in (None, "Patch"): continue
+            for ri, r in enumerate(f.records):
+                if r.get("Replacement") and r["Replacement"] != N.replacement_label(r):
+                    out.append((fi, ri, "Replacement", r["Replacement"], N.replacement_label(r)))
+                fp, ra, rr = r.get("FlatPortrait"), r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+                if isinstance(fp, int) and isinstance(ra, int) and isinstance(rr, int) and fp >= 1000 and not self.res.determine_cif(fp):
+                    a = N.auto_portrait(r)
+                    if a != fp and self.res.determine_cif(a): out.append((fi, ri, "FlatPortrait", fp, a))
+        return out
+
+    def fix_all_dialog(self):
+        cands = self.fix_candidates()
+        if not cands: return messagebox.showinfo("Fix all", "Nothing to fix: no stale Replacement labels or Portrait IDs that Auto would change.")
+        d = tk.Toplevel(self.cv, bg=PANEL, padx=8, pady=8); d.title("Fix all"); d.geometry("900x520"); d.transient(self.cv.winfo_toplevel())
+        lab(d, f"{len(cands)} fix(es). Untick (click) any you don't want, then Apply. Nothing is saved until you Save the files; Ctrl+Z undoes it all.", wraplength=860, justify="left").pack(anchor="w")
+        fr = tk.Frame(d, bg=PANEL); fr.pack(fill="both", expand=True, pady=4)
+        sb = tk.Scrollbar(fr); sb.pack(side="right", fill="y")
+        lb = tk.Listbox(fr, selectmode="multiple", bg=BG, fg=FG, selectbackground=ACCENT, highlightthickness=0, exportselection=False,
+                        yscrollcommand=sb.set, font=("Consolas", 10)); lb.pack(fill="both", expand=True); sb.config(command=lb.yview)
+        for fi, ri, k, old, new in cands:
+            lb.insert("end", f"{self.files[fi].name} #{ri + 1}  {k}: {old}  ->  {new}")
+        lb.selection_set(0, "end")
+        row = tk.Frame(d, bg=PANEL); row.pack(fill="x")
+        btn(row, "All", lambda: lb.selection_set(0, "end")).pack(side="left")
+        btn(row, "None", lambda: lb.selection_clear(0, "end")).pack(side="left", padx=4)
+
+        def apply():
+            pick = [cands[i] for i in lb.curselection()]
+            if not pick: return d.destroy()
+            self.snap(fi=sorted({c[0] for c in pick}))
+            for fi, ri, k, old, new in pick:
+                N.set_field(self.files[fi].records[ri], k, new); self.files[fi].dirty = True
+            self._iss_cache = {}; d.destroy()
+            self.fill_files(); self.fill_records_keep(); self.show_msgs()
+            if self.cur() is not None and self.ri in self.rmap: self.pick_record()
+            self.say(f"Fixed {len(pick)} value(s) in {len({c[0] for c in pick})} file(s) (not saved yet; Ctrl+Z undoes).")
+        btn(row, "Apply", apply, accent=True).pack(side="right"); btn(row, "Cancel", d.destroy).pack(side="right", padx=4)
+        d.apply = apply
+
     def _key_undo(self, e, fn):
         if getattr(self.app, "mode", "edit") != "edit": return
         if isinstance(e.widget, tk.Toplevel) and e.widget is not self.cv.winfo_toplevel(): return
@@ -1189,6 +1261,9 @@ class Editor:
             tk.Checkbutton(row, text=k, variable=v, command=fill, **CHK).pack(side="left")
         lab(row, "  (overlap = several records can replace the same NPC at the same priority; double-click to open)", fg=DIM).pack(side="left")
         tree.pack(fill="both", expand=True, pady=4); fill()
+        fb = btn(row, "Fix all…", lambda: (d.destroy(), self.fix_all_dialog()), accent=True); fb.pack(side="right")
+        Tip(fb, lambda e: "Apply the Auto fixes everywhere (stale Replacement labels, Portrait IDs whose portraits only exist under "
+                          "the Auto number), after a list to pick from.")
 
         def goto(e):
             s = tree.selection()
@@ -1500,6 +1575,7 @@ class Editor:
         self.flt_fac.grid(row=2, column=0, sticky="ew", pady=1, padx=(0, 2))
         rowt = tk.Frame(box, bg=PANEL); rowt.grid(row=2, column=1, sticky="ew")
         ent = tk.Entry(rowt, textvariable=self.flt["text"], bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2, width=10)
+        self.flt_entry = ent
         btn(rowt, "X", self.clear_filter).pack(side="right", padx=(2, 0)); ent.pack(side="left", fill="x", expand=True, ipady=1)
         Tip(box.grid_slaves(row=0, column=1)[0], lambda e: "Leave out records that match only because they allow any region / building / faction")
         Tip(ent, lambda e: "Text search in every value of a record (description, numbers, labels...)")

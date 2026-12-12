@@ -18,4 +18,5 @@ Ideas from Glarthon. Not built yet: wait until the current version has been test
 - [x] Copy Width/Height to duplicate records of the same NPC (2026-12-12).
 - [x] Fix: the Auto / Fit / XML buttons were pushed out of view by the entry fields.
 - [x] SpriteSoundFramework support: sound key, WAV list/drop, config editor, preview playback with frame triggers, checks, export (2026-12-12).
-- [ ] QoL ideas (proposed 2026-12-12, not chosen yet): keyboard shortcuts (Ctrl+S/N/D, Del, Ctrl+F, arrows); conflict view for same-NPC records with overlapping conditions and equal Priority; bulk edit of several records; diff before save; Fix all (Auto labels/portrait IDs everywhere); dark/dungeon preview background; workspace profiles.
+- [x] Keyboard shortcuts; Fix all with a pick list (2026-12-12).
+- [ ] QoL ideas (proposed 2026-12-12, not chosen yet): conflict view for same-NPC records with overlapping conditions and equal Priority; bulk edit of several records; diff before save; dark/dungeon preview background; workspace profiles.
