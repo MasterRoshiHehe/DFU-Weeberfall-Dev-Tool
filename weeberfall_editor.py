@@ -637,7 +637,7 @@ class Editor:
                 widget = ttk.Combobox(cell, textvariable=var, values=vals, height=20, style="Stone.TCombobox")
                 widget.pack(side="left", fill="x", expand=True)
             else:
-                widget = tk.Entry(cell, textvariable=var, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
+                widget = tk.Entry(cell, textvariable=var, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2, width=4)
                 widget.pack(side="left", fill="x", expand=True, ipady=2)
             if key in ("Replacement", "FlatPortrait"):
                 btn(cell, "Auto", lambda k=key: self.auto(k)).pack(side="right", padx=(3, 0))
@@ -647,6 +647,9 @@ class Editor:
                 Tip(xb, lambda e: self.xml_tip())
                 Tip(fb, lambda e: "Set Width/Height from the replacement PNG: 320 px tall = the original NPC's in-game height, "
                                   "width from the PNG's aspect ratio (taller PNGs get taller). The XML scale is taken into account.")
+            if key == "Height":
+                sb_ = btn(cell, "Copy", self.copy_size_to_twins); sb_.pack(side="right", padx=(3, 0))
+                Tip(sb_, lambda e: self.twins_tip())
             var.trace_add("write", lambda *a, k=key: self.on_change(k))
             self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional, cell=cell)
             Tip(widget, lambda e, k=key: "\n".join(getattr(self, "_field_msgs", {}).get(k, [])))
@@ -1027,6 +1030,7 @@ class Editor:
 
     # ---------- undo / redo (Ctrl+Z / Ctrl+Y): snapshots of one file's records; typing in one field is one step
     def snap(self, tag=None, fi=None):
+        """fi: one file index or a list of them (one undo step for all)."""
         if self._hold_snap or self._loading: return
         fi = self.fi if fi is None else fi
         if fi is None: return
@@ -1036,9 +1040,10 @@ class Editor:
         self._snap_tag, self._snap_t = tag, now
         self._undo.append(self._state(fi)); del self._undo[:-300]; self._redo.clear()
 
-    def _state(self, fi):
-        f = self.files[fi]
-        return (f, json.loads(json.dumps(f.records)), f.dirty, self.ri if fi == self.fi else None)
+    def _state(self, fis):
+        fis = fis if isinstance(fis, list) else [fis]
+        return [(self.files[i], json.loads(json.dumps(self.files[i].records)), self.files[i].dirty, self.ri if i == self.fi else None)
+                for i in fis]
 
     def _key_undo(self, e, fn):
         if getattr(self.app, "mode", "edit") != "edit": return
@@ -1047,10 +1052,14 @@ class Editor:
 
     def _restore(self, src, dst, what):
         if not src: return self.say(f"Nothing to {what}.")
-        f, recs, dirty, ri = src.pop()
-        if f not in self.files: return self.say(f"Nothing to {what} (file was closed).")
-        dst.append(self._state(self.files.index(f)))
-        f.records = recs; f.dirty = dirty; self._snap_tag = None; self._iss_cache = {}
+        st = [x for x in src.pop() if x[0] in self.files]
+        if not st: return self.say(f"Nothing to {what} (file was closed).")
+        dst.append(self._state([self.files.index(x[0]) for x in st]))
+        for f, recs, dirty, ri_ in st: f.records = recs; f.dirty = dirty
+        f, _, _, ri = st[0]
+        if self.fi is not None and self.files[self.fi] in [x[0] for x in st]:
+            f, _, _, ri = next(x for x in st if x[0] is self.files[self.fi])
+        self._snap_tag = None; self._iss_cache = {}
         fi = self.files.index(f)
         self.fill_files(); self.select_file(fi); self.fill_records()
         if f.records: self.select_rec(min(ri if ri is not None else 0, len(f.records) - 1))
@@ -1780,6 +1789,41 @@ class Editor:
                 except Exception as ex:
                     self.say(f"Could not update {mf.name}: {ex}")
         return moved, mani
+
+    # ---------- copy Width/Height to the other records with the same replacement PNG for the same vanilla NPC
+    SIZE_KEYS = ("Width", "Height", "UseExactDimensions")
+
+    def twins(self, r):
+        key = tuple(r.get(k) for k in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord"))
+        if None in key: return []
+        return [(fi, i) for fi, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch")
+                for i, x in enumerate(f.records)
+                if x is not r and tuple(x.get(k) for k in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord")) == key]
+
+    def twins_tip(self):
+        r = self.cur(); tw = self.twins(r) if r else []
+        if not tw: return "Copy Width / Height / Exact dimensions to every other record with the same original NPC and the same replacement PNG. None for this record."
+        diff = sum(1 for fi, i in tw if any(self.files[fi].records[i].get(k) != r.get(k) for k in self.SIZE_KEYS))
+        names = sorted({f"{self.files[fi].name} #{i + 1}" for fi, i in tw})
+        return (f"Copy Width / Height / Exact dimensions to the {len(tw)} other record(s) with the same original NPC and replacement PNG"
+                f" ({diff} differ now): " + ", ".join(names[:8]) + (" ..." if len(names) > 8 else ""))
+
+    def copy_size_to_twins(self):
+        r = self.cur()
+        if r is None: return
+        tw = self.twins(r)
+        if not tw: return self.say("No other record uses this replacement PNG for this original NPC.")
+        self.snap(fi=sorted({self.fi} | {fi for fi, _ in tw}))
+        changed = 0
+        for fi, i in tw:
+            x = self.files[fi].records[i]; before = {k: x.get(k) for k in self.SIZE_KEYS}
+            for k in self.SIZE_KEYS:
+                if k in r: N.set_field(x, k, r[k])
+                else: x.pop(k, None)
+            if before != {k: x.get(k) for k in self.SIZE_KEYS}: changed += 1; self.files[fi].dirty = True
+        self._iss_cache = {}; self.fill_files(); self.fill_records_keep() if hasattr(self, "fill_records_keep") else self.fill_records()
+        self.say(f"Width/Height copied to {changed} of {len(tw)} matching record(s) in "
+                 f"{len({fi for fi, _ in tw})} file(s) (not saved yet; Ctrl+Z undoes).")
 
     def fit_dimensions(self):
         """Width/Height so the sprite keeps its PNG aspect ratio and 320 px = the replaced vanilla NPC's in-game height."""

@@ -15,3 +15,5 @@ Ideas from Glarthon. Not built yet: wait until the current version has been test
 - [x] "Fit" button: set the record's Width/Height from the replacement PNG's aspect ratio (320 px baseline = the replaced NPC's height).
 - [x] Detect leftover texture XMLs next to replacement PNGs and import their scale into Width/Height (XML button) (2026-12-12).
 - [x] Undo / redo with Ctrl+Z / Ctrl+Y (2026-12-12).
+- [x] Copy Width/Height to duplicate records of the same NPC (2026-12-12).
+- [x] Fix: the Auto / Fit / XML buttons were pushed out of view by the entry fields.
