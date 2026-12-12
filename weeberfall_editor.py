@@ -165,8 +165,8 @@ class Glass:
             if isinstance(w, tk.Frame) and not isinstance(w, tk.Toplevel):
                 g = getattr(w, "_glass", None)
                 if g is None:
-                    g = w._glass = tk.Label(w, bd=0, highlightthickness=0, bg=PANEL)
-                    g.place(x=0, y=0, relwidth=1, relheight=1); g.lower()
+                    g = w._glass = tk.Label(w, bd=0, highlightthickness=0, padx=0, pady=0, bg=PANEL)
+                    g.place(x=0, y=0, relwidth=1, relheight=1, bordermode="outside"); g.lower()
                 im = cls.crop(w)
                 if im is not None: g.img = ImageTk.PhotoImage(im); g.config(image=g.img)
             elif isinstance(w, tk.Canvas) and hasattr(w, "_glass_item"):
