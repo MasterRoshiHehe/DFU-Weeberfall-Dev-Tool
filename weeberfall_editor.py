@@ -1763,7 +1763,7 @@ class Editor:
             return messagebox.showinfo("Not covered", "This report has no vanilla data. Install the new Weeberfall Report mod and run weeb_report again.")
         own = {}
         for f in self.files:
-            if getattr(f, "source", None): continue
+            if getattr(f, "source", None) not in (None, "Patch"): continue     # your patch records cover too
             for r in f.records:
                 own.setdefault((r.get("TextureArchive"), r.get("TextureRecord")), []).append(r)
         miss = {}
