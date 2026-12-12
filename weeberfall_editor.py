@@ -2616,7 +2616,7 @@ class Editor:
         """One fixed pixels-per-unit for every record, so sizes compare between records too. Only if a sprite would not
         fit under the window top (very tall ones) does the scale shrink."""
         boxes = [(self.views[k]["flat"]) for k in ("orig", "repl")]
-        ppu = None
+        ppu = None; self._ppu_norm = min(p.box[3] / self.VIEW_UNITS for p in boxes)
         for p in boxes:
             _, foot, bw, bh = p.box; q = bh / self.VIEW_UNITS
             if p.world: q = min(q, (foot - 4) / p.world[1], bw / p.world[0])
@@ -2626,21 +2626,23 @@ class Editor:
         zmax = max(1.0, (o.box[3] / o.world[1]) / ppu) if (o.world and ppu) else 1.0
         self.zoom = min(max(1.0, getattr(self, "zoom", 1.0)), zmax); self._zmax = zmax
         ppu *= self.zoom
-        self.place_podiums()
+        self.place_podiums(ppu)
         for p in boxes:
             p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
 
-    def place_podiums(self):
-        """Podiums scale with the wheel zoom around the sprites' feet (they come closer / move away), cut off at the tray."""
+    def place_podiums(self, ppu=None):
+        """Podiums scale with the sprites (same pixels per world unit), around the sprites' feet: a very tall sprite
+        shrinks both NPCs and their podiums (further away), the wheel zoom brings them closer. Podiums stop growing
+        before they would leave their half of the scene; past that only the sprites grow."""
         g = getattr(self, "geo", None); plat = self.art().get("Platform")
         if not g or plat is None: return
-        mw = g["rx"] - g["lx"]; s = getattr(self, "zoom", 1.0)
+        mw = g["rx"] - g["lx"]; norm = getattr(self, "_ppu_norm", None)
+        s = (ppu / norm) if (ppu and norm) else 1.0
+        s = max(0.15, min(s, mw / 2 * 0.98 / g["pwid"]))
         w, h = int(g["pwid"] * s), int(g["ph"] * s); foot = g["foot0"]
         top = foot - (foot - g["ptop"]) * s                     # the feet stay where they are, the podium grows around them
         cut = int(min(h, g["ttop"] + 6 - top))
-        # like a camera moving in: the podiums (and the sprites on them) spread apart so they never overlap; the outer
-        # parts go behind the side menus
-        mid = (g["lx"] + g["rx"]) / 2; half = max(mw / 4, w / 2 + 4)
+        mid = (g["lx"] + g["rx"]) / 2; half = mw / 4
         cxz = {"orig": mid - half, "repl": mid + half}; self._cxz = cxz
         for k in ("orig", "repl"):
             P = self.views[k]["flat"]
