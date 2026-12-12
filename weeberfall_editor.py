@@ -1085,6 +1085,7 @@ class Editor:
         Exact dimensions (Width/Height) win; else the vanilla NPC's billboard size (arena2) times the sprite's XML
         scaleX/scaleY, keeping the PNG's proportions (height decides). Without arena2: PNG size, and 320x320 sprites
         (sitting characters) count as 0.6 tall."""
+        self._tall = getattr(self, "_tall", {}); self._tall[k] = 1.0
         if not frames: return None, "-"
         pw, ph = frames[0].size
         if k == "repl" and r.get("UseExactDimensions") is True:
@@ -1095,20 +1096,30 @@ class Editor:
         sc = D.read_xml_scale(xp) if xp else None
         sx, sy = sc or (1.0, 1.0)
         base = self.a2.flat_size(ta, tr) if (ta is not None and tr is not None) else None
+        tall = ph / 320 if ph > 320 else 1.0     # Weeberfall rule: 320 px = one character; taller sprites (pole dancers) add height above
+        self._tall[k] = tall
+        if tall > 1 and sc:                      # the 320 px rule decides their size; their XML stretch is shown but not applied
+            sc_note = f" XML {sx:g}/{sy:g} not applied"; sx = sy = 1.0; sc = None
+        else:
+            sc_note = ""
         if base:
-            h = base[1] * sy; w = h * pw / ph * (sx / sy if sy else 1)
-            return (w, h), f"{w:.0f}x{h:.0f} (vanilla {ta}_{tr} {base[0]}x{base[1]}" + (f" x XML {sx:g}/{sy:g})" if sc else ")")
+            h = base[1] * sy * tall; w = h * pw / ph * (sx / sy if sy else 1)
+            return (w, h), f"{w:.0f}x{h:.0f} (vanilla {ta}_{tr} {base[0]}x{base[1]}" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (f", {ph}px = {tall:.2f} chars tall{sc_note})" if tall > 1 else ")")
         f = 0.6 if (pw, ph) == (320, 320) else 1.0
         w, h = pw * sx * f / 4, ph * sy * f / 4
-        return (w, h), (f"PNG size" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (" x0.6 (sitting)" if f < 1 else "") + " (no arena2)")
+        return (w, h), (f"PNG size" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (" x0.6 (sitting)" if f < 1 else "")
+                        + (f", {ph}px = {tall:.2f} chars tall{sc_note}" if tall > 1 else "") + " (no arena2)")
 
     def fit_world(self):
         """One pixels-per-unit for both sprites: the taller one fills its box."""
         boxes = [(self.views[k]["flat"]) for k in ("orig", "repl")]
+        tall = getattr(self, "_tall", {})
         ppu = None
-        for p in boxes:
+        for k, p in zip(("orig", "repl"), boxes):
             if p.world:
-                _, _, bw, bh = p.box; q = min(bh / p.world[1], bw / p.world[0])
+                _, foot, bw, bh = p.box; t = tall.get(k, 1.0)
+                # the character (one 320 px unit) fills the box; extra height (a pole) may rise above it up to the window top
+                q = min(bh / (p.world[1] / t), (foot - 4) / p.world[1], bw / p.world[0])
                 ppu = q if ppu is None else min(ppu, q)
         for p in boxes:
             p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
