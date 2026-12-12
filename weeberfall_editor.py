@@ -450,7 +450,7 @@ class Editor:
         self.streaming_dir = tk.StringVar(value=cfg.get("streaming", ""))
         wd = cfg.get("weeb") or (WEEB_DEFAULT if Path(WEEB_DEFAULT).is_dir() else "")
         self.weeb_dir = tk.StringVar(value=wd)
-        self.files = []; self.fi = None; self.ri = None; self._loading = False; self._prev_job = None
+        self.files = []; self.fi = None; self.ri = None; self.fmap = []; self.rmap = []; self._loading = False; self._prev_job = None
         self.index = D.AssetIndex([]); self.a2 = D.Arena2(None); self.res = D.PortraitResolver(self.index, self.a2)
         self.low = tk.BooleanVar(value=False); self.mood = tk.StringVar(value=""); self.sound = tk.BooleanVar(value=True)
         self.orig_src = tk.StringVar(value=cfg.get("orig_src", "weeb"))
@@ -485,6 +485,7 @@ class Editor:
         btn(top, "Folders…", self.folders_dialog).pack(side="left")
         btn(top, "Reload", self.reload).pack(side="left", padx=4)
         btn(top, "Check", self.check_dialog, accent=True).pack(side="right")
+        self.build_filter(f)
         olab(f, "Category files").pack(anchor="w", pady=(6, 0))
         self.flb = self._listbox(f, 6); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file()); Tip(self.flb, self.file_tip)
         olab(f, "Records").pack(anchor="w", pady=(6, 0))
@@ -797,14 +798,17 @@ class Editor:
         if self.files: self.flb.selection_set(0); self.pick_file()
 
     def fill_files(self):
-        sel = self.flb.curselection(); self.flb.delete(0, "end")
-        for f in self.files:
+        self.flb.delete(0, "end"); act = self.filter_active(); self.fmap = []
+        for fi, f in enumerate(self.files):
+            hits = sum(1 for r in f.records if self.rec_matches(r)) if act else len(f.records)
+            if act and not hits: continue
+            self.fmap.append(fi)
             iss = [x for r in f.records for x in self.issues(r, f)]
             mark = "⚠ " if f.error or any(l == "error" for l, _, _ in iss) else ("! " if iss else "")
-            self.flb.insert("end", f"{mark}{'* ' if f.dirty else ''}{f.name}  ({len(f.records)})")
+            self.flb.insert("end", f"{mark}{'* ' if f.dirty else ''}{f.name}  ({f'{hits}/' if act else ''}{len(f.records)})")
             if f.error or any(l == "error" for l, _, _ in iss): self.flb.itemconfig("end", fg=WARN_LIGHT)
             elif iss: self.flb.itemconfig("end", fg=WARN_SOFT)
-        if sel: self.flb.selection_set(sel[0])
+        if self.fi in self.fmap: self.flb.selection_set(self.fmap.index(self.fi))
 
     def issues(self, r, f=None):
         f = f or (self.files[self.fi] if self.fi is not None else None)
@@ -813,8 +817,8 @@ class Editor:
     def file_tip(self, e):
         if not self.files: return ""
         i = self.flb.nearest(e.y); bb = self.flb.bbox(i)
-        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(self.files): return ""
-        f = self.files[i]; lines = []
+        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(self.fmap): return ""
+        f = self.files[self.fmap[i]]; lines = []
         if f.error: lines.append(f"Invalid JSON: {f.error}. Read with fixes: {', '.join(f.fixes) or 'none'}. Saving writes strict JSON.")
         bad = [(n + 1, x) for n, r in enumerate(f.records) for x in self.issues(r, f)]
         for n, (l, k, m) in bad[:12]: lines.append(f"#{n}: {m}")
@@ -824,8 +828,8 @@ class Editor:
     def rec_tip(self, e):
         if self.fi is None: return ""
         recs = self.files[self.fi].records; i = self.rlb.nearest(e.y); bb = self.rlb.bbox(i)
-        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(recs): return ""
-        iss = self.issues(recs[i])
+        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(self.rmap): return ""
+        iss = self.issues(recs[self.rmap[i]])
         return "\n".join(("Error: " if l == "error" else "") + m + ("" if k in self.w or k is None else "") for l, k, m in iss)
 
     def mark_fields(self, r):
@@ -843,9 +847,12 @@ class Editor:
         return f"{i + 1}. {r.get('Description') or r.get('Replacement') or N.replacement_label(r)}"
 
     def fill_records(self):
-        self.rlb.delete(0, "end")
+        self.rlb.delete(0, "end"); self.rmap = []
         if self.fi is None: return
+        act = self.filter_active()
         for i, r in enumerate(self.files[self.fi].records):
+            if act and not self.rec_matches(r): continue
+            self.rmap.append(i)
             self.rlb.insert("end", self.rec_label(i, r))
             iss = self.issues(r)
             if any(l == "error" for l, _, _ in iss): self.rlb.itemconfig("end", fg=WARN_LIGHT)
@@ -854,11 +861,11 @@ class Editor:
     def pick_file(self):
         s = self.flb.curselection()
         if not s: return
-        self.fi = s[0]; f = self.files[self.fi]; self.fill_records()
+        self.fi = self.fmap[s[0]]; f = self.files[self.fi]; self.fill_records()
         if f.error:
             self.msg.config(text=f"{f.name} is not valid JSON ({f.error}). Read with fixes: {', '.join(f.fixes) or 'none'}. "
                                  "Saving writes strict JSON.")
-        if f.records: self.rlb.selection_set(0); self.pick_record()
+        if self.rmap: self.rlb.selection_set(0); self.pick_record()
         else: self.ri = None
 
     def cur(self):
@@ -869,7 +876,7 @@ class Editor:
     def pick_record(self):
         s = self.rlb.curselection()
         if not s: return
-        self.ri = s[0]; r = self.cur(); self._loading = True
+        self.ri = self.rmap[s[0]]; r = self.cur(); self._loading = True
         try:
             for key, w in self.w.items():
                 present = key in r; w["use"].set(present or not w["optional"]); v = r.get(key)
@@ -916,7 +923,8 @@ class Editor:
                 if not ok: self.msg.config(text=f"{key}: not a valid value"); return
                 N.set_field(r, key, val)
         f.dirty = True; self.fill_files()
-        self.rlb.delete(self.ri); self.rlb.insert(self.ri, self.rec_label(self.ri, r)); self.rlb.selection_set(self.ri)
+        if self.ri in self.rmap:
+            row = self.rmap.index(self.ri); self.rlb.delete(row); self.rlb.insert(row, self.rec_label(self.ri, r)); self.rlb.selection_set(row)
         self.show_msgs()
         if key in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait",
                    "Width", "Height", "UseExactDimensions"):
@@ -980,7 +988,7 @@ class Editor:
             cats = [x.get("Category") for x in f.records if x.get("Category")]
             if cats: r["Category"] = cats[0]
         f.records.append(r); f.dirty = True; self.fill_files(); self.fill_records()
-        self.rlb.selection_clear(0, "end"); self.rlb.selection_set("end"); self.rlb.see("end"); self.pick_record()
+        self.select_rec(len(f.records) - 1)
 
     def dup_record(self):
         r = self.cur()
@@ -990,7 +998,7 @@ class Editor:
         r = self.cur()
         if r is None or not messagebox.askyesno("Weeberfall Editor", f"Delete record {self.ri + 1}?"): return
         f = self.files[self.fi]; del f.records[self.ri]; f.dirty = True; self.fill_files(); self.fill_records()
-        if f.records: self.rlb.selection_set(min(self.ri, len(f.records) - 1)); self.pick_record()
+        if f.records: self.select_rec(min(self.ri, len(f.records) - 1))
 
     def move(self, d):
         r = self.cur()
@@ -998,7 +1006,7 @@ class Editor:
         recs = self.files[self.fi].records; j = self.ri + d
         if not 0 <= j < len(recs): return
         recs[self.ri], recs[j] = recs[j], recs[self.ri]; self.files[self.fi].dirty = True
-        self.fill_files(); self.fill_records(); self.rlb.selection_set(j); self.ri = j
+        self.fill_files(); self.fill_records(); self.select_rec(j)
 
     def save_file(self):
         if self.fi is None: return
@@ -1008,7 +1016,7 @@ class Editor:
             messagebox.showerror("Not saved", f"{f.name} has problems that would make bad JSON:\n\n" + "\n".join(m for _, m in probs[:20]))
             return
         self.fill_files(); self.fill_records()
-        if self.ri is not None and self.ri < len(f.records): self.rlb.selection_set(self.ri)
+        if self.ri is not None and self.ri in self.rmap: self.rlb.selection_set(self.rmap.index(self.ri))
         self.status.config(text=f"Saved {f.name} (first save kept a .bak copy).")
 
     # ---------- checks
@@ -1040,9 +1048,8 @@ class Editor:
             lvl, fname, rec, _ = res[int(s[0])]
             for i, f in enumerate(self.files):
                 if f.name == fname:
-                    self.flb.selection_clear(0, "end"); self.flb.selection_set(i); self.flb.see(i); self.pick_file()
-                    if rec:
-                        self.rlb.selection_clear(0, "end"); self.rlb.selection_set(rec - 1); self.rlb.see(rec - 1); self.pick_record()
+                    self.select_file(i)
+                    if rec: self.select_rec(rec - 1)
         tree.bind("<Double-1>", goto)
 
     # ---------- PNG import
@@ -1090,7 +1097,7 @@ class Editor:
         f.dirty = True; self.fill_files(); self.fill_records()
         self.status.config(text=f"Added {len(new)} record(s) from {Path(folder).name}, copied from the selected record. Fill in Original archive/record and Description.")
         self.reload_index_only()
-        self.rlb.selection_set(len(f.records) - len(new)); self.pick_record()
+        self.select_rec(len(f.records) - len(new))
 
     def index_roots(self):
         """Weeberfall mod first (only its Textures/Sound, not backups), then StreamingAssets, then the packer's Mods folder."""
@@ -1106,6 +1113,84 @@ class Editor:
     def reload_index_only(self):
         self.index = D.AssetIndex(self.index_roots())
         self.res = D.PortraitResolver(self.index, self.a2)
+
+    # ---------- filter: show only records that can appear in a region / building type / faction, or contain a text
+    ANY_REGION, ANY_BT, ANY_FAC = "Any region", "Any building", "Any faction"
+
+    def build_filter(self, f):
+        self.flt = dict(region=tk.StringVar(value=self.ANY_REGION), bt=tk.StringVar(value=self.ANY_BT),
+                        fac=tk.StringVar(value=self.ANY_FAC), text=tk.StringVar(), exact=tk.BooleanVar(value=False))
+        box = tk.Frame(f, bg=PANEL); box.pack(fill="x", pady=(6, 0))
+        olab(box, "Filter").grid(row=0, column=0, sticky="w")
+        OCheck(box, "exact only", self.flt["exact"], command=self.apply_filter).grid(row=0, column=1, sticky="e")
+        self.flt_region = ttk.Combobox(box, textvariable=self.flt["region"], values=[self.ANY_REGION] + sorted(D.REGIONS), height=20,
+                                       style="Stone.TCombobox", width=16, state="readonly")
+        self.flt_bt = ttk.Combobox(box, textvariable=self.flt["bt"], values=[self.ANY_BT] + [D.label(D.BUILDING_TYPES, v) for v, _ in D.BUILDING_TYPES if v != -1],
+                                   height=20, style="Stone.TCombobox", width=16, state="readonly")
+        self.flt_fac = ttk.Combobox(box, textvariable=self.flt["fac"], values=[self.ANY_FAC] + [D.label(D.FACTIONS, v) for v, _ in D.FACTIONS if v != -1],
+                                    height=20, style="Stone.TCombobox", width=16, state="readonly")
+        self.flt_region.grid(row=1, column=0, sticky="ew", pady=1, padx=(0, 2)); self.flt_bt.grid(row=1, column=1, sticky="ew", pady=1)
+        self.flt_fac.grid(row=2, column=0, sticky="ew", pady=1, padx=(0, 2))
+        rowt = tk.Frame(box, bg=PANEL); rowt.grid(row=2, column=1, sticky="ew")
+        ent = tk.Entry(rowt, textvariable=self.flt["text"], bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2, width=10)
+        btn(rowt, "X", self.clear_filter).pack(side="right", padx=(2, 0)); ent.pack(side="left", fill="x", expand=True, ipady=1)
+        Tip(box.grid_slaves(row=0, column=1)[0], lambda e: "Leave out records that match only because they allow any region / building / faction")
+        Tip(ent, lambda e: "Text search in every value of a record (description, numbers, labels...)")
+        box.columnconfigure(0, weight=1); box.columnconfigure(1, weight=1)
+        for k in ("region", "bt", "fac", "text"): self.flt[k].trace_add("write", lambda *a: self.apply_filter_soon())
+
+    def filter_active(self):
+        F = getattr(self, "flt", None)
+        return bool(F) and (F["region"].get() != self.ANY_REGION or F["bt"].get() != self.ANY_BT
+                            or F["fac"].get() != self.ANY_FAC or F["text"].get().strip() != "")
+
+    def rec_matches(self, r):
+        F = self.flt; exact = F["exact"].get()
+        reg = F["region"].get()
+        if reg != self.ANY_REGION and reg in D.REGIONS:
+            rid = D.REGIONS.index(reg); regs = r.get("Regions")
+            wild = not isinstance(regs, list) or not regs or -1 in regs
+            if (wild and exact) or (not wild and rid not in regs): return False
+        for key, var, anyv in (("BuildingType", F["bt"], self.ANY_BT), ("FactionId", F["fac"], self.ANY_FAC)):
+            if var.get() == anyv: continue
+            want = D.parse_label(var.get()); v = r.get(key)
+            wild = v is None or v == -1
+            if (wild and exact) or (not wild and v != want): return False
+        t = F["text"].get().strip().lower()
+        if t and t not in json.dumps(r, ensure_ascii=False).lower(): return False
+        return True
+
+    def apply_filter_soon(self):
+        if getattr(self, "_flt_job", None): self.cv.after_cancel(self._flt_job)
+        self._flt_job = self.cv.after(250, self.apply_filter)
+
+    def apply_filter(self):
+        self._flt_job = None
+        if not self.files: return
+        self.fill_files()
+        if self.fi not in self.fmap:
+            self.fi = self.fmap[0] if self.fmap else None
+            if self.fi is not None: self.flb.selection_set(0)
+        self.fill_records()
+        if self.ri in self.rmap: self.rlb.selection_set(self.rmap.index(self.ri)); self.rlb.see(self.rmap.index(self.ri))
+        elif self.rmap: self.rlb.selection_set(0); self.pick_record()
+        if self.filter_active():
+            n = sum(1 for i in self.fmap for r in self.files[i].records if self.rec_matches(r))
+            self.say(f"Filter: {n} record(s) in {len(self.fmap)} file(s).")
+
+    def clear_filter(self):
+        F = self.flt; F["region"].set(self.ANY_REGION); F["bt"].set(self.ANY_BT); F["fac"].set(self.ANY_FAC); F["text"].set("")
+
+    def select_file(self, i):
+        if i not in self.fmap: self.clear_filter(); self.apply_filter()
+        if i not in self.fmap: return
+        row = self.fmap.index(i); self.flb.selection_clear(0, "end"); self.flb.selection_set(row); self.flb.see(row); self.pick_file()
+
+    def select_rec(self, i):
+        if i not in self.rmap:
+            self.clear_filter(); self.apply_filter()
+        if i not in self.rmap: return
+        row = self.rmap.index(i); self.rlb.selection_clear(0, "end"); self.rlb.selection_set(row); self.rlb.see(row); self.pick_record()
 
     # ---------- drag & drop PNGs from Explorer onto the replacement's portrait / variant boxes / sprite
     def setup_dnd(self):
@@ -1186,7 +1271,7 @@ class Editor:
 
     def fill_records_keep(self):
         ri = self.ri; self.fill_records()
-        if ri is not None and ri < self.rlb.size(): self.rlb.selection_set(ri)
+        if ri in self.rmap: self.rlb.selection_set(self.rmap.index(ri))
 
     def drop_portrait(self, pngs, low, mood):
         r = self.cur()
