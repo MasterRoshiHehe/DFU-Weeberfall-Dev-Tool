@@ -1,0 +1,47 @@
+# DFU Weeberfall Dev Tool
+
+One Windows exe (`DfmodPacker.exe`) with two tabs: **DFMod Packer** (build .dfmod files without Unity) and
+**Weeberfall Editor** (edit NPC Flat Replacer JSON with live previews). Build it with `build-exe.bat`
+(uv + Python 3.12 + PyInstaller); output is `dist\DfmodPacker.exe`. Wishlist: [TODO.md](TODO.md).
+
+![Weeberfall Editor](docs/editor-preview.png)
+
+## DFMod Packer tab
+
+Packs a mod straight from its `<Mod>.dfmod.json` (the same file Mod Builder uses) into a Unity 2019.4.40f1
+AssetBundle. Unity doesn't have to be open or even installed. It was made for Weeberfall-style mods.
+
+| File type in "Files" | Becomes | Notes |
+|---|---|---|
+| .png | Texture2D | RGBA32, no mipmaps, Point, Clamp, readable (the 2dSpriteDefault result). Sprite sub-assets are skipped because DFU only loads textures. |
+| .wav | AudioClip | Uncompressed PCM, peak-normalized like Unity's import default. Unity itself used Vorbis, so these files are bigger but lossless. 8/16/24/32-bit and float WAVs work. |
+| .json .xml .txt .csv .bytes .html .yaml .fnt | TextAsset | Byte-for-byte. |
+| .cs | `<name>.cs.txt` TextAsset | Same as Mod Builder. DFU compiles it at runtime. |
+| anything else | error | Build that mod in Unity. |
+
+## Use (Windows)
+1. Install `uv` (https://docs.astral.sh/uv/) or Python 3.9+. The .bat installs the dependencies itself.
+2. Drag a `*.dfmod.json` onto `pack-dfmod.bat`, or run `pack-dfmod.bat all`.
+3. Output goes to `<DFU project>\ModBuilds\StandaloneWindows\<mod title lowercase>.dfmod`. That's the same name Mod Builder suggests.
+
+Options (add after the json path): `--targets win,osx,linux`, `--out D:\somewhere`, `--name "custom name"`.
+`--write-metas <folder>` writes 2dSpriteDefault `.meta` files for PNGs that don't have one yet, only needed if you'll open them in Unity later.
+
+## How it was checked (2026-12-11)
+- I rebuilt "Weebs of Hammerfell - SFW" (219 files) and compared it with your Unity-built .dfmod. The same 219 asset paths and the same bundle name came out. All 208 textures had the same size, format and settings, with identical alpha and visible pixels. All text assets matched (the manifest only differs because the json was edited after your last Unity build).
+- The only texture difference: the hidden colour under fully transparent pixels. Unity's "Alpha Is Transparency" bleeds edge colours there. The tool does a similar bleed, but the values aren't identical.
+- I decoded the WAV output with the real FMOD library (what Unity uses) and it was bit-exact against the source.
+- 4,657 textures took about 2 minutes and about 5 GB of RAM peak. WeeberfallDefinitiveEdition (about 5k PNGs) will be similar.
+- **Not yet tested in-game.** Load one in DFU before you publish anything built with it.
+
+## Weeberfall Editor tab
+
+Second tab of the same exe. Edits NPC Flat Replacer JSON (`Weeberfall-NPCFR-jsons/FlatReplacements`).
+
+- **Folders…**: the FlatReplacements folder, the Weeberfall mod folder (default `D:\Modding\DFU\mods\WeeberfallMain`; its Textures/Sound are used for the original NPCs: sprite from its PNGs, portrait from the record that replaces that vanilla NPC with itself), optionally the Daggerfall `arena2` folder (vanilla flats, portraits and FLATS.CFG face indexes for the "original NPC" preview) and DFU `StreamingAssets` (loose files). PNG/WAV are also looked up in the packer's Mods folder.
+- Record form with dropdowns: regions, faction, building type, social group, name bank, gender, priority. Optional fields have a checkbox; unticked means the key is left out.
+- **Save file** writes strict JSON (no trailing commas or blank values) and keeps a `.bak` of the first original. Files that were invalid JSON load with fixes (leading zeros, missing/trailing commas) and are marked ⚠.
+- **Check**: invalid JSON, blank/missing fields, stale labels, missing PNGs/portraits, duplicate records, and records that compete for the same NPC at the same priority.
+- **Import PNG folder…**: one new record per `archive_record-0.png` (others get the next free record numbers and are copied in), copied from the selected record.
+- Look: the scene is built at runtime from `src\Editor background NEW.png` (tavern), `PillarL/PillarR.png` (only the brick shaft, scaled to fill each menu; the menus are written on it) and two `Platform.png`. Text uses `src\daggerfall.otf`; buttons and frames come from `src\dfui`; portraits sit in a gold frame on `portrait_bg.png`.
+- Previews: the original and replacement sprites stand on the two platforms (portraits above them, controls below), animated at the game rates (static flats 5 fps; mobile NPCs 4 fps walking, 1 fps idle; DynamicPortraits 0.2 s per frame). Up/Down (`_Low`), Neutral/Happy/Angry, and Greeting/Win/Lose follow DynamicPortraits' lookup and fallback order, overlays and sounds included. "Portrait files…" lists which DynamicPortraits files exist for the portrait.

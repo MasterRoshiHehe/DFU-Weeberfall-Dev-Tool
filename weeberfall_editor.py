@@ -1,0 +1,1064 @@
+# weeberfall_editor.py - "Weeberfall Editor" tab of DfmodPacker: edit NPC Flat Replacer JSON with dropdowns,
+# strict save, checks, PNG import, and two animated previews (original NPC vs replacement) with DynamicPortraits states.
+import json, os, re, shutil, sys, tempfile, time, wave
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, font as tkfont
+from PIL import Image, ImageTk
+
+import dfdata as D
+
+WEEB_DEFAULT = r"D:\Modding\DFU\mods\WeeberfallMain"
+import npcfr as N
+
+# Daggerfall UI theme: marble panels in gold frames, lighter grey boxes, yellow menu text, red/stone buttons (dfui.py)
+import dfui
+SRC = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "src"
+PANEL = "#3b342b"      # recessed stone box cut into the pillar
+BOX_EDGE = "#1a1612"
+BG = "#1d1915"         # dark inset for lists / entries
+FG = "#ece8d4"         # text in fields and on the scene
+TEXT = dfui.YELLOW     # Daggerfall menu text
+DIM = "#cfcbbb"
+ACCENT = "#8a1c0a"     # Daggerfall red (selection, main buttons)
+STONE_BTN = "#6d6250"
+TICK = "#1d1915"
+WOOD, WOOD_FG = PANEL, dfui.YELLOW
+BAD, WARN, WARN_LIGHT = "#7a2416", "#ffa070", "#ffb070"
+VIEW_BG = "#121214"
+FONT = ("Georgia", 10, "bold")
+CHK = dict(bg=PANEL, fg=TEXT, selectcolor=TICK, activebackground=PANEL, activeforeground=TEXT, font=FONT, highlightthickness=0, bd=0)
+
+# (key, label, kind, choices, optional)
+FIELDS = [
+    ("Replacement", "Label", "str", None, True),
+    ("Category", "Category", "combo_str", None, True),
+    ("Description", "Description", "str", None, True),
+    ("Regions", "Regions", "regions", None, False),
+    ("FactionId", "Faction", "combo_int", D.FACTIONS, False),
+    ("BuildingType", "Building type", "combo_int", D.BUILDING_TYPES, False),
+    ("LocationTypes", "Location types", "combo_int", D.LOCATION_TYPES, True),
+    ("QualityMin", "Quality min", "int", None, False),
+    ("QualityMax", "Quality max", "int", None, False),
+    ("SocialGroup", "Social group", "combo_int", D.SOCIAL_GROUPS, True),
+    ("NameBank", "Name bank", "combo_int", D.NAME_BANKS, True),
+    ("Gender", "Gender", "combo_int", D.GENDERS, True),
+    ("TextureArchive", "Original archive", "int", None, False),
+    ("TextureRecord", "Original record", "int", None, False),
+    ("ReplaceTextureArchive", "Replace archive", "int", None, False),
+    ("ReplaceTextureRecord", "Replace record", "int", None, False),
+    ("FlatPortrait", "Portrait ID", "int", None, False),
+    ("FlatTextureName", "FlatTextureName", "str", None, False),
+    ("UseExactDimensions", "Exact dimensions", "bool", None, False),
+    ("Width", "Width", "float", None, True),
+    ("Height", "Height", "float", None, True),
+    ("Priority", "Priority", "combo_int", [(p, str(p)) for p in D.PRIORITIES], False),
+]
+SPEC_KEYS = {f[0] for f in FIELDS}
+NEW_RECORD = {"Replacement": "", "Category": "", "Description": "", "Regions": [-1], "FactionId": -1, "BuildingType": -1,
+              "QualityMin": 1, "QualityMax": 20, "NameBank": 0, "Gender": 1, "TextureArchive": 182, "TextureRecord": 0,
+              "ReplaceTextureArchive": 69000, "ReplaceTextureRecord": 0, "FlatTextureName": "-1", "UseExactDimensions": False,
+              "FlatPortrait": 6900000, "Priority": 10}
+
+
+_BTN_IMGS = []
+
+
+def btn_face(text, accent=False):
+    """PhotoImage of a Daggerfall button with the text drawn in (stone, or red for main/active)."""
+    from PIL import ImageDraw
+    f = df_font(12); tw, th = df_size(text, f); w = tw + 22; h = th + 8
+    face = dfui.button(SRC, w, h, red=accent, seed=hash(text) & 0xffff).convert("RGBA")
+    df_text(ImageDraw.Draw(face), ((w - tw) // 2, (h - th) // 2 + 1), text, f, TEXT)
+    img = ImageTk.PhotoImage(face); _BTN_IMGS.append(img)
+    return img, w, h
+
+
+def btn(parent, text, cmd, accent=False, **kw):
+    """Daggerfall button: stone (or red for main actions) face with bevel and yellow text."""
+    b = tk.Button(parent, text=text, command=cmd, relief="flat", bd=0, highlightthickness=0, padx=10, pady=2,
+                  bg=PANEL, fg=TEXT, activebackground=PANEL, activeforeground="#ffffff", cursor="hand2",
+                  font=("Georgia", 9, "bold"), compound="center", **kw)
+    try:
+        img, w, h = btn_face(text, accent)
+        b.config(image=img, text="", padx=0, pady=0, width=w, height=h)
+    except Exception:
+        b.config(relief="raised", bd=2, bg=ACCENT if accent else STONE_BTN)
+    return b
+
+
+def skin(outer, inner_pad=8, seed=0):
+    """Panels are see-through: the background art under them is painted into every frame and label
+    (Glass), so the menus are written straight onto the pillars. Returns the frame to fill."""
+    inner = tk.Frame(outer, bg=PANEL)
+    inner.pack(fill="both", expand=True, padx=inner_pad, pady=inner_pad)
+    return inner
+
+
+def lab(parent, text, **kw):
+    kw.setdefault("bg", PANEL); kw.setdefault("fg", TEXT); kw.setdefault("font", FONT)
+    return tk.Label(parent, text=text, **kw)
+
+
+# ---------------------------------------------------------------- see-through widgets
+_DFMAP = str.maketrans({"≥": ">=", "≤": "<=", "…": "...", "▲": "Up", "▼": "Dn", "×": "x", "⚠": "!", "✖": "X", "•": "-", "—": "-", "–": "-"})
+_DFONTS = {}
+
+
+def df_font(px=16):
+    """The Daggerfall pixel font (src/daggerfall.otf); crisp at multiples of 8 px."""
+    if px not in _DFONTS:
+        try:
+            from PIL import ImageFont
+            _DFONTS[px] = ImageFont.truetype(str(SRC / "daggerfall.otf"), px)
+        except Exception:
+            _DFONTS[px] = _pil_font(px - 2)
+    return _DFONTS[px]
+
+
+def df_text(draw, xy, text, font, fill, shadow=1):
+    """Daggerfall-style text: hard pixels with a black drop shadow."""
+    draw.fontmode = "1"; x, y = xy; text = str(text).translate(_DFMAP)
+    for dx, dy in ((shadow, shadow), (shadow, 0), (0, shadow), (-1, 0), (0, -1)):
+        draw.text((x + dx, y + dy), text, font=font, fill=(0, 0, 0, 255))
+    draw.text((x, y), text, font=font, fill=fill)
+
+
+def df_size(text, font):
+    from PIL import ImageDraw
+    d = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    lines = str(text).translate(_DFMAP).split("\n")
+    asc, desc = font.getmetrics()
+    return int(max((d.textlength(l, font=font) for l in lines), default=0)), (asc + desc + 2) * len(lines)
+
+
+def _pil_font(px, bold=True):
+    from PIL import ImageFont
+    names = (["georgiab.ttf", "Georgia Bold.ttf", "DejaVuSerif-Bold.ttf"] if bold else ["georgia.ttf", "DejaVuSerif.ttf"])
+    for n in names:
+        try: return ImageFont.truetype(n, px)
+        except Exception: pass
+    try: return ImageFont.load_default(px)
+    except Exception: return ImageFont.load_default()
+
+
+class Glass:
+    """Crops the window background (app.bg_pil, in canvas pixels) for whatever sits at a widget's spot."""
+    app = None; cv = None
+
+    @classmethod
+    def crop(cls, w, width=None, height=None):
+        bg = getattr(cls.app, "bg_pil", None) if cls.app else None
+        if bg is None: return None
+        x = w.winfo_rootx() - cls.cv.winfo_rootx(); y = w.winfo_rooty() - cls.cv.winfo_rooty()
+        width = width or w.winfo_width(); height = height or w.winfo_height()
+        if width < 2 or height < 2: return None
+        return bg.crop((x, y, x + width, y + height)).convert("RGBA")
+
+    @classmethod
+    def paint(cls, root):
+        """Repaint every see-through piece under root (frames get a background label, OText re-renders)."""
+        stack = [root]
+        while stack:
+            w = stack.pop()
+            if isinstance(w, OText): w.render(); continue
+            if isinstance(w, tk.Frame) and not isinstance(w, tk.Toplevel):
+                g = getattr(w, "_glass", None)
+                if g is None:
+                    g = w._glass = tk.Label(w, bd=0, highlightthickness=0, bg=PANEL)
+                    g.place(x=0, y=0, relwidth=1, relheight=1); g.lower()
+                im = cls.crop(w)
+                if im is not None: g.img = ImageTk.PhotoImage(im); g.config(image=g.img)
+            elif isinstance(w, tk.Canvas) and hasattr(w, "_glass_item"):
+                im = cls.crop(w)
+                if im is not None:
+                    w._glass_img = ImageTk.PhotoImage(im)
+                    w.coords(w._glass_item, w.canvasx(0), w.canvasy(0)); w.itemconfig(w._glass_item, image=w._glass_img)
+                    w.tag_lower(w._glass_item)
+            stack.extend(c for c in w.winfo_children() if c is not getattr(w, "_glass", None))
+
+
+class OText(tk.Label):
+    """Label drawn as an image: the background art under it plus outlined text, so it reads on the pillars.
+    Optional tick box / radio dot in front (see OCheck). config(text=, fg=) and cget work like a Label."""
+    BOX = 13
+
+    def __init__(self, parent, text="", fg=TEXT, size=12, wraplength=0, anchor="w", justify="left", indicator=None, **kw):
+        super().__init__(parent, bd=0, highlightthickness=0, padx=0, pady=0, bg=PANEL, **kw)
+        self._text, self._fg, self._wrap, self._anchor, self._justify = text, fg, wraplength, anchor, justify
+        self._font = df_font(size); self._ind = indicator; self._img = None; self._size = (0, 0)
+        self.bind("<Configure>", self._on_conf)
+        self.render()
+
+    def _on_conf(self, e):
+        pos = (self.winfo_rootx(), self.winfo_rooty(), e.width, e.height)
+        if pos != getattr(self, "_pos", None):
+            self._pos = pos
+            if not getattr(self, "_rj", None): self._rj = self.after_idle(self._rerender)
+
+    def _rerender(self):
+        self._rj = None; self.render()
+
+    def configure(self, cnf=None, **kw):
+        if cnf: kw.update(cnf)
+        changed = False
+        for k, a in (("text", "_text"), ("fg", "_fg"), ("wraplength", "_wrap"), ("justify", "_justify")):
+            if k in kw: setattr(self, a, kw.pop(k)); changed = True
+        r = super().configure(**kw) if kw else None
+        if changed: self.render()
+        return r
+    config = configure
+
+    def cget(self, k):
+        return {"text": self._text, "fg": self._fg}.get(k) if k in ("text", "fg") else super().cget(k)
+    __getitem__ = cget
+
+    def _wrapped(self, d):
+        lines = []
+        for para in str(self._text).translate(_DFMAP).split("\n"):
+            if not self._wrap: lines.append(para); continue
+            cur = ""
+            for word in para.split(" "):
+                t = (cur + " " + word) if cur else word
+                if cur and d.textlength(t, font=self._font) > self._wrap: lines.append(cur); cur = word
+                else: cur = t
+            lines.append(cur)
+        return lines
+
+    def indicator_on(self): return False
+
+    def render(self):
+        from PIL import ImageDraw
+        d = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+        lines = self._wrapped(d) if self._text != "" else []
+        asc, desc = self._font.getmetrics(); lh = asc + desc + 2
+        tw = int(max((d.textlength(l, font=self._font) for l in lines), default=0)) + 6
+        ind = self.BOX + 6 if self._ind else 0
+        nw, nh = tw + ind, max(lh * max(1, len(lines)) + 2, self.BOX + 4 if self._ind else 0)
+        if not lines and not self._ind: nw, nh = 1, 1
+        aw, ah = (self.winfo_width(), self.winfo_height()) if self.winfo_ismapped() else (1, 1)
+        W, H = max(nw, aw if aw > 1 else 0), max(nh, ah if ah > 1 else 0)
+        im = Glass.crop(self, W, H) if self.winfo_ismapped() else None
+        if im is None: im = Image.new("RGBA", (W, H), PANEL)
+        dr = ImageDraw.Draw(im)
+        x0 = 0 if self._anchor in ("w", "nw", "sw") else (W - nw) // 2 if self._anchor in ("center", "n", "s") else W - nw
+        y0 = (H - nh) // 2
+        if self._ind:
+            b = self.BOX; bx, by = x0 + 1, y0 + (nh - b) // 2
+            on = self.indicator_on()
+            if self._ind == "radio":
+                dr.ellipse((bx, by, bx + b, by + b), fill=(20, 16, 12, 220), outline=(0, 0, 0, 255), width=2)
+                if on: dr.ellipse((bx + 4, by + 4, bx + b - 4, by + b - 4), fill=self._fg)
+            else:
+                dr.rectangle((bx, by, bx + b, by + b), fill=(20, 16, 12, 220), outline=(0, 0, 0, 255), width=2)
+                if on: dr.line((bx + 3, by + b // 2, bx + b // 2 - 1, by + b - 4, bx + b - 3, by + 3), fill=self._fg, width=2)
+        for i, l in enumerate(lines):
+            lw = d.textlength(l, font=self._font)
+            lx = x0 + ind + 2 + ((tw - 4 - lw) / 2 if self._justify == "center" else 0)
+            df_text(dr, (lx, y0 + 1 + i * lh), l, self._font, self._fg)
+        self._img = ImageTk.PhotoImage(im); self._size = (W, H)
+        super().configure(image=self._img, width=W, height=H)
+
+
+class OCheck(OText):
+    """Tick box (value=None, BooleanVar) or radio button (value given) drawn like OText."""
+
+    def __init__(self, parent, text, variable, value=None, command=None, **kw):
+        self._var, self._val, self._cmd = variable, value, command
+        super().__init__(parent, text, indicator="check" if value is None else "radio", **kw)
+        self.config(cursor="hand2")
+        self.bind("<Button-1>", self._click)
+        self._tr = variable.trace_add("write", lambda *a: self.render())
+
+    def indicator_on(self):
+        try: v = self._var.get()
+        except Exception: return False
+        return bool(v) if self._val is None else v == self._val
+
+    def _click(self, e):
+        if self._val is None: self._var.set(not bool(self._var.get()))
+        else: self._var.set(self._val)
+        if self._cmd: self._cmd()
+
+
+def olab(parent, text, **kw):
+    return OText(parent, text, **kw)
+
+
+# ---------------------------------------------------------------- animation
+class Player:
+    """Draws frames as one image item on the main canvas, fitted into a box, at a fixed frame time
+    (time-based, so it keeps the game rate even if Tk lags)."""
+
+    def __init__(self, canvas, anchor="center"):
+        self.cv = canvas; self.anchor = anchor; self.box = (0, 0, 10, 10)
+        self.frames = []; self.ft = 0.2; self.t0 = time.perf_counter(); self._cache = {}
+        self.override = None   # (frames, overlay, t_start, duration)
+        self._comp = {}; self.empty_text = ""; self._last = None; self.state = "normal"
+        self.item = canvas.create_image(0, 0, anchor=anchor, tags=("edview",))
+        self.text = CText(canvas, width=160, fill=DIM)
+
+    def set_box(self, x, y, w, h):
+        self.box = (x, y, max(10, w), max(10, h)); self._cache = {}; self._last = None
+        tx, ty = (x, y - h / 2) if self.anchor == "s" else (x, y)
+        self.cv.coords(self.item, x, y); self.text.place(tx, ty, "center", max(80, w)); self.draw(force=True)
+
+    def set(self, frames, frame_time, empty_text=""):
+        self.frames = [f for f in frames if f is not None]; self.ft = frame_time; self.t0 = time.perf_counter()
+        self._cache = {}; self.override = None; self.empty_text = empty_text; self._last = None; self.draw(force=True)
+
+    def play(self, frames, overlay, duration):
+        self.override = ([f for f in frames if f is not None], [f for f in overlay if f is not None], time.perf_counter(), duration)
+        self._last = None; self._comp = {}; self._cache = {}
+
+    def _photo(self, img, key):
+        _, _, bw, bh = self.box
+        if key not in self._cache:
+            s = min(bw / img.width, bh / img.height)
+            if s >= 1: s = max(1, int(s))
+            w, h = max(1, int(img.width * s)), max(1, int(img.height * s))
+            self._cache[key] = ImageTk.PhotoImage(img.resize((w, h), Image.NEAREST))
+        return self._cache[key]
+
+    def draw(self, force=False):
+        now = time.perf_counter(); img = None; key = None
+        if self.override and now - self.override[2] >= self.override[3]:
+            self.override = None
+        if self.override:
+            fr, ov, ts, dur = self.override; el = now - ts; idx = int(el / D.PORTRAIT_FRAME_TIME)
+            if fr:
+                i = len(fr) - 1 if dur - el < D.PORTRAIT_FRAME_TIME else idx % len(fr); base = fr[i]; key = ("o", id(fr), i)
+            elif self.frames:
+                i = int((now - self.t0) / self.ft) % len(self.frames); base = self.frames[i]; key = ("i", i)
+            else:
+                base = None
+            if ov:
+                j = idx % len(ov); key = (key or ("none",)) + ("ov", id(ov), j)
+                if key not in self._comp:
+                    o = ov[j]
+                    if base is None: comp = o
+                    else:
+                        comp = base.copy(); comp.alpha_composite(o.resize(base.size, Image.NEAREST) if o.size != base.size else o)
+                    self._comp[key] = comp
+                img = self._comp[key]
+            else:
+                img = base
+        elif self.frames:
+            i = int((now - self.t0) / self.ft) % len(self.frames); img = self.frames[i]; key = ("i", i)
+        if key == self._last and not force: return
+        self._last = key
+        if img is None:
+            self.cv.itemconfig(self.item, image=""); self.text.config(text=self.empty_text)
+        else:
+            self._cur = self._photo(img, key)      # keep a reference: caches get cleared while it is shown
+            self.text.config(text=""); self.cv.itemconfig(self.item, image=self._cur)
+
+
+class CText:
+    """Text on the scene in the Daggerfall font (drawn as an image item). config(text=)/cget like a Label."""
+
+    def __init__(self, canvas, width=200, fill=FG, size=12, justify="center", font=None):
+        self.cv = canvas; self._t = ""; self.width = width; self.fill = fill; self.font = df_font(size); self._img = None
+        self.it = canvas.create_image(0, 0, anchor="n", tags=("edview",))
+
+    def place(self, x, y, anchor="n", width=None):
+        self.cv.coords(self.it, x, y); self.cv.itemconfig(self.it, anchor=anchor)
+        if width and width != self.width: self.width = width; self._render()
+
+    def _render(self):
+        from PIL import ImageDraw
+        if not self._t: self.cv.itemconfig(self.it, image=""); return
+        d = ImageDraw.Draw(Image.new("RGBA", (1, 1))); lines = []
+        for para in self._t.translate(_DFMAP).split("\n"):
+            cur = ""
+            for word in para.split(" "):
+                t = (cur + " " + word) if cur else word
+                if cur and d.textlength(t, font=self.font) > self.width: lines.append(cur); cur = word
+                else: cur = t
+            lines.append(cur)
+        asc, desc = self.font.getmetrics(); lh = asc + desc + 2
+        W = int(max(d.textlength(l, font=self.font) for l in lines)) + 6; H = lh * len(lines) + 4
+        im = Image.new("RGBA", (W, H), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+        for i, l in enumerate(lines):
+            df_text(dr, ((W - 6 - d.textlength(l, font=self.font)) / 2, 1 + i * lh), l, self.font, self.fill)
+        self._img = ImageTk.PhotoImage(im); self.cv.itemconfig(self.it, image=self._img)
+
+    def config(self, text=""):
+        if text == self._t: return
+        self._t = text; self._render()
+
+    def cget(self, k): return self._t
+
+
+def play_wav(path):
+    """Plays a WAV without blocking (Windows). Converts float/24-bit to 16-bit first so winsound can play it."""
+    try:
+        import winsound
+    except ImportError:
+        return
+    try:
+        winsound.PlaySound(None, 0)
+        if not path: return
+        import dfmod_pack
+        ch, rate, pcm = dfmod_pack.read_wav(Path(path), normalize=False)
+        tmp = Path(tempfile.gettempdir()) / "dfmodpacker_preview.wav"
+        with wave.open(str(tmp), "wb") as w:
+            w.setnchannels(ch); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm.tobytes())
+        winsound.PlaySound(str(tmp), winsound.SND_FILENAME | winsound.SND_ASYNC)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- editor
+class Editor:
+    def __init__(self, app, canvas):
+        self.app = app; self.cv = canvas; cfg = app.cfg
+        Glass.app, Glass.cv = app, canvas
+        self.npcfr_dir = tk.StringVar(value=cfg.get("npcfr", ""))
+        self.arena2_dir = tk.StringVar(value=cfg.get("arena2", ""))
+        self.streaming_dir = tk.StringVar(value=cfg.get("streaming", ""))
+        wd = cfg.get("weeb") or (WEEB_DEFAULT if Path(WEEB_DEFAULT).is_dir() else "")
+        self.weeb_dir = tk.StringVar(value=wd)
+        self.files = []; self.fi = None; self.ri = None; self._loading = False; self._prev_job = None
+        self.index = D.AssetIndex([]); self.a2 = D.Arena2(None); self.res = D.PortraitResolver(self.index, self.a2)
+        self.low = tk.BooleanVar(value=False); self.mood = tk.StringVar(value=""); self.sound = tk.BooleanVar(value=True)
+        self.orig_src = tk.StringVar(value=cfg.get("orig_src", "weeb"))
+        self.style()
+        self.build_left(); self.build_mid(); self.build_right()
+        self.panels = [self.left, self.mid, self.right]
+        self.cv.after(200, self.tick)
+
+    # ---------- layout pieces
+    def style(self):
+        st = ttk.Style(self.cv)
+        st.configure("Stone.TCombobox", fieldbackground=BG, foreground=FG, background=STONE_BTN, arrowcolor=TEXT,
+                     bordercolor="#000000", lightcolor=STONE_BTN, darkcolor="#000000", selectbackground=ACCENT, selectforeground="#ffffff")
+        st.map("Stone.TCombobox", fieldbackground=[("readonly", BG)], foreground=[("readonly", FG)])
+        st.configure("Stone.Vertical.TScrollbar", background=STONE_BTN, troughcolor=BG, bordercolor="#000000", arrowcolor=TEXT)
+        st.configure("Stone.Treeview", background=BG, fieldbackground=BG, foreground=FG, bordercolor="#000000")
+        st.configure("Stone.Treeview.Heading", background=STONE_BTN, foreground=TEXT, font=("Georgia", 9, "bold"))
+        st.configure("Stone.TCombobox", arrowcolor=TEXT)
+        st.map("Stone.Treeview", background=[("selected", ACCENT)])
+        self.cv.option_add("*TCombobox*Listbox.background", BG)
+        self.cv.option_add("*TCombobox*Listbox.foreground", FG)
+        self.cv.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+
+
+    def build_left(self):
+        self.left = tk.Frame(self.cv, bg=PANEL); f = skin(self.left, seed=1)
+        f.config(padx=6, pady=6)
+        top = tk.Frame(f, bg=PANEL); top.pack(fill="x")
+        btn(top, "Folders…", self.folders_dialog).pack(side="left")
+        btn(top, "Reload", self.reload).pack(side="left", padx=4)
+        btn(top, "Check", self.check_dialog, accent=True).pack(side="right")
+        olab(f, "Category files").pack(anchor="w", pady=(6, 0))
+        self.flb = self._listbox(f, 6); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file())
+        olab(f, "Records").pack(anchor="w", pady=(6, 0))
+        self.rlb = self._listbox(f, 6); self.rlb.bind("<<ListboxSelect>>", lambda e: self.pick_record())
+        row = tk.Frame(f, bg=PANEL); row.pack(fill="x", pady=(4, 0))
+        for t, c in (("New", self.new_record), ("Copy", self.dup_record), ("Delete", self.del_record), ("▲", lambda: self.move(-1)), ("▼", lambda: self.move(1))):
+            btn(row, t, c).pack(side="left", padx=(0, 3))
+        row2 = tk.Frame(f, bg=PANEL); row2.pack(fill="x", pady=(4, 0))
+        btn(row2, "Import PNG folder…", self.import_pngs).pack(side="left")
+        self.save_btn = btn(row2, "Save file", self.save_file, accent=True); self.save_btn.pack(side="right")
+        self.status = olab(f, "", fg=DIM, wraplength=310); self.status.pack(fill="x", pady=(4, 0))
+        # buttons + status keep their room at the bottom; the two lists shrink instead
+        for w in (row, row2, self.status): w.pack_forget()
+        top.pack_configure(side="top")
+        self.status.pack(side="bottom", fill="x", pady=(4, 0), before=top)
+        row2.pack(side="bottom", fill="x", pady=(4, 0), after=self.status)
+        row.pack(side="bottom", fill="x", pady=(4, 0), after=row2)
+
+    def _listbox(self, parent, h):
+        fr = tk.Frame(parent, bg=PANEL); fr.pack(fill="both", expand=True, pady=(2, 0))
+        lb = tk.Listbox(fr, height=h, exportselection=False, bg=BG, fg=FG, relief="sunken", bd=2, selectbackground=ACCENT,
+                        selectforeground="white", highlightthickness=0, activestyle="none")
+        sb = ttk.Scrollbar(fr, command=lb.yview, style="Stone.Vertical.TScrollbar"); lb.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y"); lb.pack(side="left", fill="both", expand=True)
+        return lb
+
+    def build_mid(self):
+        """Sprites stand on the two podiums of the background; portraits sit between them; controls at the top."""
+        self.views = {}
+        # gold frame + the dialogue menu's marble square behind each portrait (created first = drawn underneath)
+        self.pframes = [self.cv.create_image(0, 0, anchor="center", tags=("edview",)) for _ in range(2)]; self._pf_imgs = [None, None]
+        for k, title in (("orig", "Original NPC"), ("repl", "Replacement NPC")):
+            self.views[k] = dict(flat=Player(self.cv, "s"), portrait=Player(self.cv), rec=None,
+                                 title=CText(self.cv, width=300, size=16, fill=TEXT),
+                                 finfo=CText(self.cv, width=300, fill=FG), pinfo=CText(self.cv, width=200, fill=FG))
+            self.views[k]["title"].config(text=title)
+        self.mid = tk.Frame(self.cv, bg=PANEL); f = skin(self.mid, inner_pad=4)
+        r1 = tk.Frame(f, bg=PANEL); r1.pack(anchor="center")
+        olab(r1, "View:").pack(side="left")
+        for t, v in (("Up", False), ("Down (_Low)", True)):
+            self._radio(r1, t, self.low, v)
+        olab(r1, "   Relationship:").pack(side="left")
+        for t, v in (("Neutral", ""), ("Happy >=40", "_Hap"), ("Angry <=-10", "_Ang")):
+            self._radio(r1, t, self.mood, v)
+        r2 = tk.Frame(f, bg=PANEL); r2.pack(anchor="center", pady=(3, 0))
+        olab(r2, "Play:").pack(side="left")
+        for t, res in (("Greeting", "_Grt"), ("Win", "_Win"), ("Lose", "_Los")):
+            btn(r2, t, lambda r=res: self.trigger(r)).pack(side="left", padx=2)
+        OCheck(r2, "Sound", self.sound).pack(side="left", padx=4)
+        btn(r2, "Portrait files…", self.coverage_dialog).pack(side="left", padx=(8, 0))
+        r3 = tk.Frame(f, bg=PANEL); r3.pack(anchor="center", pady=(3, 0))
+        olab(r3, "Original NPC from:").pack(side="left")
+        self._radio(r3, "Weeberfall mod", self.orig_src, "weeb")
+        self._radio(r3, "Vanilla Daggerfall (arena2)", self.orig_src, "vanilla")
+
+    def _radio(self, parent, text, var, value):
+        OCheck(parent, text, var, value, command=self.refresh_preview).pack(side="left", padx=(4, 0))
+
+    def build_right(self):
+        self.right = tk.Frame(self.cv, bg=PANEL); outer = skin(self.right, seed=2)
+        outer.config(padx=6, pady=6)
+        olab(outer, "Record", size=16).pack(anchor="w")
+        cvs = tk.Canvas(outer, bg=PANEL, highlightthickness=0); sb = ttk.Scrollbar(outer, command=cvs.yview, style="Stone.Vertical.TScrollbar")
+        cvs._glass_item = cvs.create_image(0, 0, anchor="nw")
+        cvs.config(yscrollcommand=lambda a, b: (sb.set(a, b), self.repaint())); sb.pack(side="right", fill="y"); cvs.pack(side="left", fill="both", expand=True)
+        form = tk.Frame(cvs, bg=PANEL); win = cvs.create_window(0, 0, window=form, anchor="nw")
+        form.bind("<Configure>", lambda e: cvs.config(scrollregion=cvs.bbox("all")))
+        cvs.bind("<Configure>", lambda e: cvs.itemconfig(win, width=e.width))
+        cvs.bind_all("<MouseWheel>", lambda e: cvs.yview_scroll(int(-e.delta / 120), "units") if self._over(e, cvs) else None)
+        form.columnconfigure(1, weight=1)
+        self.w = {}
+        for row, (key, text, kind, choices, optional) in enumerate(FIELDS):
+            use = tk.BooleanVar(value=True)
+            if optional:
+                OCheck(form, text, use, command=lambda k=key: self.on_change(k)).grid(row=row, column=0, sticky="w")
+            else:
+                olab(form, text).grid(row=row, column=0, sticky="w", padx=(OText.BOX + 6, 0))
+            var = tk.StringVar(); cell = tk.Frame(form, bg=PANEL); cell.grid(row=row, column=1, sticky="ew", pady=1)
+            if kind == "bool":
+                var = tk.BooleanVar(); widget = OCheck(cell, "", var)
+                widget.pack(side="left")
+            elif kind == "regions":
+                widget = tk.Label(cell, textvariable=var, bg=BG, fg=FG, anchor="w"); widget.pack(side="left", fill="x", expand=True, ipady=2)
+                btn(cell, "…", self.regions_dialog).pack(side="right", padx=(3, 0))
+            elif kind.startswith("combo"):
+                vals = [D.label(choices, v) for v, _ in choices] if choices else []
+                widget = ttk.Combobox(cell, textvariable=var, values=vals, height=20, style="Stone.TCombobox")
+                widget.pack(side="left", fill="x", expand=True)
+            else:
+                widget = tk.Entry(cell, textvariable=var, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
+                widget.pack(side="left", fill="x", expand=True, ipady=2)
+            if key in ("Replacement", "FlatPortrait"):
+                btn(cell, "Auto", lambda k=key: self.auto(k)).pack(side="right", padx=(3, 0))
+            var.trace_add("write", lambda *a, k=key: self.on_change(k))
+            self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional)
+        row = len(FIELDS)
+        olab(form, "Other fields (JSON)").grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.extra = tk.Text(form, height=4, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2, font=("Consolas", 9))
+        self.extra.grid(row=row + 1, column=0, columnspan=2, sticky="ew")
+        self.extra.bind("<KeyRelease>", lambda e: self.on_change("__extra__"))
+        self.msg = olab(form, "", fg=WARN, wraplength=300)
+        self.msg.grid(row=row + 2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+
+    @staticmethod
+    def _over(e, w):
+        x, y = w.winfo_rootx(), w.winfo_rooty()
+        return x <= e.x_root <= x + w.winfo_width() and y <= e.y_root <= y + w.winfo_height()
+
+    # ---------- scene: black backdrop, a pillar on each window edge (menus written on them), two platforms
+    _art = None
+
+    @classmethod
+    def art(cls):
+        if cls._art is None:
+            cls._art = {}
+            for k in ("PillarL", "PillarR", "Platform", "Editor background NEW"):
+                try:
+                    im = Image.open(SRC / f"{k}.png").convert("RGBA")
+                    cls._art[k] = im if k.startswith("Editor") else im.crop(im.getbbox())
+                except Exception: cls._art[k] = None
+        return cls._art
+
+    SHAFT_X = (90, 508)     # brick shaft columns in PillarL/PillarR.png (both 598 px wide)
+    PLATFORM_STAND = 0.25   # where feet go on Platform.png (fraction of its height, centre of the top surface)
+
+    def compose_bg(self, W, H):
+        """Builds the editor background for this window size and remembers where everything sits (self.geo)."""
+        art = self.art(); bg = Image.new("RGBA", (W, H), (0, 0, 0, 255)); room = art.get("Editor background NEW")
+        if room is not None:      # tavern room, scaled to cover the window
+            sc = max(W / room.width, H / room.height); rw, rh = round(room.width * sc), round(room.height * sc)
+            bg.alpha_composite(room.resize((rw, rh), Image.NEAREST), ((W - rw) // 2, (H - rh) // 2))
+        # only the brick shaft of each pillar, scaled so it fills the menu's width edge to edge
+        pw = {"l": max(330, round(W * 0.235)), "r": max(340, round(W * 0.24))}
+        for k, side in (("PillarL", "l"), ("PillarR", "r")):
+            im = art.get(k); w = pw[side]
+            if im is None: continue
+            sx0, sx1 = self.SHAFT_X; sc = w / (sx1 - sx0); h = H / sc; cy = im.height * 0.52
+            im = im.crop((sx0, round(cy - h / 2), sx1, round(cy + h / 2))).resize((w, H), Image.NEAREST)
+            bg.alpha_composite(im, (0 if side == "l" else W - w, 0))
+        lx, rx = pw["l"], W - pw["r"]
+        self.mid.update_idletasks(); ch = self.mid.winfo_reqheight()
+        mw = rx - lx; plat = art.get("Platform")
+        ratio = (plat.height / plat.width) if plat else 0.58
+        pwid = int(min(mw / 2 * 0.86, H * 0.24 / ratio)); ph = int(pwid * ratio)
+        pbot = H - ch - 10; ptop = pbot - ph
+        cx = {"orig": lx + mw / 4, "repl": lx + mw * 3 / 4}
+        if plat:
+            pim = plat.resize((pwid, ph), Image.NEAREST)
+            for x in cx.values(): bg.alpha_composite(pim, (int(x - pwid / 2), ptop))
+        self.geo = dict(lx=lx, rx=rx, cx=cx, foot=ptop + ph * self.PLATFORM_STAND, ptop=ptop, pbot=pbot, pwid=pwid, ch=ch)
+        return bg.convert("RGB")
+
+    def place(self, W, H, top, tf=None):
+        """Menus fill the pillars edge to edge, sprites stand on the platforms, portraits above them,
+        portrait controls under the platforms."""
+        g = getattr(self, "geo", None)
+        if not g: return
+        lx, rx = max(260, g["lx"]), min(W - 280, g["rx"])
+        self.cv.coords(self.wins[self.left], 0, top); self.cv.itemconfig(self.wins[self.left], width=lx, height=H - top)
+        self.cv.coords(self.wins[self.right], rx, 0); self.cv.itemconfig(self.wins[self.right], width=W - rx, height=H)
+        self.cv.coords(self.wins[self.mid], (g["lx"] + g["rx"]) / 2, H - g["ch"] - 4); self.cv.itemconfig(self.wins[self.mid], anchor="n")
+        half = (g["cx"]["repl"] - g["cx"]["orig"]) / 2
+        s = int(max(64, min(150, H * 0.17, half * 0.9)))
+        py = 52 + s / 2; sprite_top = py + s / 2 + 60
+        fs = s + 36
+        if getattr(self, "_pf_size", None) != fs:
+            self._pf_size = fs
+            try:
+                inner = Image.open(SRC / "portrait_bg.png").convert("RGBA").resize((fs, fs), Image.NEAREST)
+                fr = ImageTk.PhotoImage(dfui.gold_frame(SRC, fs, fs, inner)); self._pf_imgs = [fr, fr]
+                for it in self.pframes: self.cv.itemconfig(it, image=fr)
+            except Exception: pass
+        for k in ("orig", "repl"):
+            x = g["cx"][k]; V = self.views[k]
+            self.cv.coords(self.pframes[0 if k == "orig" else 1], x, py)
+            V["portrait"].set_box(x, py, s, s)
+            V["title"].place(x, py - s / 2 - 20, "s", 300)
+            V["pinfo"].place(x, py + s / 2 + 26, "n", int(half * 1.6))
+            V["flat"].set_box(x, g["foot"], half * 1.8, max(60, g["foot"] - sprite_top))
+            V["finfo"].place(x, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.62, "n", int(g["pwid"] * 1.05))
+        self.repaint()
+
+    def repaint(self):
+        """See-through panels: re-crop the background under every frame/label (debounced)."""
+        if getattr(self, "_rp_job", None): self.cv.after_cancel(self._rp_job)
+        def go():
+            self._rp_job = None
+            for p in self.panels: Glass.paint(p)
+            if getattr(self.app, "mode", None) == "edit": Glass.paint(self.app.tabs)
+        self._rp_job = self.cv.after(40, go)
+
+    def set_visible(self, on):
+        self.cv.itemconfig("edview", state="normal" if on else "hidden")
+        if on: self.cv.tag_raise("edview")
+
+    # ---------- folders / loading
+    def folders_dialog(self):
+        d = tk.Toplevel(self.cv, bg=PANEL, padx=10, pady=10); d.title("Editor folders"); d.transient(self.cv.winfo_toplevel())
+        rows = (("NPCFR FlatReplacements folder (the JSON files)", self.npcfr_dir),
+                ("Weeberfall mod folder (its sprites + CifRci portraits are used for the original NPCs)", self.weeb_dir),
+                ("Daggerfall arena2 folder (only for 'Vanilla Daggerfall' originals, optional)", self.arena2_dir),
+                ("DFU StreamingAssets folder (loose Textures/Sound, optional)", self.streaming_dir))
+        for text, var in rows:
+            lab(d, text).pack(anchor="w")
+            r = tk.Frame(d, bg=PANEL); r.pack(fill="x", pady=(2, 8))
+            tk.Entry(r, textvariable=var, width=70, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2).pack(side="left", fill="x", expand=True, ipady=3)
+            btn(r, "…", lambda v=var: v.set(filedialog.askdirectory(initialdir=v.get() or None, parent=d) or v.get())).pack(side="right", padx=(4, 0))
+        lab(d, "PNG/WAV files are also looked up in the packer's Mods folder: " + self.app.mods.get(), fg=DIM, wraplength=520, justify="left").pack(anchor="w")
+        btn(d, "OK", lambda: (d.destroy(), self.reload()), accent=True).pack(anchor="e", pady=(8, 0))
+
+    def save_cfg(self):
+        self.app.cfg.update(npcfr=self.npcfr_dir.get(), arena2=self.arena2_dir.get(), streaming=self.streaming_dir.get(),
+                            weeb=self.weeb_dir.get(), orig_src=self.orig_src.get())
+        self.app.store_cfg()
+
+    def reload(self):
+        if any(f.dirty for f in self.files) and not messagebox.askyesno("Weeberfall Editor", "Unsaved changes will be lost. Reload?"):
+            return
+        self.save_cfg()
+        roots = self.index_roots()
+        npc = Path(self.npcfr_dir.get()) if self.npcfr_dir.get() else None
+        if npc and npc.is_dir() and npc.name.lower() != "flatreplacements" and (npc / "FlatReplacements").is_dir():
+            npc = npc / "FlatReplacements"
+        self.status.config(text="Scanning folders…"); self.cv.update_idletasks()
+        self.index = D.AssetIndex(roots); self.a2 = D.Arena2(self.arena2_dir.get()); self.res = D.PortraitResolver(self.index, self.a2)
+        self.files = [N.NpcFile(p) for p in sorted(npc.glob("*.json"))] if npc and npc.is_dir() else []
+        cats = sorted({r.get("Category") for f in self.files for r in f.records if r.get("Category")})
+        self.w["Category"]["widget"].config(values=cats)
+        facs = {r.get("FactionId") for f in self.files for r in f.records if isinstance(r.get("FactionId"), int)}
+        known = {v for v, _ in D.FACTIONS}
+        self.w["FactionId"]["widget"].config(values=["-1 - Any"] + [str(v) for v in sorted(facs - known - {-1})] + [D.label(D.FACTIONS, v) for v, _ in D.FACTIONS])
+        self.fi = self.ri = None; self.fill_files(); self.rlb.delete(0, "end")
+        bad = sum(1 for f in self.files if f.error)
+        self.status.config(text=f"{len(self.files)} files, {sum(len(f.records) for f in self.files)} records"
+                                f"{f', {bad} with invalid JSON (⚠)' if bad else ''}. {len(self.index.files)} PNG/WAV found."
+                                + ("" if self.a2.ok else " No arena2 set (only needed for vanilla originals).")
+                                if self.files else "Set the NPCFR folder under Folders…")
+        if self.files: self.flb.selection_set(0); self.pick_file()
+
+    def fill_files(self):
+        sel = self.flb.curselection(); self.flb.delete(0, "end")
+        for f in self.files:
+            self.flb.insert("end", f"{'⚠ ' if f.error else ''}{'* ' if f.dirty else ''}{f.name}  ({len(f.records)})")
+            if f.error: self.flb.itemconfig("end", fg=WARN_LIGHT)
+        if sel: self.flb.selection_set(sel[0])
+
+    def rec_label(self, i, r):
+        return f"{i + 1}. {r.get('Description') or r.get('Replacement') or N.replacement_label(r)}"
+
+    def fill_records(self):
+        self.rlb.delete(0, "end")
+        if self.fi is None: return
+        for i, r in enumerate(self.files[self.fi].records):
+            self.rlb.insert("end", self.rec_label(i, r))
+            if any(l == "error" for l, _ in N.validate_record(r)): self.rlb.itemconfig("end", fg=WARN_LIGHT)
+
+    def pick_file(self):
+        s = self.flb.curselection()
+        if not s: return
+        self.fi = s[0]; f = self.files[self.fi]; self.fill_records()
+        if f.error:
+            self.msg.config(text=f"{f.name} is not valid JSON ({f.error}). Read with fixes: {', '.join(f.fixes) or 'none'}. "
+                                 "Saving writes strict JSON.")
+        if f.records: self.rlb.selection_set(0); self.pick_record()
+        else: self.ri = None
+
+    def cur(self):
+        if self.fi is None or self.ri is None: return None
+        recs = self.files[self.fi].records
+        return recs[self.ri] if 0 <= self.ri < len(recs) else None
+
+    def pick_record(self):
+        s = self.rlb.curselection()
+        if not s: return
+        self.ri = s[0]; r = self.cur(); self._loading = True
+        try:
+            for key, w in self.w.items():
+                present = key in r; w["use"].set(present or not w["optional"]); v = r.get(key)
+                if w["kind"] == "bool": w["var"].set(bool(v))
+                elif w["kind"] == "regions": w["var"].set(self.regions_text(v))
+                elif w["kind"] == "combo_int": w["var"].set("" if v is None else D.label(FIELDS_BY[key][3] or [], v) if key != "FactionId" else D.label([(-1, "Any")] + D.FACTIONS, v))
+                else: w["var"].set("" if v is None else str(v))
+                if type(w["widget"]) is tk.Entry: w["widget"].config(bg=BG)
+            extra = {k: v for k, v in r.items() if k not in SPEC_KEYS}
+            self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
+        finally:
+            self._loading = False
+        self.show_msgs(); self.refresh_preview()
+
+    def regions_text(self, v):
+        if not isinstance(v, list) or not v: return "(blank)"
+        if -1 in v: return "All regions"
+        return ", ".join(D.REGIONS[i] if 0 <= i < len(D.REGIONS) else str(i) for i in v)
+
+    # ---------- editing
+    def on_change(self, key):
+        if self._loading: return
+        r = self.cur()
+        if r is None: return
+        f = self.files[self.fi]
+        if key == "__extra__":
+            txt = self.extra.get("1.0", "end").strip()
+            try:
+                extra = json.loads(txt) if txt else {}
+                assert isinstance(extra, dict)
+            except Exception:
+                self.extra.config(bg=BAD); return
+            self.extra.config(bg=BG)
+            for k in [k for k in r if k not in SPEC_KEYS and k not in extra]: del r[k]
+            for k, v in extra.items():
+                if k not in SPEC_KEYS: r[k] = v
+        else:
+            w = self.w[key]
+            if not w["use"].get():
+                r.pop(key, None)
+            elif w["kind"] != "regions":
+                ok, val = self.parse(w)
+                if type(w["widget"]) is tk.Entry: w["widget"].config(bg=BG if ok else BAD)
+                if not ok: self.msg.config(text=f"{key}: not a valid value"); return
+                N.set_field(r, key, val)
+        f.dirty = True; self.fill_files()
+        self.rlb.delete(self.ri); self.rlb.insert(self.ri, self.rec_label(self.ri, r)); self.rlb.selection_set(self.ri)
+        self.show_msgs()
+        if key in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait"):
+            if self._prev_job: self.cv.after_cancel(self._prev_job)
+            self._prev_job = self.cv.after(350, self.refresh_preview)
+
+    def parse(self, w):
+        kind, raw = w["kind"], w["var"].get()
+        if kind == "bool": return True, bool(raw)
+        s = str(raw).strip()
+        if kind in ("str", "combo_str"): return True, s
+        if kind in ("int", "combo_int"):
+            v = D.parse_label(s); return (v is not None), v
+        if kind == "float":
+            try: return True, float(s)
+            except ValueError: return False, None
+        return True, s
+
+    def show_msgs(self):
+        r = self.cur()
+        if r is None: self.msg.config(text=""); return
+        probs = N.validate_record(r, self.files[self.fi].archive)
+        self.msg.config(text="\n".join(("✖ " if l == "error" else "• ") + m for l, m in probs), fg=WARN if probs else DIM)
+
+    def auto(self, key):
+        r = self.cur()
+        if r is None: return
+        try:
+            v = N.replacement_label(r) if key == "Replacement" else N.auto_portrait(r)
+        except Exception: return
+        self.w[key]["use"].set(True); self.w[key]["var"].set(str(v))
+
+    def regions_dialog(self):
+        r = self.cur()
+        if r is None: return
+        cur = r.get("Regions") if isinstance(r.get("Regions"), list) else [-1]
+        d = tk.Toplevel(self.cv, bg=PANEL, padx=10, pady=10); d.title("Regions"); d.transient(self.cv.winfo_toplevel())
+        allv = tk.BooleanVar(value=-1 in cur)
+        tk.Checkbutton(d, text="All regions (-1)", variable=allv, **CHK).pack(anchor="w")
+        lb = tk.Listbox(d, selectmode="multiple", height=24, width=40, exportselection=False, bg=BG, fg=FG,
+                        selectbackground=ACCENT, highlightthickness=0)
+        for i, n in enumerate(D.REGIONS):
+            lb.insert("end", f"{i:2d}  {n}")
+            if i in cur: lb.selection_set(i)
+        lb.pack(fill="both", expand=True, pady=6)
+
+        def ok():
+            v = [-1] if allv.get() or not lb.curselection() else list(lb.curselection())
+            N.set_field(r, "Regions", v); self.w["Regions"]["var"].set(self.regions_text(v))
+            self.files[self.fi].dirty = True; self.fill_files(); self.show_msgs(); d.destroy()
+        btn(d, "OK", ok, accent=True).pack(anchor="e")
+
+    def new_record(self, template=None):
+        if self.fi is None: return
+        f = self.files[self.fi]; r = json.loads(json.dumps(template if template is not None else NEW_RECORD))
+        if template is None and f.archive and f.archive >= 69000:
+            used = [x.get("ReplaceTextureRecord", -1) for x in f.records if x.get("ReplaceTextureArchive") == f.archive]
+            r["ReplaceTextureArchive"] = f.archive; r["ReplaceTextureRecord"] = max([-1] + [u for u in used if isinstance(u, int)]) + 1
+            r["FlatPortrait"] = N.auto_portrait(r); r["Replacement"] = N.replacement_label(r)
+            cats = [x.get("Category") for x in f.records if x.get("Category")]
+            if cats: r["Category"] = cats[0]
+        f.records.append(r); f.dirty = True; self.fill_files(); self.fill_records()
+        self.rlb.selection_clear(0, "end"); self.rlb.selection_set("end"); self.rlb.see("end"); self.pick_record()
+
+    def dup_record(self):
+        r = self.cur()
+        if r is not None: self.new_record(r)
+
+    def del_record(self):
+        r = self.cur()
+        if r is None or not messagebox.askyesno("Weeberfall Editor", f"Delete record {self.ri + 1}?"): return
+        f = self.files[self.fi]; del f.records[self.ri]; f.dirty = True; self.fill_files(); self.fill_records()
+        if f.records: self.rlb.selection_set(min(self.ri, len(f.records) - 1)); self.pick_record()
+
+    def move(self, d):
+        r = self.cur()
+        if r is None: return
+        recs = self.files[self.fi].records; j = self.ri + d
+        if not 0 <= j < len(recs): return
+        recs[self.ri], recs[j] = recs[j], recs[self.ri]; self.files[self.fi].dirty = True
+        self.fill_files(); self.fill_records(); self.rlb.selection_set(j); self.ri = j
+
+    def save_file(self):
+        if self.fi is None: return
+        f = self.files[self.fi]
+        probs = f.save()
+        if probs:
+            messagebox.showerror("Not saved", f"{f.name} has problems that would make bad JSON:\n\n" + "\n".join(m for _, m in probs[:20]))
+            return
+        self.fill_files(); self.fill_records()
+        if self.ri is not None and self.ri < len(f.records): self.rlb.selection_set(self.ri)
+        self.status.config(text=f"Saved {f.name} (first save kept a .bak copy).")
+
+    # ---------- checks
+    def check_dialog(self):
+        if not self.files: return
+        res = N.check_all(self.files, self.index, self.res)
+        d = tk.Toplevel(self.cv, bg=PANEL, padx=8, pady=8); d.title("Check"); d.geometry("980x560")
+        counts = {}
+        for r in res: counts[r[0]] = counts.get(r[0], 0) + 1
+        lab(d, "   ".join(f"{k}: {v}" for k, v in counts.items()) or "No problems found.").pack(anchor="w")
+        show = {k: tk.BooleanVar(value=k != "overlap") for k in ("error", "conflict", "warn", "overlap")}
+        row = tk.Frame(d, bg=PANEL); row.pack(fill="x")
+        tree = ttk.Treeview(d, columns=("lvl", "file", "rec", "msg"), show="headings", style="Stone.Treeview")
+        for c, t, wd in (("lvl", "Level", 70), ("file", "File", 220), ("rec", "#", 40), ("msg", "Problem", 620)):
+            tree.heading(c, text=t); tree.column(c, width=wd, stretch=(c == "msg"))
+
+        def fill():
+            tree.delete(*tree.get_children())
+            for i, r in enumerate(res):
+                if show[r[0]].get(): tree.insert("", "end", iid=str(i), values=r)
+        for k, v in show.items():
+            tk.Checkbutton(row, text=k, variable=v, command=fill, **CHK).pack(side="left")
+        lab(row, "  (overlap = several records can replace the same NPC at the same priority; double-click to open)", fg=DIM).pack(side="left")
+        tree.pack(fill="both", expand=True, pady=4); fill()
+
+        def goto(e):
+            s = tree.selection()
+            if not s: return
+            lvl, fname, rec, _ = res[int(s[0])]
+            for i, f in enumerate(self.files):
+                if f.name == fname:
+                    self.flb.selection_clear(0, "end"); self.flb.selection_set(i); self.flb.see(i); self.pick_file()
+                    if rec:
+                        self.rlb.selection_clear(0, "end"); self.rlb.selection_set(rec - 1); self.rlb.see(rec - 1); self.pick_record()
+        tree.bind("<Double-1>", goto)
+
+    # ---------- PNG import
+    def import_pngs(self):
+        if self.fi is None: return messagebox.showinfo("Weeberfall Editor", "Pick a category file first.")
+        folder = filedialog.askdirectory(title="Folder with replacement PNGs")
+        if not folder: return
+        f = self.files[self.fi]; pngs = sorted(Path(folder).glob("*.png"), key=lambda p: p.name.lower())
+        named, other = {}, []
+        for p in pngs:
+            m = re.match(r"^(\d+)_(\d+)-(\d+)$", p.stem)
+            if m: named.setdefault((int(m.group(1)), int(m.group(2))), []).append(p)
+            else: other.append(p)
+        copies = []
+        if other:
+            arch = f.archive or 69000
+            used = {x.get("ReplaceTextureRecord") for x in f.records if x.get("ReplaceTextureArchive") == arch} | \
+                   {rec for (a, rec) in named if a == arch} | {int(k[0].split("_")[1].split("-")[0]) for k in self.index.files
+                                                                if k[1] == ".png" and re.match(rf"^0*{arch}_\d+-0$", k[0])}
+            nxt = 0
+            if messagebox.askyesno("Import PNGs", f"{len(other)} PNG(s) don't use the archive_record-frame naming.\n\n"
+                                   f"Give each one its own record in archive {arch} (next free numbers) and copy them into a Textures folder you pick?"):
+                for p in other:
+                    while nxt in used: nxt += 1
+                    used.add(nxt); named[(arch, nxt)] = [p]; copies.append((p, f"{arch}_{nxt}-0.png")); nxt += 1
+        existing = {(x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord")) for x in f.records}
+        new = [k for k in sorted(named) if k not in existing]
+        if not new: return messagebox.showinfo("Import PNGs", "Every PNG in that folder already has a record in this file.")
+        inside = any(str(Path(folder).resolve()).lower().startswith(str(Path(r).resolve()).lower())
+                     for r in [self.app.mods.get(), self.streaming_dir.get(), self.weeb_dir.get()] if r)
+        if not inside or copies:
+            if not copies:
+                copies = [(p, p.name) for k in new for p in named[k]]
+            dest = filedialog.askdirectory(title="Copy the PNGs into which Textures folder? (Cancel = don't copy)", initialdir=self.app.mods.get() or None)
+            if dest:
+                for src, nm in copies:
+                    shutil.copy2(src, Path(dest) / nm)
+        tmpl = self.cur() or NEW_RECORD
+        for a, rec in new:
+            r = json.loads(json.dumps(tmpl)); r["ReplaceTextureArchive"], r["ReplaceTextureRecord"] = a, rec
+            r["FlatPortrait"] = N.auto_portrait(r)
+            if "Replacement" in r: r["Replacement"] = N.replacement_label(r)
+            if "Description" in r: r["Description"] = ""
+            f.records.append(r)
+        f.dirty = True; self.fill_files(); self.fill_records()
+        self.status.config(text=f"Added {len(new)} record(s) from {Path(folder).name}, copied from the selected record. Fill in Original archive/record and Description.")
+        self.reload_index_only()
+        self.rlb.selection_set(len(f.records) - len(new)); self.pick_record()
+
+    def index_roots(self):
+        """Weeberfall mod first (only its Textures/Sound, not backups), then StreamingAssets, then the packer's Mods folder."""
+        roots = []
+        w = Path(self.weeb_dir.get()) if self.weeb_dir.get() else None
+        if w and w.is_dir():
+            sub = [w / n for n in ("Textures", "Sound") if (w / n).is_dir()]
+            roots += sub or [w]
+        sa = Path(self.streaming_dir.get()) if self.streaming_dir.get() else None
+        if sa: roots += [sa / "Textures", sa / "Sound"]
+        return roots + [self.app.mods.get()]
+
+    def reload_index_only(self):
+        self.index = D.AssetIndex(self.index_roots())
+        self.res = D.PortraitResolver(self.index, self.a2)
+
+    # ---------- previews
+    def flat(self, archive, record, modded):
+        if modded:
+            paths = self.index.flat_frames(archive, record)
+            if paths: return [D.open_rgba(p) for p in paths], f"{archive:03d}_{record} ({len(paths)} PNG)"
+        v = self.a2.flat_frames(archive, record)
+        if v: return v, f"vanilla TEXTURE.{archive:03d} #{record}"
+        if not modded:
+            paths = self.index.flat_frames(archive, record)
+            if paths: return [D.open_rgba(p) for p in paths], f"{archive:03d}_{record} ({len(paths)} PNG)"
+        return [], "not found" + ("" if self.a2.ok else " (set the arena2 folder for vanilla flats)")
+
+    def refresh_preview(self):
+        self._prev_job = None; r = self.cur()
+        if r is None: return
+        self.save_cfg_soon()
+        low, mood = self.low.get(), self.mood.get()
+
+        def gi(k):
+            v = r.get(k); return v if isinstance(v, int) and not isinstance(v, bool) else None
+        ta, tr, ra, rr, fp = gi("TextureArchive"), gi("TextureRecord"), gi("ReplaceTextureArchive"), gi("ReplaceTextureRecord"), gi("FlatPortrait")
+        weeb = self.orig_src.get() == "weeb"
+        for k, (a, rec, modded) in (("orig", (ta, tr, weeb)), ("repl", (ra, rr, True))):
+            v = self.views[k]
+            if a is None or rec is None:
+                v["flat"].set([], 1, "no archive/record"); v["finfo"].config(text=""); continue
+            frames, src = self.flat(a, rec, modded); fps = D.flat_fps(a, rec)
+            size = f"{frames[0].width}×{frames[0].height}px, " if frames else ""
+            cap = self.a2.caption(a, rec) if k == "orig" and self.a2.ok else ""
+            v["flat"].set(frames, 1 / fps, f"{a}_{rec}: {src}")
+            v["finfo"].config(text=f"{src}\n{size}{len(frames)} frame(s) at {fps} fps" + (f"\nFLATS.CFG: {cap}" if cap else ""))
+        face = self.original_portrait(ta, tr, weeb)
+        for k, rec in (("orig", face), ("repl", fp)):
+            v = self.views[k]; v["rec"] = rec
+            if rec is None:
+                v["portrait"].set([], 1, "no portrait for the original NPC" if k == "orig" else "no portrait ID"); v["pinfo"].config(text=""); continue
+            frames, src, _ = self.res.idle(rec, low, mood)
+            v["portrait"].set(frames, D.PORTRAIT_FRAME_TIME, f"portrait {rec}: {src}")
+            tail = src.split(f"_{rec}", 1)[1].split(" (")[0] if f"_{rec}" in src else ""
+            v["pinfo"].config(text=f"ID {rec}{tail}\n{len(frames)} fr" + ("" if tail or f"_{rec}" in src else f" ({src})"))
+
+    def original_portrait(self, ta, tr, weeb):
+        """Weeberfall: FlatPortrait of the record that replaces this vanilla NPC with itself (e.g. 197_0 -> 6919700),
+        else the naming rule 69{archive}{record:02}. Vanilla: FLATS.CFG face index (TFAC00I0.RCI)."""
+        if ta is None or tr is None: return None
+        if weeb:
+            for f in self.files:
+                for x in f.records:
+                    if x.get("ReplaceTextureArchive") == ta and x.get("ReplaceTextureRecord") == tr and isinstance(x.get("FlatPortrait"), int):
+                        return x["FlatPortrait"]
+            guess = 6900000 + ta * 100 + tr
+            if self.res.determine_cif(guess): return guess
+        return self.a2.face_index(ta, tr)
+
+    def save_cfg_soon(self):
+        if getattr(self, "_cfg_job", None): self.cv.after_cancel(self._cfg_job)
+        self._cfg_job = self.cv.after(2000, self.save_cfg)
+
+    def trigger(self, result):
+        """Plays Greeting / Win / Lose on the replacement portrait the way DynamicPortraits does (orig too, if it has files)."""
+        low, mood = self.low.get(), self.mood.get(); sound_done = False
+        for k in ("repl", "orig"):
+            v = self.views[k]; rec = v["rec"]
+            if rec is None: continue
+            if result == "_Grt": fr, ov, snd, src = self.res.greeting(rec, low, mood)
+            else: fr, ov, snd, src = self.res.reaction(rec, low, mood, result)
+            alen = D.wav_seconds(snd) if snd else 0.0; vis = len(fr) * D.PORTRAIT_FRAME_TIME
+            dur = max(alen, vis) if (result == "_Grt" and snd) else max(D.FEEDBACK_DURATION, alen, vis)
+            if not fr and not ov and not snd:
+                v["pinfo"].config(text=f"no {result[1:]} files\n(idle keeps playing)")
+                continue
+            v["portrait"].play(fr, ov, dur)
+            v["pinfo"].config(text=f"{result[1:]}: {len(fr)} fr" + (f", ovl {len(ov)}" if ov else "") + (", sound" if snd else "") + f", {dur:.1f}s")
+            if snd and self.sound.get() and not sound_done: play_wav(snd); sound_done = True
+
+    def coverage_dialog(self):
+        rec = self.views["repl"]["rec"]
+        if rec is None: return
+        d = tk.Toplevel(self.cv, bg=PANEL, padx=8, pady=8); d.title(f"DynamicPortraits files for portrait {rec}"); d.geometry("640x620")
+        cif = self.res.determine_cif(rec)
+        lab(d, f"Portrait file set: {cif or 'none yet (CHLD00I0.RCI / FACES.CIF / TFAC00I0.RCI)'}. Missing states fall back like in the game.").pack(anchor="w")
+        tree = ttk.Treeview(d, columns=("name", "frames", "wav"), show="headings", style="Stone.Treeview")
+        for c, t, wd in (("name", "File name (…-N.png / .wav)", 380), ("frames", "PNG frames", 90), ("wav", "Sound", 70)):
+            tree.heading(c, text=t); tree.column(c, width=wd)
+        for n, fr, wv in self.res.coverage(rec):
+            tree.insert("", "end", values=(n, fr or "–", "yes" if wv else "–"))
+        tree.pack(fill="both", expand=True, pady=4)
+        lab(d, "Overlays: add _Ovl before _Win/_Los/_Grt (generic: Ovl_Win / Ovl_Los).  Loop order: <name>-0.json with "
+               '{"loopFrames":[...]} (loose StreamingAssets/Textures/CifRci only).  Sounds go in Sound/PortraitSounds.',
+            fg=DIM, wraplength=600, justify="left").pack(anchor="w")
+
+    def tick(self):
+        try:
+            if self.cv.itemcget(self.views["repl"]["flat"].item, "state") != "hidden":
+                for v in self.views.values(): v["flat"].draw(); v["portrait"].draw()
+        except Exception:
+            pass
+        self.cv.after(20, self.tick)
+
+
+FIELDS_BY = {f[0]: f for f in FIELDS}

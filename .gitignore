@@ -1,0 +1,8 @@
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
+graphify-out/
+test-build/
+*.dfmod
