@@ -707,15 +707,7 @@ class Editor:
         if room is not None:      # tavern room, scaled to cover the window
             sc = max(W / room.width, H / room.height); rw, rh = round(room.width * sc), round(room.height * sc)
             bg.alpha_composite(room.resize((rw, rh), Image.NEAREST), ((W - rw) // 2, (H - rh) // 2))
-        # only the brick shaft of each pillar, scaled so it fills the menu's width edge to edge
-        pw = {"l": max(330, round(W * 0.235)), "r": max(340, round(W * 0.24))}
-        for k, side in (("PillarL", "l"), ("PillarR", "r")):
-            im = art.get(k); w = pw[side]
-            if im is None: continue
-            sx0, sx1 = self.SHAFT_X; sc = w / (sx1 - sx0); h = H / sc; cy = im.height * 0.52
-            im = im.crop((sx0, round(cy - h / 2), sx1, round(cy + h / 2))).resize((w, H), Image.NEAREST)
-            bg.alpha_composite(im, (0 if side == "l" else W - w, 0))
-        lx, rx = pw["l"], W - pw["r"]
+        lx, rx = self.draw_pillars(bg, W, H)
         self.mid.update_idletasks(); ch, cw = self.mid.winfo_reqheight(), self.mid.winfo_reqwidth()
         mw = rx - lx; plat = art.get("Platform")
         # bottom tray: [original portrait]  variant grid + controls  [replacement portrait]
@@ -737,6 +729,30 @@ class Editor:
             bg.alpha_composite(self.nine(tray, mw + 40, th_, 22, 21, 21, 21), (lx - 20, ttop))
         self._tray = dict(ps=ps, vt=vt, fs=fs, th=th_, gw=gw, gh=gh, ch=ch)
         self.geo = dict(lx=lx, rx=rx, cx=cx, foot=ptop + ph * self.PLATFORM_STAND, ptop=ptop, pbot=pbot, pwid=pwid, ch=ch, ttop=ttop)
+        return bg.convert("RGB")
+
+    @staticmethod
+    def pillar_widths(W):
+        return max(330, round(W * 0.235)), max(340, round(W * 0.24))
+
+    def draw_pillars(self, bg, W, H):
+        """Only the brick shaft of each pillar, scaled so it fills the menu's width edge to edge. -> (lx, rx)."""
+        art = self.art(); wl, wr = self.pillar_widths(W)
+        for k, w, x in (("PillarL", wl, 0), ("PillarR", wr, W - wr)):
+            im = art.get(k)
+            if im is None: continue
+            sx0, sx1 = self.SHAFT_X; sc = w / (sx1 - sx0); h = H / sc; cy = im.height * 0.52
+            im = im.crop((sx0, round(cy - h / 2), sx1, round(cy + h / 2))).resize((w, H), Image.NEAREST)
+            bg.alpha_composite(im, (x, 0))
+        return wl, W - wr
+
+    def compose_projects_bg(self, W, H, art_img=None):
+        """Projects page: the Weeberfall art between the same pillars the editor uses."""
+        bg = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+        if art_img is not None:
+            sc = max(W / art_img.width, H / art_img.height); rw, rh = round(art_img.width * sc), round(art_img.height * sc)
+            bg.alpha_composite(art_img.convert("RGBA").resize((rw, rh), Image.NEAREST), ((W - rw) // 2, (H - rh) // 2))
+        self.draw_pillars(bg, W, H)
         return bg.convert("RGB")
 
     @staticmethod

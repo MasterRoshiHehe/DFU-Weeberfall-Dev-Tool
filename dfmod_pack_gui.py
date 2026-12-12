@@ -66,62 +66,65 @@ class App(tk.Tk):
         self.bg_src = self.bg_srcs.get("pack")
         self.bg_item = self.cv.create_image(0, 0, anchor="nw"); self._bg_key = None
 
-        # left panel: folders + mod list (sits over the left arch)
-        left = tk.Frame(self.cv, bg=PANEL, padx=8, pady=8)
+        # Projects page, styled like the editor: menus written onto the pillars (see-through), Daggerfall font + buttons
+        E = weeberfall_editor
+        P_, B_, F_, T_, D_ = E.PANEL, E.BG, E.FG, E.TEXT, E.DIM
+
+        def entry(parent, var):
+            return tk.Entry(parent, textvariable=var, bg=B_, fg=F_, insertbackground=F_, relief="sunken", bd=2)
+
+        left = tk.Frame(self.cv, bg=P_); lf_ = tk.Frame(left, bg=P_); lf_.pack(fill="both", expand=True, padx=14, pady=10)
         # project: every folder of both tabs + which mods to build + notes, saved as one JSON
         self.proj = tk.StringVar(value=cfg.get("project", ""))
-        tk.Label(left, text="Project", bg=PANEL, fg=FG, font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
-        prow = tk.Frame(left, bg=PANEL); prow.pack(fill="x", pady=(2, 2))
-        self.proj_cb = ttk.Combobox(prow, textvariable=self.proj, values=self.project_names(), state="readonly")
+        E.olab(lf_, "Project", size=16).pack(anchor="w")
+        prow = tk.Frame(lf_, bg=P_); prow.pack(fill="x", pady=(2, 2))
+        self.proj_cb = ttk.Combobox(prow, textvariable=self.proj, values=self.project_names(), state="readonly", style="Stone.TCombobox")
         self.proj_cb.pack(side="left", fill="x", expand=True); self.proj_cb.bind("<<ComboboxSelected>>", lambda e: self.load_project(self.proj.get()))
-        prow2 = tk.Frame(left, bg=PANEL); prow2.pack(fill="x", pady=(0, 8))
-        for t, c in (("New", self.new_project), ("Save", self.save_project), ("Save as…", self.save_project_as),
-                     ("Load…", self.load_project_file), ("Delete", self.delete_project)):
-            self.btn_(prow2, t, c).pack(side="left", fill="x", expand=True, padx=1)
-        for label, var, cmd in (("Mods folder", self.mods, self.pick_mods), ("Output folder  (empty = <DFU project>\\ModBuilds)", self.out, self.pick_out)):
-            tk.Label(left, text=label, bg=PANEL, fg=FG).pack(anchor="w")
-            row = tk.Frame(left, bg=PANEL); row.pack(fill="x", pady=(2, 6))
-            self.btn_(row, "…", cmd).pack(side="right", padx=(4, 0))
-            tk.Entry(row, textvariable=var, bg=BG, fg=FG, insertbackground=FG, relief="flat").pack(side="left", fill="x", expand=True, ipady=3)
-        tk.Label(left, text="Mods  (Ctrl/Shift-click for several)", bg=PANEL, fg=FG).pack(anchor="w", pady=(4, 0))
-        lf = tk.Frame(left, bg=PANEL); lf.pack(fill="both", expand=True, pady=(2, 6))
-        self.lb = tk.Listbox(lf, selectmode="extended", exportselection=False, bg=BG, fg=FG, relief="flat",
-                             selectbackground=ACCENT, selectforeground="white", highlightthickness=0, activestyle="none")
-        sb = ttk.Scrollbar(lf, command=self.lb.yview); self.lb.config(yscrollcommand=sb.set)
+        prow2 = tk.Frame(lf_, bg=P_); prow2.pack(fill="x", pady=(2, 0)); prow3 = tk.Frame(lf_, bg=P_); prow3.pack(fill="x", pady=(3, 8))
+        for i, (t, c) in enumerate((("New", self.new_project), ("Save", self.save_project), ("Save as…", self.save_project_as),
+                                    ("Load…", self.load_project_file), ("Delete", self.delete_project))):
+            E.btn(prow2 if i < 3 else prow3, t, c, accent=(t == "Save")).pack(side="left", padx=(0, 3))
+        for label, var, cmd in (("Mods folder", self.mods, self.pick_mods), ("Output folder (empty = ModBuilds)", self.out, self.pick_out)):
+            E.olab(lf_, label).pack(anchor="w")
+            row = tk.Frame(lf_, bg=P_); row.pack(fill="x", pady=(2, 6))
+            E.btn(row, "…", cmd).pack(side="right", padx=(4, 0))
+            entry(row, var).pack(side="left", fill="x", expand=True, ipady=2)
+        E.olab(lf_, "Mods (Ctrl/Shift-click for several)").pack(anchor="w", pady=(4, 0))
+        lf = tk.Frame(lf_, bg=P_); lf.pack(fill="both", expand=True, pady=(2, 6))
+        self.lb = tk.Listbox(lf, selectmode="extended", exportselection=False, bg=B_, fg=F_, relief="sunken", bd=2,
+                             selectbackground=E.ACCENT, selectforeground="white", highlightthickness=0, activestyle="none")
+        sb = ttk.Scrollbar(lf, command=self.lb.yview, style="Stone.Vertical.TScrollbar"); self.lb.config(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y"); self.lb.pack(side="left", fill="both", expand=True)
-        rowb = tk.Frame(left, bg=PANEL); rowb.pack(fill="x")
-        self.btn_(rowb, "Open .dfmod…", self.open_dfmod).pack(side="left", fill="x", expand=True, padx=(0, 3))
-        self.btn_(rowb, "Refresh list", self.refresh).pack(side="left", fill="x", expand=True)
+        rowb = tk.Frame(lf_, bg=P_); rowb.pack(fill="x")
+        E.btn(rowb, "Open .dfmod…", self.open_dfmod).pack(side="left", padx=(0, 3))
+        E.btn(rowb, "Refresh list", self.refresh).pack(side="left")
         self.left = left
 
-        # right panel: log + platforms + build (sits over the right arch)
-        right = tk.Frame(self.cv, bg=PANEL, padx=8, pady=8)
-        tk.Label(right, text="Project notes", bg=PANEL, fg=FG).pack(anchor="w")
-        self.notes = tk.Text(right, height=6, wrap="word", bg=BG, fg=FG, insertbackground=FG, relief="flat", highlightthickness=0)
+        # right panel: notes + log + platforms + build
+        right = tk.Frame(self.cv, bg=P_); rf = tk.Frame(right, bg=P_); rf.pack(fill="both", expand=True, padx=14, pady=10)
+        E.olab(rf, "Project notes", size=16).pack(anchor="w")
+        self.notes = tk.Text(rf, height=6, wrap="word", bg=B_, fg=F_, insertbackground=F_, relief="sunken", bd=2, highlightthickness=0)
         self.notes.pack(fill="x", pady=(2, 6))
-        self.proj_info = tk.Label(right, text="", bg=PANEL, fg=DIM, justify="left", anchor="w", wraplength=300)
-        self.proj_info.pack(fill="x", pady=(0, 6))
-        tk.Label(right, text="Log", bg=PANEL, fg=FG).pack(anchor="w")
-        self.log = tk.Text(right, wrap="word", state="disabled", bg=BG, fg=FG, relief="flat", highlightthickness=0, font=("Consolas", 9))
+        self.proj_info = E.OText(rf, "", fg=D_, wraplength=300); self.proj_info.pack(fill="x", pady=(0, 6))
+        E.olab(rf, "Log", size=16).pack(anchor="w")
+        self.log = tk.Text(rf, wrap="word", state="disabled", bg=B_, fg=F_, relief="sunken", bd=2, highlightthickness=0, font=("Consolas", 9))
         self.log.pack(fill="both", expand=True, pady=(2, 6))
-        plat = tk.Frame(right, bg=PANEL); plat.pack(fill="x")
-        tk.Label(plat, text="Platforms:", bg=PANEL, fg=FG).pack(side="left")
+        E.olab(rf, "Platforms").pack(anchor="w")
+        plat = tk.Frame(rf, bg=P_); plat.pack(fill="x")
         for k, label in (("win", "Windows"), ("osx", "macOS"), ("linux", "Linux")):
-            tk.Checkbutton(plat, text=label, variable=self.tw[k], bg=PANEL, fg=FG, selectcolor=BG,
-                           activebackground=PANEL, activeforeground=FG).pack(side="left")
-        btns = tk.Frame(right, bg=PANEL); btns.pack(fill="x", pady=(6, 0))
-        self.btn = self.btn_(btns, "Build selected", self.build, accent=True); self.btn.pack(side="right", fill="x", expand=True)
-        self.btn_(btns, "Open output", self.open_out).pack(side="left", padx=(0, 6))
+            E.OCheck(plat, label, self.tw[k]).pack(side="left", padx=(0, 8))
+        btns = tk.Frame(rf, bg=P_); btns.pack(fill="x", pady=(6, 0))
+        self.btn = E.btn(btns, "Build selected", self.build, accent=True); self.btn.pack(side="right")
+        E.btn(btns, "Open output", self.open_out).pack(side="left")
         self.right = right
 
-        # tab strip
-        tabs = tk.Frame(self.cv, bg=PANEL, padx=4, pady=4); self.tabbtn = {}
+        # tab strip (Daggerfall buttons, red = current tab) + version / update button
+        tabs = tk.Frame(self.cv, bg="#000000", padx=0, pady=0); self.tabbtn = {}
         for key, text in (("pack", "Projects"), ("edit", "Weeberfall Editor")):
-            b = tk.Button(tabs, text=text, relief="flat", padx=14, pady=3, cursor="hand2", command=lambda k=key: self.show(k))
+            b = tk.Button(tabs, text=text, relief="flat", cursor="hand2", command=lambda k=key: self.show(k))
             b.text_ = text; b.pack(side="left", padx=2); self.tabbtn[key] = b
-        self.upd_btn = tk.Button(tabs, text=f"v{VERSION}", relief="flat", padx=10, pady=3, cursor="hand2", command=self.update_dialog,
-                                 bg=BG, fg=DIM, activebackground=ACCENT, activeforeground="white", bd=0)
-        self.upd_btn.pack(side="left", padx=(8, 2)); self.latest = None
+        self.upd_btn = E.btn(tabs, f"v{VERSION}", self.update_dialog)
+        self.upd_btn.pack(side="left", padx=(10, 2)); self.latest = None
         self.tabs = tabs
 
         self.editor = weeberfall_editor.Editor(self, self.cv)
@@ -141,23 +144,14 @@ class App(tk.Tk):
 
     def show(self, mode):
         self.mode = mode
-        for k, b in self.tabbtn.items():
-            if mode == "edit":      # Daggerfall buttons (red = current tab)
-                E = weeberfall_editor
-                img, w, h = E.btn_face(b.text_, k == mode)
-                b.config(image=img, text="", width=w, height=h, padx=0, pady=0, relief="flat", bd=0,
-                         bg="#000000", activebackground="#000000", highlightthickness=0)
-            else:
-                b.config(image="", text=b.text_, width=0, height=0, padx=14, pady=3,
-                         bg=ACCENT if k == mode else BG, fg="white" if k == mode else FG, activebackground=ACCENT,
-                         activeforeground="white", relief="flat", bd=0, font="TkDefaultFont")
+        for k, b in self.tabbtn.items():      # Daggerfall buttons (red = current tab) on both pages
+            img, w, h = weeberfall_editor.btn_face(b.text_, k == mode)
+            b.config(image=img, text="", width=w, height=h, padx=0, pady=0, relief="flat", bd=0,
+                     bg="#000000", activebackground="#000000", highlightthickness=0)
         for w in (self.left, self.right): self.cv.itemconfig(self.wins[w], state="normal" if mode == "pack" else "hidden")
         for w in self.editor.panels: self.cv.itemconfig(self.wins[w], state="normal" if mode == "edit" else "hidden")
         self.editor.set_visible(mode == "edit")
         self.bg_src = self.bg_srcs.get(mode) or self.bg_srcs.get("pack"); self._bg_key = None
-        self.tabs.config(bg="#000000" if mode == "edit" else PANEL)
-        g = getattr(self.tabs, "_glass", None)
-        if g is not None and mode != "edit": g.destroy(); self.tabs._glass = None
         self.cfg["tab"] = mode; self.layout()
 
     def store_cfg(self):
@@ -184,11 +178,13 @@ class App(tk.Tk):
 
     def show_update(self, newer, manual):
         if newer:
-            self.upd_btn.config(text=f"Update: {self.latest.get('tag_name')}", bg="#b0302a", fg="white")
+            img, w, h = weeberfall_editor.btn_face(f"Update: {self.latest.get('tag_name')}", True)
+            self.upd_btn.config(image=img, width=w, height=h)
             if self.cfg.get("skip_update") != self.latest.get("tag_name"):
                 self.say(f"Update available: {self.latest.get('tag_name')} (you have v{VERSION}). Click the red button at the top.\n")
         else:
-            self.upd_btn.config(text=f"v{VERSION}", bg=BG, fg=DIM)
+            img, w, h = weeberfall_editor.btn_face(f"v{VERSION}", False)
+            self.upd_btn.config(image=img, width=w, height=h)
             if manual: messagebox.showinfo(APP, f"You have the newest version (v{VERSION}).")
 
     def update_dialog(self):
@@ -346,7 +342,8 @@ class App(tk.Tk):
     def show_project_info(self, d):
         if not d: self.proj_info.config(text="No project loaded: the folders below and in the editor are just your last settings."); return
         n = len(d.get("build") or [])
-        self.proj_info.config(text=f"Saved {d.get('saved', '?')}. NPCFR: {d.get('npcfr') or '-'}. Weeberfall: {d.get('weeb') or '-'}. "
+        nm = lambda v: Path(v).name if v else "-"
+        self.proj_info.config(text=f"Saved {d.get('saved', '?')}. NPCFR: {nm(d.get('npcfr'))}. Weeberfall: {nm(d.get('weeb'))}. "
                                    f"{n} mod(s) selected to build. Ctrl+S saves the project here.")
 
     def on_close(self):
@@ -376,18 +373,27 @@ class App(tk.Tk):
         if self.mode == "edit" and hasattr(self, "editor") and self._bg_key != ("edit", W, H):
             self.bg_pil = self.editor.compose_bg(W, H); self.bg_img = ImageTk.PhotoImage(self.bg_pil)
             self.cv.itemconfig(self.bg_item, image=self.bg_img); self._bg_key = ("edit", W, H)
-        elif self.mode != "edit" and self.bg_src is not None and self._bg_key != (W, H):
-            img = self.bg_src.resize((max(1, round(sw * sc)), max(1, round(sh * sc))), Image.NEAREST)
-            x0, y0 = (img.width - W) // 2, (img.height - H) // 2
-            self.bg_pil = img.crop((x0, y0, x0 + W, y0 + H)); self.bg_img = ImageTk.PhotoImage(self.bg_pil)
-            self.cv.itemconfig(self.bg_item, image=self.bg_img); self._bg_key = (W, H)
+        elif self.mode != "edit" and hasattr(self, "editor") and self._bg_key != ("pack", W, H):
+            self.bg_pil = self.editor.compose_projects_bg(W, H, self.bg_src); self.bg_img = ImageTk.PhotoImage(self.bg_pil)
+            self.cv.itemconfig(self.bg_item, image=self.bg_img); self._bg_key = ("pack", W, H)
         if not hasattr(self, "wins"): return
         m = 12; top = 52; side = max(270, int(W * 0.235))
         self.cv.coords(self.wins[self.tabs], m, m)
         if self.mode == "edit":
             self.editor.place(W, H, top, self.bg_tf); return
-        for w, x in ((self.left, m), (self.right, W - m - side)):
-            self.cv.coords(self.wins[w], x, top); self.cv.itemconfig(self.wins[w], width=side, height=H - top - m)
+        lw, rw = self.editor.pillar_widths(W)      # menus span the pillars edge to edge, like the editor
+        self.cv.coords(self.wins[self.left], 0, top); self.cv.itemconfig(self.wins[self.left], width=lw, height=H - top)
+        self.cv.coords(self.wins[self.right], W - rw, 0); self.cv.itemconfig(self.wins[self.right], width=rw, height=H)
+        self.repaint_pack()
+
+    def repaint_pack(self):
+        if getattr(self, "_rpp", None): self.after_cancel(self._rpp)
+        def go():
+            self._rpp = None
+            if self.mode != "pack": return
+            self.update_idletasks()
+            for p in (self.left, self.right, self.tabs): weeberfall_editor.Glass.paint(p)
+        self._rpp = self.after(40, go)
 
     def pick_mods(self):
         d = filedialog.askdirectory(initialdir=self.mods.get() or None)
