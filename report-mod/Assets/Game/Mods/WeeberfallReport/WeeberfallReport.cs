@@ -39,13 +39,13 @@ namespace WeeberfallReport
 
         struct Key
         {
-            public int Region, LocType, BldType, Quality, Faction, Archive, Record;
+            public int Region, LocType, BldType, Quality, Faction, Archive, Record, NpcFaction;
             public string Mod;
-            public override int GetHashCode() { return (((((Region * 31 + LocType) * 31 + BldType) * 31 + Quality) * 131 + Faction) * 1031 + Archive * 257 + Record) ^ (Mod ?? "").GetHashCode(); }
+            public override int GetHashCode() { return (((((Region * 31 + LocType) * 31 + BldType) * 31 + Quality) * 131 + Faction) * 1031 + Archive * 257 + Record) * 7919 + NpcFaction ^ (Mod ?? "").GetHashCode(); }
             public override bool Equals(object o)
             {
                 if (!(o is Key)) return false; var k = (Key)o;
-                return k.Region == Region && k.LocType == LocType && k.BldType == BldType && k.Quality == Quality && k.Faction == Faction && k.Archive == Archive && k.Record == Record && (k.Mod ?? "") == (Mod ?? "");
+                return k.Region == Region && k.LocType == LocType && k.BldType == BldType && k.Quality == Quality && k.Faction == Faction && k.Archive == Archive && k.Record == Record && k.NpcFaction == NpcFaction && (k.Mod ?? "") == (Mod ?? "");
             }
         }
 
@@ -88,17 +88,17 @@ namespace WeeberfallReport
             // interior NPCs are the RMB "people" records (DaggerfallInterior.AddPeople); a few NPC textures also sit in the flat list
             var people = sub.Interior.BlockPeopleRecords;
             if (people != null)
-                foreach (var pr in people) Count(data, r, loc, bd, pr.TextureArchive, pr.TextureRecord, modName);
+                foreach (var pr in people) Count(data, r, loc, bd, pr.TextureArchive, pr.TextureRecord, pr.FactionID, modName);
             var flats = sub.Interior.BlockFlatObjectRecords;
             if (flats != null)
                 foreach (var fl in flats)
-                    if (RDBLayout.IsNPCFlat(fl.TextureArchive)) Count(data, r, loc, bd, fl.TextureArchive, fl.TextureRecord, modName);
+                    if (RDBLayout.IsNPCFlat(fl.TextureArchive)) Count(data, r, loc, bd, fl.TextureArchive, fl.TextureRecord, -1, modName);
         }
 
-        static void Count(Dictionary<Key, Val> data, int r, DFLocation loc, DFLocation.BuildingData bd, int archive, int record, string modName)
+        static void Count(Dictionary<Key, Val> data, int r, DFLocation loc, DFLocation.BuildingData bd, int archive, int record, int npcFaction, string modName)
         {
             var k = new Key { Region = r, LocType = (int)loc.MapTableData.LocationType, BldType = (int)bd.BuildingType,
-                              Quality = bd.Quality, Faction = bd.FactionId, Archive = archive, Record = record, Mod = modName ?? "" };
+                              Quality = bd.Quality, Faction = bd.FactionId, Archive = archive, Record = record, NpcFaction = npcFaction, Mod = modName ?? "" };
             Val v;
             if (!data.TryGetValue(k, out v)) data[k] = v = new Val();
             v.Count++;
@@ -194,7 +194,7 @@ namespace WeeberfallReport
             finally { DaggerfallUnity.Settings.AssetInjection = injection; }
 
             var sb = new StringBuilder();
-            sb.Append("{\n\"tool\": \"WeeberfallReport 1\",\n\"date\": \"").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append("\",\n");
+            sb.Append("{\n\"tool\": \"WeeberfallReport 3\",\n\"date\": \"").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append("\",\n");
             sb.Append("\"dfu\": \"").Append(Esc(VersionInfo.DaggerfallUnityVersion)).Append("\",\n\"loadOrder\": [");
             bool first = true;
             if (ModManager.Instance != null)
@@ -206,12 +206,48 @@ namespace WeeberfallReport
             sb.Append("],\n\"locations\": ").Append(locations).Append(",\n\"failed\": ").Append(failed).Append(",\n");
             sb.Append("\"vanillaLocations\": ").Append(vanillaLocations).Append(",\n");
             if (vanillaError != null) sb.Append("\"vanillaError\": \"").Append(Esc(vanillaError)).Append("\",\n");
-            sb.Append("\"fields\": [\"region\", \"locationType\", \"buildingType\", \"quality\", \"faction\", \"archive\", \"record\", \"count\", \"examples\", \"mod\"],\n");
+            sb.Append("\"fields\": [\"region\", \"locationType\", \"buildingType\", \"quality\", \"faction\", \"archive\", \"record\", \"count\", \"examples\", \"mod\", \"npcFaction\"],\n");
+            Roles(sb, data, vanilla);
             sb.Append("\"rows\": ["); Rows(sb, data); sb.Append("],\n\"vanillaRows\": ["); Rows(sb, vanilla); sb.Append("]\n}\n");
             string path = Path.Combine(Application.persistentDataPath, "WeeberfallReport.json");
             File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
             return string.Format("Wrote {0} rows from {1} locations ({2} failed), {3} vanilla rows{4} to {5}", data.Count, locations, failed,
                                  vanilla.Count, vanillaError != null ? " (vanilla pass failed: " + vanillaError + ")" : "", path);
+        }
+
+        // "roles": {npcFaction: "faction name: service"} for every NPC faction seen (the NPC's role: trainer, spellmaker, ...)
+        static void Roles(StringBuilder sb, Dictionary<Key, Val> a, Dictionary<Key, Val> b)
+        {
+            var ids = new SortedDictionary<int, bool>();
+            foreach (var k in a.Keys) ids[k.NpcFaction] = true;
+            foreach (var k in b.Keys) ids[k.NpcFaction] = true;
+            sb.Append("\"roles\": {");
+            bool first = true;
+            foreach (int id in ids.Keys)
+            {
+                if (id < 0) continue;
+                string name = "";
+                try
+                {
+                    FactionFile.FactionData fd;
+                    if (GameManager.Instance.PlayerEntity.FactionData.GetFactionData(id, out fd)) name = fd.name;
+                }
+                catch (Exception) { }
+                string svc = "";
+                try
+                {
+                    if (Enum.IsDefined(typeof(DaggerfallWorkshop.Game.Guilds.GuildNpcServices), id))
+                        svc = DaggerfallWorkshop.Game.Guilds.Services.GetServiceLabelText(
+                            DaggerfallWorkshop.Game.Guilds.Services.GetService((DaggerfallWorkshop.Game.Guilds.GuildNpcServices)id));
+                    else if (DaggerfallWorkshop.Game.Guilds.Services.HasCustomMerchantService(id))
+                        svc = DaggerfallWorkshop.Game.Guilds.Services.GetCustomMerchantServiceLabel(id);
+                }
+                catch (Exception) { }
+                string label = name + (svc != "" ? (name != "" ? ": " : "") + svc : "");
+                sb.Append(first ? "\n" : ",\n").Append('"').Append(id).Append("\": \"").Append(Esc(label)).Append('"');
+                first = false;
+            }
+            sb.Append("\n},\n");
         }
 
         static void Rows(StringBuilder sb, Dictionary<Key, Val> data)
@@ -223,7 +259,7 @@ namespace WeeberfallReport
                 sb.Append(first ? "\n" : ",\n").Append('[').Append(k.Region).Append(',').Append(k.LocType).Append(',').Append(k.BldType).Append(',')
                   .Append(k.Quality).Append(',').Append(k.Faction).Append(',').Append(k.Archive).Append(',').Append(k.Record).Append(',').Append(v.Count).Append(",[");
                 for (int e = 0; e < v.Examples.Count; e++) sb.Append(e > 0 ? "," : "").Append('"').Append(Esc(v.Examples[e])).Append('"');
-                sb.Append("],\"").Append(Esc(k.Mod)).Append("\"]");
+                sb.Append("],\"").Append(Esc(k.Mod)).Append("\",").Append(k.NpcFaction).Append(']');
                 first = false;
             }
             if (!first) sb.Append('\n');
