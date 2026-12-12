@@ -452,6 +452,8 @@ class Editor:
         self.weeb_dir = tk.StringVar(value=wd)
         self.sfw_dir = tk.StringVar(value=cfg.get("sfw", "")); self.censored = tk.BooleanVar(value=bool(cfg.get("censored", False)))
         self.sfw_index = None; self._size_cache = {}; self._iss_cache = {}
+        self.others = list(cfg.get("others", [])); self.patch_dir = tk.StringVar(value=cfg.get("patch_dir", ""))
+        self.view = tk.StringVar(value="All")
         self.files = []; self.fi = None; self.ri = None; self.fmap = []; self.rmap = []; self._loading = False; self._prev_job = None
         self.index = D.AssetIndex([]); self.a2 = D.Arena2(None); self.res = D.PortraitResolver(self.index, self.a2)
         self.low = tk.BooleanVar(value=False); self.mood = tk.StringVar(value=""); self.sound = tk.BooleanVar(value=True)
@@ -484,24 +486,31 @@ class Editor:
         self.left = tk.Frame(self.cv, bg=PANEL); f = skin(self.left, seed=1)
         f.config(padx=6, pady=6)
         top = tk.Frame(f, bg=PANEL); top.pack(fill="x")
-        btn(top, "Folders…", self.folders_dialog).pack(side="left")
+        btn(top, "Folders", self.folders_dialog).pack(side="left")
         btn(top, "Reload", self.reload).pack(side="left", padx=4)
+        bm = btn(top, "Mods", self.others_dialog); bm.pack(side="left")
+        Tip(bm, lambda e: "Other mods (folders, .zip or .dfmod) to read NPCFR records and graphics from, for making patches")
         btn(top, "Check", self.check_dialog, accent=True).pack(side="right")
         self.build_filter(f)
-        olab(f, "Category files").pack(anchor="w", pady=(6, 0))
+        hdr = tk.Frame(f, bg=PANEL); hdr.pack(fill="x", pady=(6, 0))
+        olab(hdr, "Category files").pack(side="left")
+        self.view_cb = ttk.Combobox(hdr, textvariable=self.view, values=["All", "Weeberfall"], state="readonly", width=12, style="Stone.TCombobox")
+        self.view_cb.pack(side="right"); self.view.trace_add("write", lambda *a: self.apply_filter())
+        Tip(self.view_cb, lambda e: "Show all files, only Weeberfall's, only one other mod's, or only your patch")
         self.flb = self._listbox(f, 6); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file()); Tip(self.flb, self.file_tip)
         olab(f, "Records").pack(anchor="w", pady=(6, 0))
         self.rlb = self._listbox(f, 6); self.rlb.bind("<<ListboxSelect>>", lambda e: self.pick_record()); Tip(self.rlb, self.rec_tip)
-        row = tk.Frame(f, bg=PANEL)
+        row = tk.Frame(f, bg=PANEL); row2 = tk.Frame(f, bg=PANEL)
         for t, c in (("New NPC", self.new_npc_dialog), ("Copy", self.dup_record), ("Delete", self.del_record)):
             btn(row, t, c).pack(side="left", padx=(0, 3))
+        bp = btn(row2, "Patch", self.patch_record); bp.pack(side="left", padx=(3, 0))
+        Tip(bp, lambda e: "Copy this record into your patch file (Priority +1) to override it with your own content")
         for t, c in (("▼", lambda: self.move(1)), ("▲", lambda: self.move(-1))):
             btn(row, t, c).pack(side="right", padx=(3, 0))
-        row2 = tk.Frame(f, bg=PANEL)
-        bi = btn(row2, "Import…", self.import_pngs); bi.pack(side="left")
-        be = btn(row2, "Export…", self.export_zip); be.pack(side="left", padx=(3, 0))
+        bi = btn(row2, "Import", self.import_pngs); bi.pack(side="left")
+        be = btn(row2, "Export", self.export_zip); be.pack(side="left", padx=(3, 0))
         Tip(bi, lambda e: "Import a folder of PNGs as new records"); Tip(be, lambda e: "Export a zip: FlatReplacements + .dfmod + portrait sounds")
-        self.save_btn = btn(row2, "Save file", self.save_file, accent=True); self.save_btn.pack(side="right")
+        self.save_btn = btn(row2, "Save", self.save_file, accent=True); self.save_btn.pack(side="right")
         self.status = olab(f, "", fg=DIM, wraplength=310)
         # buttons + status keep their room at the bottom; the two lists shrink instead
         top.pack_configure(side="top")
@@ -784,7 +793,7 @@ class Editor:
     def save_cfg(self):
         self.app.cfg.update(npcfr=self.npcfr_dir.get(), arena2=self.arena2_dir.get(), streaming=self.streaming_dir.get(),
                             weeb=self.weeb_dir.get(), orig_src=self.orig_src.get(), sfw=self.sfw_dir.get(),
-                            censored=self.censored.get())
+                            censored=self.censored.get(), others=self.others, patch_dir=self.patch_dir.get())
         self.app.store_cfg()
 
     def reload(self):
@@ -798,6 +807,8 @@ class Editor:
         self.status.config(text="Scanning folders…"); self.cv.update_idletasks()
         self.a2 = D.Arena2(self.arena2_dir.get()); self.reload_index_only()
         self.files = [N.NpcFile(p) for p in sorted(npc.glob("*.json"))] if npc and npc.is_dir() else []
+        for f in self.files: f.source = None
+        self.load_others()
         cats = sorted({r.get("Category") for f in self.files for r in f.records if r.get("Category")})
         self.w["Category"]["widget"].config(values=cats)
         facs = {r.get("FactionId") for f in self.files for r in f.records if isinstance(r.get("FactionId"), int)}
@@ -813,13 +824,16 @@ class Editor:
 
     def fill_files(self):
         self.flb.delete(0, "end"); act = self.filter_active(); self.fmap = []
+        view = self.view.get()
         for fi, f in enumerate(self.files):
+            src = getattr(f, "source", None)
+            if view != "All" and (src or "Weeberfall") != view: continue
             hits = sum(1 for r in f.records if self.rec_matches(r)) if act else len(f.records)
             if act and not hits: continue
             self.fmap.append(fi)
             iss = [x for r in f.records for x in self.issues(r, f)]
             mark = "⚠ " if f.error or any(l == "error" for l, _, _ in iss) else ("! " if iss else "")
-            self.flb.insert("end", f"{mark}{'* ' if f.dirty else ''}{f.name}  ({f'{hits}/' if act else ''}{len(f.records)})")
+            self.flb.insert("end", f"{mark}{'* ' if f.dirty else ''}{f'[{src}] ' if src else ''}{f.name}  ({f'{hits}/' if act else ''}{len(f.records)})")
             if f.error or any(l == "error" for l, _, _ in iss): self.flb.itemconfig("end", fg=WARN_LIGHT)
             elif iss: self.flb.itemconfig("end", fg=WARN_SOFT)
         if self.fi in self.fmap: self.flb.selection_set(self.fmap.index(self.fi))
@@ -1058,6 +1072,9 @@ class Editor:
     def save_file(self):
         if self.fi is None: return
         f = self.files[self.fi]
+        if getattr(f, "source", None) not in (None, "Patch"):
+            return messagebox.showinfo("Save", f"{f.name} belongs to {f.source} and is read-only here.\n\n"
+                                       "Select a record and click Patch to copy it into your patch file, then change it there.")
         probs = f.save()
         if probs:
             messagebox.showerror("Not saved", f"{f.name} has problems that would make bad JSON:\n\n" + "\n".join(m for _, m in probs[:20]))
@@ -1168,7 +1185,7 @@ class Editor:
             roots += sub or [w]
         sa = Path(self.streaming_dir.get()) if self.streaming_dir.get() else None
         if sa: roots += [sa / "Textures", sa / "Sound"]
-        return roots + [self.app.mods.get()]
+        return roots + [self.app.mods.get()] + [r for _, r in getattr(self, "other_roots", [])]
 
     def reload_index_only(self):
         self.index = D.AssetIndex(self.index_roots())
@@ -1184,6 +1201,99 @@ class Editor:
         else:
             self.unc_index = self.index
         self.res = D.PortraitResolver(self.index, self.a2)
+
+    # ---------- other mods + patches
+    def others_dialog(self):
+        d = tk.Toplevel(self.cv, bg=PANEL, padx=10, pady=10); d.title("Other mods (for patches)"); d.transient(self.cv.winfo_toplevel())
+        lab(d, "Mods to read NPCFR JSON (any FlatReplacements folder inside) and graphics (.dfmod, Textures) from.\n"
+               "Their files appear in the list as [mod] name.json, read-only; use Patch to copy a record into your patch file.",
+            fg=DIM, justify="left").pack(anchor="w")
+        lb = tk.Listbox(d, width=80, height=8, bg=BG, fg=FG, selectbackground=ACCENT, highlightthickness=0)
+        lb.pack(fill="x", pady=4)
+        for o in self.others: lb.insert("end", o)
+        def add(path):
+            if path and path not in self.others: self.others.append(path); lb.insert("end", path)
+        r = tk.Frame(d, bg=PANEL); r.pack(fill="x")
+        btn(r, "Add folder…", lambda: add(filedialog.askdirectory(parent=d))).pack(side="left")
+        btn(r, "Add .zip / .dfmod…", lambda: [add(p) for p in filedialog.askopenfilenames(parent=d, filetypes=[("Mod", "*.zip *.dfmod")])]).pack(side="left", padx=4)
+        def rem():
+            for i in reversed(lb.curselection()): self.others.pop(i); lb.delete(i)
+        btn(r, "Remove", rem).pack(side="left")
+        lab(d, "Patch folder (your patch FlatReplacements JSON is written here)").pack(anchor="w", pady=(8, 0))
+        r2 = tk.Frame(d, bg=PANEL); r2.pack(fill="x")
+        tk.Entry(r2, textvariable=self.patch_dir, width=70, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2).pack(side="left", fill="x", expand=True, ipady=3)
+        btn(r2, "…", lambda: self.patch_dir.set(filedialog.askdirectory(parent=d) or self.patch_dir.get())).pack(side="right", padx=(4, 0))
+        btn(d, "OK", lambda: (d.destroy(), self.save_cfg(), self.reload()), accent=True).pack(anchor="e", pady=(8, 0))
+
+    def cache_dir(self):
+        c = Path(os.environ.get("APPDATA", Path.home())) / "DfmodPacker" / "cache"; c.mkdir(parents=True, exist_ok=True); return c
+
+    def load_others(self):
+        """Read each other mod: FlatReplacements JSON -> read-only files tagged with the mod name; its .dfmod files are
+        unpacked once into the cache so their sprites/portraits preview; loose Textures are indexed too."""
+        import zipfile, dfmod_pack
+        self.other_roots = []; names = ["All", "Weeberfall"]
+        for o in self.others:
+            p = Path(o)
+            if not p.exists(): continue
+            name = p.stem if p.is_file() else p.name
+            root = p
+            if p.suffix.lower() == ".zip":
+                root = self.cache_dir() / ("zip_" + re.sub(r"[^\w.-]", "_", p.stem))
+                stamp = root / ".stamp"
+                if not stamp.exists() or stamp.read_text() != str(p.stat().st_mtime):
+                    shutil.rmtree(root, ignore_errors=True); root.mkdir(parents=True)
+                    with zipfile.ZipFile(p) as z: z.extractall(root)
+                    stamp.write_text(str(p.stat().st_mtime))
+            dfmods = [root] if root.suffix.lower() == ".dfmod" else (sorted(root.rglob("*.dfmod")) if root.is_dir() else [])
+            for dm in dfmods:
+                c = self.cache_dir() / ("dfmod_" + re.sub(r"[^\w.-]", "_", dm.stem)); stamp = c / ".stamp"
+                try:
+                    if not stamp.exists() or stamp.read_text() != str(dm.stat().st_mtime):
+                        shutil.rmtree(c, ignore_errors=True); c.mkdir(parents=True)
+                        dfmod_pack.unpack(dm, c, log=lambda *a: None); stamp.write_text(str(dm.stat().st_mtime))
+                    self.other_roots.append((name, c))
+                except Exception as ex:
+                    self.say(f"Could not read {dm.name}: {ex}")
+            if root.is_dir():
+                self.other_roots.append((name, root))
+                for j in sorted(q for q in root.rglob("*.json") if q.parent.name.lower() == "flatreplacements"):
+                    try:
+                        nf = N.NpcFile(j); nf.source = name; self.files.append(nf)
+                    except Exception: pass
+            if name not in names: names.append(name)
+        pd = Path(self.patch_dir.get()) if self.patch_dir.get() else None
+        if pd and pd.is_dir():
+            for j in sorted(pd.glob("*.json")):
+                nf = N.NpcFile(j); nf.source = "Patch"; self.files.append(nf)
+            names.append("Patch")
+        self.view_names = names
+        if hasattr(self, "view_cb"): self.view_cb.config(values=names)
+        if self.view.get() not in names: self.view.set("All")
+        if self.other_roots: self.reload_index_only()
+
+    def patch_record(self):
+        r = self.cur()
+        if r is None: return
+        f = self.files[self.fi]; src = getattr(f, "source", None) or "Weeberfall"
+        pd = self.patch_dir.get()
+        if not pd:
+            pd = filedialog.askdirectory(title="Write your patch JSON into which folder? (it becomes a FlatReplacements folder)")
+            if not pd: return
+            self.patch_dir.set(pd); self.save_cfg()
+        name = f"Patch_{re.sub(r'[^\w.-]', '_', src)}.json"; path = Path(pd) / name
+        pf = next((x for x in self.files if Path(x.path) == path), None)
+        if pf is None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists(): path.write_text("[\n]\n", encoding="utf-8")
+            pf = N.NpcFile(path); pf.source = "Patch"; self.files.append(pf)
+            if "Patch" not in getattr(self, "view_names", []): self.view_names = getattr(self, "view_names", ["All"]) + ["Patch"]; self.view_cb.config(values=self.view_names)
+        nr = json.loads(json.dumps(r))
+        if isinstance(nr.get("Priority"), int): nr["Priority"] += 1
+        if "Replacement" in nr: nr["Replacement"] = N.replacement_label(nr)
+        pf.records.append(nr); pf.dirty = True
+        self.fill_files(); self.select_file(self.files.index(pf)); self.select_rec(len(pf.records) - 1)
+        self.say(f"Copied into {name} with Priority {nr.get('Priority')} (wins over the original). Change it to your content, then Save file.")
 
     # ---------- New NPC: one dialog to drop the PNGs in, pick the vanilla NPC it replaces, numbers filled automatically
     def next_free_record(self, f):
@@ -1350,7 +1460,9 @@ class Editor:
         F = self.flt; F["region"].set(self.ANY_REGION); F["bt"].set(self.ANY_BT); F["fac"].set(self.ANY_FAC); F["text"].set("")
 
     def select_file(self, i):
-        if i not in self.fmap: self.clear_filter(); self.apply_filter()
+        if i not in self.fmap:
+            if self.view.get() != "All": self.view.set("All")
+            self.clear_filter(); self.apply_filter()
         if i not in self.fmap: return
         row = self.fmap.index(i); self.flb.selection_clear(0, "end"); self.flb.selection_set(row); self.flb.see(row); self.pick_file()
 
@@ -1383,12 +1495,17 @@ class Editor:
     def export_zip(self):
         import zipfile
         if not self.files: return messagebox.showinfo("Export zip", "Load the NPCFR folder first (Folders…).")
-        dirty = [f.name for f in self.files if f.dirty]
+        own = [f for f in self.files if getattr(f, "source", None) is None]
+        patch = [f for f in self.files if getattr(f, "source", None) == "Patch"]
+        files = own + patch
+        if patch and messagebox.askyesno("Export zip", f"Export only your patch ({len(patch)} file(s))?\n\nNo = Weeberfall's files and the patch."):
+            files = patch
+        dirty = [f.name for f in files if f.dirty]
         if dirty and not messagebox.askyesno("Export zip", f"{len(dirty)} file(s) have unsaved edits ({', '.join(dirty[:4])}...).\n\n"
                                              "Export them as they are in the editor (strict JSON)? Your files on disk are not changed."):
             return
         bad = []
-        for f in self.files:
+        for f in files:
             try: json.loads(f.to_text())
             except Exception as ex: bad.append(f"{f.name}: {ex}")
         if bad: return messagebox.showerror("Export zip", "These files would not be valid JSON:\n\n" + "\n".join(bad[:10]))
@@ -1405,10 +1522,10 @@ class Editor:
                                            initialfile=f"Weeberfall-{time.strftime('%Y%m%d')}.zip")
         if not out: return
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in self.files: z.writestr(f"StreamingAssets/FlatReplacements/{f.name}", f.to_text().encode("utf-8"))
+            for f in files: z.writestr(f"StreamingAssets/FlatReplacements/{f.name}", f.to_text().encode("utf-8"))
             if dfmod: z.write(dfmod, f"StreamingAssets/Mods/{Path(dfmod).name}")
             for q in sounds: z.write(q, f"StreamingAssets/Sound/PortraitSounds/{q.name}")
-        self.say(f"Exported {len(self.files)} NPCFR file(s)" + (f", {Path(dfmod).name}" if dfmod else "") +
+        self.say(f"Exported {len(files)} NPCFR file(s)" + (f", {Path(dfmod).name}" if dfmod else "") +
                  (f", {len(sounds)} sound(s)" if sounds else "") + f" to {out}")
 
     # ---------- drag & drop PNGs from Explorer onto the replacement's portrait / variant boxes / sprite
