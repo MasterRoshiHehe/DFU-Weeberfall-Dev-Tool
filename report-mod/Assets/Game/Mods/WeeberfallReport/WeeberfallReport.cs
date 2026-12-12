@@ -75,7 +75,7 @@ namespace WeeberfallReport
                 p = "StreamingAssets/WorldData";
             else if (ModManager.Instance != null)
             {
-                Mod[] mods = ModManager.Instance.GetAllMods(true);
+                Mod[] mods = ModManager.Instance.GetAllMods();
                 for (int i = mods.Length - 1; i >= 0 && p == null; i--)
                     if (mods[i].Enabled && mods[i].AssetBundle != null && mods[i].AssetBundle.Contains(file)) p = mods[i].Title;
             }
@@ -124,7 +124,7 @@ namespace WeeberfallReport
                     for (int y = 0; y < loc.Exterior.ExteriorData.Height; y++)
                         for (int x = 0; x < loc.Exterior.ExteriorData.Width; x++)
                         {
-                            DFBlock block = blocksFile.GetBlock(blocksFile.CheckName(maps.GetRmbBlockName(loc, x, y)));
+                            DFBlock block = blocksFile.GetBlock(blocksFile.CheckName(maps.GetRmbBlockName(ref loc, x, y)));
                             if (block.RmbBlock.SubRecords == null) continue;
                             for (int i = 0; i < block.RmbBlock.SubRecords.Length; i++)
                             {
@@ -164,7 +164,7 @@ namespace WeeberfallReport
                     if (!cr.GetLocation(r, l, out loc) || !loc.Loaded) continue;
                     locations++;
                     DFBlock[] blocks;
-                    try { blocks = RMBLayout.GetLocationBuildingData(loc); }
+                    try { blocks = RMBLayout.GetLocationBuildingData(ref loc); }
                     catch (Exception) { failed++; continue; }
                     string locMod = Provider(WorldDataReplacement.GetDFLocationReplacementFilename(r, l));
                     foreach (DFBlock block in blocks)
@@ -192,7 +192,7 @@ namespace WeeberfallReport
             sb.Append("\"dfu\": \"").Append(Esc(VersionInfo.DaggerfallUnityVersion)).Append("\",\n\"loadOrder\": [");
             bool first = true;
             if (ModManager.Instance != null)
-                foreach (Mod m in ModManager.Instance.GetAllMods(true))
+                foreach (Mod m in ModManager.Instance.GetAllMods())
                 {
                     if (!m.Enabled) continue;
                     sb.Append(first ? "" : ", ").Append('"').Append(Esc(m.Title)).Append('"'); first = false;
