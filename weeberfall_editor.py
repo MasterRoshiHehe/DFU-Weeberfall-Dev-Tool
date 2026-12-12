@@ -2483,6 +2483,8 @@ class Editor:
 
     # ---------- zoom + drag-resize in the previews
     def over_sprites(self, x, y):
+        g = getattr(self, "geo", None)     # anywhere in the scene between the menus, above the tray
+        if g and g["lx"] <= x <= g["rx"] and 0 <= y <= g["ttop"]: return True
         for k in ("orig", "repl"):
             fx, foot, fw, fh = self.views[k]["flat"].box
             if abs(x - fx) <= fw / 2 and 0 <= y <= foot + 30: return True
