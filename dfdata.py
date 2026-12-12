@@ -474,6 +474,13 @@ class Arena2:
             except Exception: break
         return out
 
+    def flat_size(self, archive, record):
+        """In-game billboard size of a vanilla flat (TEXTURE header size + scale, like MeshReader.GetBillboardMesh), or None."""
+        t = self._texfile(archive)
+        if not t or record < 0 or record >= len(t[1]): return None
+        r = t[1][record]; w, h = r["w"], r["h"]
+        return w + int(w * (r["sx"] / 256)), h + int(h * (r["sy"] / 256))
+
     def flat_scale(self, archive, record):
         t = self._texfile(archive)
         if not t or record >= len(t[1]): return (0, 0)
@@ -534,6 +541,21 @@ class Arena2:
 
 
 # ---- loose / mod files ----
+def read_xml_scale(path):
+    """scaleX/scaleY from a DFU texture-replacement XML (TextureReplacement.SetBillboardScale). -> (sx, sy) or None."""
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.parse(str(path)).getroot()
+        def num(tag):
+            e = root.find(tag)
+            return float(e.text.strip()) if e is not None and e.text and e.text.strip() else None
+        sx, sy = num("scaleX"), num("scaleY")
+        if sx is None and sy is None: return None
+        return (sx if sx is not None else 1.0, sy if sy is not None else 1.0)
+    except Exception:
+        return None
+
+
 class AssetIndex:
     """Finds loose PNG/WAV/JSON by name (case-insensitive, no extension). Earlier roots win (StreamingAssets first,
     like DynamicPortraits' loose-file priority)."""

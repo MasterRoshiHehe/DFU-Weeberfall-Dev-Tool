@@ -9,6 +9,7 @@ from PIL import Image, ImageTk
 import dfdata as D
 
 WEEB_DEFAULT = r"D:\Modding\DFU\mods\WeeberfallMain"
+ARENA2_DEFAULT = r"E:\SteamLibrary\steamapps\common\The Elder Scrolls Daggerfall\DF\DAGGER\ARENA2"
 import npcfr as N
 
 # Daggerfall UI theme: marble panels in gold frames, lighter grey boxes, yellow menu text, red/stone buttons (dfui.py)
@@ -311,8 +312,14 @@ class Player:
         self.override = ([f for f in frames if f is not None], [f for f in overlay if f is not None], time.perf_counter(), duration)
         self._last = None; self._comp = {}; self._cache = {}
 
+    world = None    # (w, h) in-game size; with ppu set, frames are drawn at that size (stretched like a billboard)
+    ppu = None
+
     def _photo(self, img, key):
         _, _, bw, bh = self.box
+        if key not in self._cache and self.world and self.ppu:
+            w, h = max(1, int(self.world[0] * self.ppu)), max(1, int(self.world[1] * self.ppu))
+            self._cache[key] = ImageTk.PhotoImage(img.resize((w, h), Image.NEAREST))
         if key not in self._cache:
             s = min(bw / img.width, bh / img.height)
             if s >= 1: s = max(1, int(s))
@@ -415,7 +422,7 @@ class Editor:
         self.app = app; self.cv = canvas; cfg = app.cfg
         Glass.app, Glass.cv = app, canvas
         self.npcfr_dir = tk.StringVar(value=cfg.get("npcfr", ""))
-        self.arena2_dir = tk.StringVar(value=cfg.get("arena2", ""))
+        self.arena2_dir = tk.StringVar(value=cfg.get("arena2") or (ARENA2_DEFAULT if Path(ARENA2_DEFAULT).is_dir() else ""))
         self.streaming_dir = tk.StringVar(value=cfg.get("streaming", ""))
         wd = cfg.get("weeb") or (WEEB_DEFAULT if Path(WEEB_DEFAULT).is_dir() else "")
         self.weeb_dir = tk.StringVar(value=wd)
@@ -487,24 +494,54 @@ class Editor:
                                  title=CText(self.cv, width=300, size=16, fill=TEXT),
                                  finfo=CText(self.cv, width=300, fill=FG), pinfo=CText(self.cv, width=200, fill=FG))
             self.views[k]["title"].config(text=title)
-        self.mid = tk.Frame(self.cv, bg=PANEL); f = skin(self.mid, inner_pad=4)
-        r1 = tk.Frame(f, bg=PANEL); r1.pack(anchor="center")
-        olab(r1, "View:").pack(side="left")
-        for t, v in (("Up", False), ("Down (_Low)", True)):
-            self._radio(r1, t, self.low, v)
-        olab(r1, "   Relationship:").pack(side="left")
-        for t, v in (("Neutral", ""), ("Happy >=40", "_Hap"), ("Angry <=-10", "_Ang")):
-            self._radio(r1, t, self.mood, v)
-        r2 = tk.Frame(f, bg=PANEL); r2.pack(anchor="center", pady=(3, 0))
-        olab(r2, "Play:").pack(side="left")
+        # small variant boxes next to each portrait: rows Up / Down (_Low), columns Neutral / Happy / Angry
+        self.variants = {k: [] for k in ("orig", "repl")}; self._var_imgs = {}
+        for k in ("orig", "repl"):
+            for low in (False, True):
+                for mood in ("", "_Hap", "_Ang"):
+                    bgi = self.cv.create_rectangle(0, 0, 1, 1, fill="#1a1612", outline="#000000", width=1, tags=("edview", "var"))
+                    im = self.cv.create_image(0, 0, anchor="center", tags=("edview", "var"))
+                    for it in (bgi, im):
+                        self.cv.tag_bind(it, "<Button-1>", lambda e, l=low, m=mood: self.pick_variant(l, m))
+                    self.variants[k].append(dict(low=low, mood=mood, bg=bgi, im=im))
+        self.var_head = CText(self.cv, width=200, fill=DIM)
+        self.mid = tk.Frame(self.cv, bg=PANEL); f = skin(self.mid, inner_pad=2)
+        r2 = tk.Frame(f, bg=PANEL); r2.pack(anchor="center")
         for t, res in (("Greeting", "_Grt"), ("Win", "_Win"), ("Lose", "_Los")):
             btn(r2, t, lambda r=res: self.trigger(r)).pack(side="left", padx=2)
-        OCheck(r2, "Sound", self.sound).pack(side="left", padx=4)
-        btn(r2, "Portrait files…", self.coverage_dialog).pack(side="left", padx=(8, 0))
-        r3 = tk.Frame(f, bg=PANEL); r3.pack(anchor="center", pady=(3, 0))
-        olab(r3, "Original NPC from:").pack(side="left")
+        r4 = tk.Frame(f, bg=PANEL); r4.pack(anchor="center", pady=(4, 0))
+        OCheck(r4, "Sound", self.sound).pack(side="left", padx=(0, 6))
+        btn(r4, "Portrait files…", self.coverage_dialog).pack(side="left")
+        olab(f, "Original NPC from:").pack(anchor="center", pady=(6, 0))
+        r3 = tk.Frame(f, bg=PANEL); r3.pack(anchor="center")
         self._radio(r3, "Weeberfall mod", self.orig_src, "weeb")
-        self._radio(r3, "Vanilla Daggerfall (arena2)", self.orig_src, "vanilla")
+        self._radio(r3, "arena2", self.orig_src, "vanilla")
+
+    def pick_variant(self, low, mood):
+        self.low.set(low); self.mood.set(mood); self.refresh_preview()
+
+    def draw_variants(self):
+        """Fill the variant boxes: first idle frame of each Up/Down x mood state. A state without its own files
+        (falls back like the game) is dimmed; the state being previewed gets a yellow outline."""
+        cur = (self.low.get(), self.mood.get()); t = getattr(self, "_var_t", 32)
+        for k in ("orig", "repl"):
+            rec = self.views[k]["rec"]
+            for v in self.variants[k]:
+                sel = (v["low"], v["mood"]) == cur
+                self.cv.itemconfig(v["bg"], outline=TEXT if sel else "#000000", width=2 if sel else 1)
+                img = None
+                if rec is not None:
+                    fr, src, cif = self.res.idle(rec, v["low"], v["mood"])
+                    want = ("_Low" if v["low"] else "") + v["mood"]
+                    exact = bool(cif) and src.startswith(f"{cif}_{rec}{want} (")
+                    if fr:
+                        im = fr[0].copy(); im.thumbnail((t - 4, t - 4), Image.NEAREST)
+                        if not exact:
+                            from PIL import ImageEnhance
+                            im = ImageEnhance.Brightness(im).enhance(0.35)
+                        img = ImageTk.PhotoImage(im)
+                self._var_imgs[(k, v["low"], v["mood"])] = img
+                self.cv.itemconfig(v["im"], image=img or "")
 
     def _radio(self, parent, text, var, value):
         OCheck(parent, text, var, value, command=self.refresh_preview).pack(side="left", padx=(4, 0))
@@ -591,20 +628,25 @@ class Editor:
             im = im.crop((sx0, round(cy - h / 2), sx1, round(cy + h / 2))).resize((w, H), Image.NEAREST)
             bg.alpha_composite(im, (0 if side == "l" else W - w, 0))
         lx, rx = pw["l"], W - pw["r"]
-        self.mid.update_idletasks(); ch = self.mid.winfo_reqheight()
+        self.mid.update_idletasks(); ch, cw = self.mid.winfo_reqheight(), self.mid.winfo_reqwidth()
         mw = rx - lx; plat = art.get("Platform")
-        ratio = (plat.height / plat.width) if plat else 0.58
-        pwid = int(min(mw / 2 * 0.86, H * 0.24 / ratio)); ph = int(pwid * ratio)
-        # parchment tray under the platforms for the portrait controls (src/tray.png, 9-sliced: rods top/bottom, torn sides)
-        tw_, th_ = self.mid.winfo_reqwidth() + 56, ch + 44; ttop = H - th_
+        # bottom tray: [portrait][variants]  controls  [variants][portrait]
+        side = (mw - cw - 40) / 2
+        ps = int(max(56, min(130, H * 0.14, (side - 52) / 2.08)))   # portrait size; frame = ps + 36
+        vt = int(max(22, ps * 0.36))                                  # variant box size
+        fs = ps + 36
+        th_ = int(max(fs + 8, ch + 8, 2 * (vt + 3) + 40) + 42); ttop = H - th_
         tray = art.get("tray")
-        if tray is not None:
-            bg.alpha_composite(self.nine(tray, tw_, th_, 22, 21, 21, 21), (int((lx + rx) / 2 - tw_ / 2), ttop))
-        pbot = ttop - 4; ptop = pbot - ph
+        ratio = (plat.height / plat.width) if plat else 0.58
+        pwid = int(min(mw / 2 * 0.86, H * 0.22 / ratio)); ph = int(pwid * ratio)
+        pbot = ttop + 6; ptop = pbot - ph
         cx = {"orig": lx + mw / 4, "repl": lx + mw * 3 / 4}
         if plat:
             pim = plat.resize((pwid, ph), Image.NEAREST)
             for x in cx.values(): bg.alpha_composite(pim, (int(x - pwid / 2), ptop))
+        if tray is not None:      # tray in front of the platform steps
+            bg.alpha_composite(self.nine(tray, mw + 40, th_, 22, 21, 21, 21), (lx - 20, ttop))
+        self._tray = dict(ps=ps, vt=vt, fs=fs, th=th_)
         self.geo = dict(lx=lx, rx=rx, cx=cx, foot=ptop + ph * self.PLATFORM_STAND, ptop=ptop, pbot=pbot, pwid=pwid, ch=ch, ttop=ttop)
         return bg.convert("RGB")
 
@@ -628,11 +670,9 @@ class Editor:
         lx, rx = max(260, g["lx"]), min(W - 280, g["rx"])
         self.cv.coords(self.wins[self.left], 0, top); self.cv.itemconfig(self.wins[self.left], width=lx, height=H - top)
         self.cv.coords(self.wins[self.right], rx, 0); self.cv.itemconfig(self.wins[self.right], width=W - rx, height=H)
-        self.cv.coords(self.wins[self.mid], (g["lx"] + g["rx"]) / 2, g["ttop"] + 22); self.cv.itemconfig(self.wins[self.mid], anchor="n")
-        half = (g["cx"]["repl"] - g["cx"]["orig"]) / 2
-        s = int(max(64, min(150, H * 0.17, half * 0.9)))
-        py = 52 + s / 2; sprite_top = py + s / 2 + 60
-        fs = s + 36
+        T = self._tray; ps, vt, fs, th = T["ps"], T["vt"], T["fs"], T["th"]
+        mx = (g["lx"] + g["rx"]) / 2; cy = g["ttop"] + th / 2 + 1
+        self.cv.coords(self.wins[self.mid], mx, cy); self.cv.itemconfig(self.wins[self.mid], anchor="center")
         if getattr(self, "_pf_size", None) != fs:
             self._pf_size = fs
             try:
@@ -640,14 +680,30 @@ class Editor:
                 fr = ImageTk.PhotoImage(dfui.gold_frame(SRC, fs, fs, inner)); self._pf_imgs = [fr, fr]
                 for it in self.pframes: self.cv.itemconfig(it, image=fr)
             except Exception: pass
+        self._var_t = vt; sprite_top = 46
         for k in ("orig", "repl"):
-            x = g["cx"][k]; V = self.views[k]
-            self.cv.coords(self.pframes[0 if k == "orig" else 1], x, py)
-            V["portrait"].set_box(x, py, s, s)
-            V["title"].place(x, py - s / 2 - 20, "s", 300)
-            V["pinfo"].place(x, py + s / 2 + 26, "n", int(half * 1.6))
-            V["flat"].set_box(x, g["foot"], half * 1.8, max(60, g["foot"] - sprite_top))
-            V["finfo"].place(x, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.62, "n", int(g["pwid"] * 1.05))
+            V = self.views[k]; sgn = 1 if k == "orig" else -1
+            edge = g["lx"] + 8 if k == "orig" else g["rx"] - 8
+            px_ = edge + sgn * fs / 2
+            self.cv.coords(self.pframes[0 if k == "orig" else 1], px_, cy)
+            V["portrait"].set_box(px_, cy, ps, ps)
+            gx0 = edge + sgn * (fs + 8)             # inner edge of the portrait frame -> variant grid
+            gy0 = cy - fs / 2 + 6
+            for i, v in enumerate(self.variants[k]):
+                row, col = divmod(i, 3)
+                x0 = gx0 + (col * (vt + 3) if k == "orig" else -(3 - col) * (vt + 3))
+                y0 = gy0 + row * (vt + 3)
+                self.cv.coords(v["bg"], x0, y0, x0 + vt, y0 + vt); self.cv.coords(v["im"], x0 + vt / 2, y0 + vt / 2)
+            gcx = gx0 + sgn * (3 * (vt + 3)) / 2
+            V["pinfo"].place(gcx, gy0 + 2 * (vt + 3) + 2, "n", int(3 * (vt + 3) + 30))
+            x = g["cx"][k]
+            V["title"].place(x, 30, "s", 300)
+            V["flat"].set_box(x, g["foot"], (g["rx"] - g["lx"]) / 2 * 0.9, max(60, g["foot"] - sprite_top))
+            V["finfo"].place(x, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.55, "n", int(g["pwid"] * 1.05))
+        self.var_head.place(mx, g["ttop"] + 18, "n", 300)
+        self.var_head.config(text="")
+        self.fit_world()
+        self.draw_variants()
         self.repaint()
 
     def repaint(self):
@@ -1006,10 +1062,13 @@ class Editor:
             if a is None or rec is None:
                 v["flat"].set([], 1, "no archive/record"); v["finfo"].config(text=""); continue
             frames, src = self.flat(a, rec, modded); fps = D.flat_fps(a, rec)
-            size = f"{frames[0].width}×{frames[0].height}px, " if frames else ""
+            size = f"{frames[0].width}x{frames[0].height}px, " if frames else ""
             cap = self.a2.caption(a, rec) if k == "orig" and self.a2.ok else ""
+            world, how = self.world_size(r, k, a, rec, ta, tr, frames)
+            v["flat"].world = world; v["world_how"] = how
             v["flat"].set(frames, 1 / fps, f"{a}_{rec}: {src}")
-            v["finfo"].config(text=f"{src}\n{size}{len(frames)} frame(s) at {fps} fps" + (f"\nFLATS.CFG: {cap}" if cap else ""))
+            v["finfo"].config(text=f"{src}, {size}{fps} fps\nin game: {how}" + (f"\nFLATS.CFG: {cap}" if cap else ""))
+        self.fit_world()
         face = self.original_portrait(ta, tr, weeb)
         for k, rec in (("orig", face), ("repl", fp)):
             v = self.views[k]; v["rec"] = rec
@@ -1019,6 +1078,40 @@ class Editor:
             v["portrait"].set(frames, D.PORTRAIT_FRAME_TIME, f"portrait {rec}: {src}")
             tail = src.split(f"_{rec}", 1)[1].split(" (")[0] if f"_{rec}" in src else ""
             v["pinfo"].config(text=f"ID {rec}{tail}\n{len(frames)} fr" + ("" if tail or f"_{rec}" in src else f" ({src})"))
+        self.draw_variants()
+
+    def world_size(self, r, k, a, rec, ta, tr, frames):
+        """In-game size used to scale the preview so both NPCs are shown at the same scale.
+        Exact dimensions (Width/Height) win; else the vanilla NPC's billboard size (arena2) times the sprite's XML
+        scaleX/scaleY, keeping the PNG's proportions (height decides). Without arena2: PNG size, and 320x320 sprites
+        (sitting characters) count as 0.6 tall."""
+        if not frames: return None, "-"
+        pw, ph = frames[0].size
+        if k == "repl" and r.get("UseExactDimensions") is True:
+            W, H = r.get("Width"), r.get("Height")
+            if isinstance(W, (int, float)) and isinstance(H, (int, float)) and W > 0 and H > 0:
+                return (float(W), float(H)), f"exact {W:g}x{H:g}"
+        xp = self.index.get(f"{a}_{rec}-0", ".xml") or self.index.get(f"{a:03d}_{rec}-0", ".xml")
+        sc = D.read_xml_scale(xp) if xp else None
+        sx, sy = sc or (1.0, 1.0)
+        base = self.a2.flat_size(ta, tr) if (ta is not None and tr is not None) else None
+        if base:
+            h = base[1] * sy; w = h * pw / ph * (sx / sy if sy else 1)
+            return (w, h), f"{w:.0f}x{h:.0f} (vanilla {ta}_{tr} {base[0]}x{base[1]}" + (f" x XML {sx:g}/{sy:g})" if sc else ")")
+        f = 0.6 if (pw, ph) == (320, 320) else 1.0
+        w, h = pw * sx * f / 4, ph * sy * f / 4
+        return (w, h), (f"PNG size" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (" x0.6 (sitting)" if f < 1 else "") + " (no arena2)")
+
+    def fit_world(self):
+        """One pixels-per-unit for both sprites: the taller one fills its box."""
+        boxes = [(self.views[k]["flat"]) for k in ("orig", "repl")]
+        ppu = None
+        for p in boxes:
+            if p.world:
+                _, _, bw, bh = p.box; q = min(bh / p.world[1], bw / p.world[0])
+                ppu = q if ppu is None else min(ppu, q)
+        for p in boxes:
+            p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
 
     def original_portrait(self, ta, tr, weeb):
         """Weeberfall: FlatPortrait of the record that replaces this vanilla NPC with itself (e.g. 197_0 -> 6919700),
