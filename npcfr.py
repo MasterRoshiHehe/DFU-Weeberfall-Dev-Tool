@@ -92,25 +92,41 @@ def auto_portrait(r):
     return int(r.get("ReplaceTextureArchive", 0)) * 100 + int(r.get("ReplaceTextureRecord", 0))
 
 
-def validate_record(r, archive=None):
+def record_issues(r, archive=None, index=None, resolver=None):
+    """-> list of (level, field key or None, message). Level: error | warn."""
     out = []
     for k, v in r.items():
         if v is None or (isinstance(v, str) and v.strip() == "" and k not in ("Description",)):
-            out.append(("error", f"{k} is blank"))
+            out.append(("error", k, f"{k} is blank"))
     for k in REQUIRED:
-        if k not in r: out.append(("error", f"{k} missing"))
+        if k not in r: out.append(("error", k, f"{k} missing"))
     for k in INT_FIELDS:
         if k in r and r[k] is not None and not (isinstance(r[k], int) and not isinstance(r[k], bool)):
-            out.append(("error", f"{k} must be a whole number"))
-    if not isinstance(r.get("Regions", []), list): out.append(("error", "Regions must be a list"))
+            out.append(("error", k, f"{k} must be a whole number"))
+    if not isinstance(r.get("Regions", []), list): out.append(("error", "Regions", "Regions must be a list"))
     try:
-        if int(r["QualityMin"]) > int(r["QualityMax"]): out.append(("warn", "QualityMin > QualityMax"))
+        if int(r["QualityMin"]) > int(r["QualityMax"]):
+            out.append(("warn", "QualityMin", "QualityMin > QualityMax")); out.append(("warn", "QualityMax", "QualityMin > QualityMax"))
     except Exception: pass
     if archive and archive >= 69000 and isinstance(r.get("ReplaceTextureArchive"), int) and r["ReplaceTextureArchive"] not in (archive, archive + 1):
-        out.append(("warn", f"ReplaceTextureArchive {r['ReplaceTextureArchive']} is outside this file's archive {archive}"))
+        out.append(("warn", "ReplaceTextureArchive", f"ReplaceTextureArchive {r['ReplaceTextureArchive']} is outside this file's archive {archive}"))
     if "Replacement" in r and r["Replacement"] and r["Replacement"] != replacement_label(r):
-        out.append(("warn", f"Replacement label is stale (should be {replacement_label(r)})"))
+        out.append(("warn", "Replacement", f"Replacement label is stale (Auto gives {replacement_label(r)})"))
+    ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+    if index is not None and isinstance(ra, int) and isinstance(rr, int) and ra >= 512 and not index.flat_frames(ra, rr):
+        out.append(("warn", "ReplaceTextureRecord", f"no sprite PNG found for {ra:03d}_{rr}-0"))
+    fp = r.get("FlatPortrait")
+    if resolver is not None and isinstance(fp, int) and fp >= 1000 and not resolver.determine_cif(fp):
+        msg = f"no portrait PNG for Portrait ID {fp}"
+        if isinstance(ra, int) and isinstance(rr, int):
+            a = auto_portrait(r)
+            if a != fp and resolver.determine_cif(a): msg += f" (portraits exist for {a}: click Auto)"
+        out.append(("warn", "FlatPortrait", msg))
     return out
+
+
+def validate_record(r, archive=None):
+    return [(l, m) for l, _, m in record_issues(r, archive)]
 
 
 def validate_record_list(records, archive=None):

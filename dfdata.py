@@ -567,7 +567,8 @@ class AssetIndex:
             if not root or not root.is_dir(): continue
             for p in root.rglob("*"):
                 ext = p.suffix.lower()
-                if ext in (".png", ".wav", ".json", ".xml") and p.is_file():
+                if ext in (".png", ".wav", ".json", ".xml") and p.is_file() and not any(
+                        part.lower() in ("_replaced", "backups") for part in p.relative_to(root).parts[:-1]):
                     self.files.setdefault((p.stem.lower(), ext), p)
 
     def get(self, name, ext=".png"): return self.files.get((name.lower(), ext))

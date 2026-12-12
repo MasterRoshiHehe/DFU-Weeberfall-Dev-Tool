@@ -26,6 +26,7 @@ STONE_BTN = "#6d6250"
 TICK = "#1d1915"
 WOOD, WOOD_FG = PANEL, dfui.YELLOW
 BAD, WARN, WARN_LIGHT = "#7a2416", "#ffa070", "#ffb070"
+WARN_SOFT = "#e8d27a"
 VIEW_BG = "#121214"
 FONT = ("Georgia", 10, "bold")
 CHK = dict(bg=PANEL, fg=TEXT, selectcolor=TICK, activebackground=PANEL, activeforeground=TEXT, font=FONT, highlightthickness=0, bd=0)
@@ -417,6 +418,29 @@ def play_wav(path):
 
 
 # ---------------------------------------------------------------- editor
+class Tip:
+    """Hover tooltip for a widget; text_fn(event) -> text or "" (Listbox: per item under the mouse)."""
+    def __init__(self, widget, text_fn):
+        self.w, self.fn, self.top, self.last = widget, text_fn, None, None
+        widget.bind("<Motion>", self.move, add="+"); widget.bind("<Leave>", self.hide, add="+")
+
+    def move(self, e):
+        t = self.fn(e)
+        if not t: self.hide(); return
+        if t != self.last or not self.top:
+            self.hide(); self.last = t
+            self.top = tk.Toplevel(self.w); self.top.wm_overrideredirect(True)
+            try: self.top.attributes("-topmost", True)
+            except tk.TclError: pass
+            tk.Label(self.top, text=t, justify="left", bg="#1d1915", fg="#ece8d4", bd=1, relief="solid",
+                     wraplength=420, padx=6, pady=4, font=("Segoe UI", 9)).pack()
+        self.top.geometry(f"+{e.x_root + 16}+{e.y_root + 12}")
+
+    def hide(self, e=None):
+        if self.top: self.top.destroy()
+        self.top = None; self.last = None
+
+
 class Editor:
     def __init__(self, app, canvas):
         self.app = app; self.cv = canvas; cfg = app.cfg
@@ -433,6 +457,7 @@ class Editor:
         self.style()
         self.build_left(); self.build_mid(); self.build_right()
         self.panels = [self.left, self.mid, self.right]
+        self.setup_dnd()
         self.cv.after(200, self.tick)
 
     # ---------- layout pieces
@@ -445,6 +470,8 @@ class Editor:
         st.configure("Stone.Treeview", background=BG, fieldbackground=BG, foreground=FG, bordercolor="#000000")
         st.configure("Stone.Treeview.Heading", background=STONE_BTN, foreground=TEXT, font=("Georgia", 9, "bold"))
         st.configure("Stone.TCombobox", arrowcolor=TEXT)
+        st.configure("Bad.Stone.TCombobox", fieldbackground=BAD, foreground=FG, background=STONE_BTN, arrowcolor=TEXT)
+        st.map("Bad.Stone.TCombobox", fieldbackground=[("readonly", BAD)], foreground=[("readonly", FG)])
         st.map("Stone.Treeview", background=[("selected", ACCENT)])
         self.cv.option_add("*TCombobox*Listbox.background", BG)
         self.cv.option_add("*TCombobox*Listbox.foreground", FG)
@@ -459,9 +486,9 @@ class Editor:
         btn(top, "Reload", self.reload).pack(side="left", padx=4)
         btn(top, "Check", self.check_dialog, accent=True).pack(side="right")
         olab(f, "Category files").pack(anchor="w", pady=(6, 0))
-        self.flb = self._listbox(f, 6); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file())
+        self.flb = self._listbox(f, 6); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file()); Tip(self.flb, self.file_tip)
         olab(f, "Records").pack(anchor="w", pady=(6, 0))
-        self.rlb = self._listbox(f, 6); self.rlb.bind("<<ListboxSelect>>", lambda e: self.pick_record())
+        self.rlb = self._listbox(f, 6); self.rlb.bind("<<ListboxSelect>>", lambda e: self.pick_record()); Tip(self.rlb, self.rec_tip)
         row = tk.Frame(f, bg=PANEL); row.pack(fill="x", pady=(4, 0))
         for t, c in (("New", self.new_record), ("Copy", self.dup_record), ("Delete", self.del_record), ("▲", lambda: self.move(-1)), ("▼", lambda: self.move(1))):
             btn(row, t, c).pack(side="left", padx=(0, 3))
@@ -583,7 +610,8 @@ class Editor:
             if key in ("Replacement", "FlatPortrait"):
                 btn(cell, "Auto", lambda k=key: self.auto(k)).pack(side="right", padx=(3, 0))
             var.trace_add("write", lambda *a, k=key: self.on_change(k))
-            self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional)
+            self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional, cell=cell)
+            Tip(widget, lambda e, k=key: "\n".join(getattr(self, "_field_msgs", {}).get(k, [])))
         row = len(FIELDS)
         olab(form, "Other fields (JSON)").grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.extra = tk.Text(form, height=4, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2, font=("Consolas", 9))
@@ -771,9 +799,45 @@ class Editor:
     def fill_files(self):
         sel = self.flb.curselection(); self.flb.delete(0, "end")
         for f in self.files:
-            self.flb.insert("end", f"{'⚠ ' if f.error else ''}{'* ' if f.dirty else ''}{f.name}  ({len(f.records)})")
-            if f.error: self.flb.itemconfig("end", fg=WARN_LIGHT)
+            iss = [x for r in f.records for x in self.issues(r, f)]
+            mark = "⚠ " if f.error or any(l == "error" for l, _, _ in iss) else ("! " if iss else "")
+            self.flb.insert("end", f"{mark}{'* ' if f.dirty else ''}{f.name}  ({len(f.records)})")
+            if f.error or any(l == "error" for l, _, _ in iss): self.flb.itemconfig("end", fg=WARN_LIGHT)
+            elif iss: self.flb.itemconfig("end", fg=WARN_SOFT)
         if sel: self.flb.selection_set(sel[0])
+
+    def issues(self, r, f=None):
+        f = f or (self.files[self.fi] if self.fi is not None else None)
+        return N.record_issues(r, f.archive if f else None, self.index, self.res)
+
+    def file_tip(self, e):
+        if not self.files: return ""
+        i = self.flb.nearest(e.y); bb = self.flb.bbox(i)
+        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(self.files): return ""
+        f = self.files[i]; lines = []
+        if f.error: lines.append(f"Invalid JSON: {f.error}. Read with fixes: {', '.join(f.fixes) or 'none'}. Saving writes strict JSON.")
+        bad = [(n + 1, x) for n, r in enumerate(f.records) for x in self.issues(r, f)]
+        for n, (l, k, m) in bad[:12]: lines.append(f"#{n}: {m}")
+        if len(bad) > 12: lines.append(f"... {len(bad) - 12} more")
+        return "\n".join(lines)
+
+    def rec_tip(self, e):
+        if self.fi is None: return ""
+        recs = self.files[self.fi].records; i = self.rlb.nearest(e.y); bb = self.rlb.bbox(i)
+        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(recs): return ""
+        iss = self.issues(recs[i])
+        return "\n".join(("Error: " if l == "error" else "") + m + ("" if k in self.w or k is None else "") for l, k, m in iss)
+
+    def mark_fields(self, r):
+        """Red fields on the right for problems that can be fixed there; their tooltip says what is wrong."""
+        self._field_msgs = {}
+        for l, k, m in (self.issues(r) if r else []):
+            if k in self.w: self._field_msgs.setdefault(k, []).append(m)
+        for key, w in self.w.items():
+            bad = key in self._field_msgs; wid = w["widget"]
+            if isinstance(wid, ttk.Combobox): wid.config(style="Bad.Stone.TCombobox" if bad else "Stone.TCombobox")
+            elif isinstance(wid, (tk.Entry, tk.Label)) and w["kind"] != "bool": wid.config(bg=BAD if bad else BG)
+            elif w["kind"] == "bool": w["cell"].config(bg="#a02a18" if bad else PANEL)
 
     def rec_label(self, i, r):
         return f"{i + 1}. {r.get('Description') or r.get('Replacement') or N.replacement_label(r)}"
@@ -783,7 +847,9 @@ class Editor:
         if self.fi is None: return
         for i, r in enumerate(self.files[self.fi].records):
             self.rlb.insert("end", self.rec_label(i, r))
-            if any(l == "error" for l, _ in N.validate_record(r)): self.rlb.itemconfig("end", fg=WARN_LIGHT)
+            iss = self.issues(r)
+            if any(l == "error" for l, _, _ in iss): self.rlb.itemconfig("end", fg=WARN_LIGHT)
+            elif iss: self.rlb.itemconfig("end", fg=WARN_SOFT)
 
     def pick_file(self):
         s = self.flb.curselection()
@@ -871,9 +937,10 @@ class Editor:
 
     def show_msgs(self):
         r = self.cur()
-        if r is None: self.msg.config(text=""); return
-        probs = N.validate_record(r, self.files[self.fi].archive)
-        self.msg.config(text="\n".join(("✖ " if l == "error" else "• ") + m for l, m in probs), fg=WARN if probs else DIM)
+        if r is None: self.msg.config(text=""); self.mark_fields(None); return
+        probs = self.issues(r)
+        self.msg.config(text="\n".join(("✖ " if l == "error" else "• ") + m for l, _, m in probs), fg=WARN if probs else DIM)
+        self.mark_fields(r)
 
     def auto(self, key):
         r = self.cur()
@@ -1039,6 +1106,111 @@ class Editor:
     def reload_index_only(self):
         self.index = D.AssetIndex(self.index_roots())
         self.res = D.PortraitResolver(self.index, self.a2)
+
+    # ---------- drag & drop PNGs from Explorer onto the replacement's portrait / variant boxes / sprite
+    def setup_dnd(self):
+        self.dnd_ok = False
+        try:
+            import tkinterdnd2
+            from tkinterdnd2 import TkinterDnD
+            TkinterDnD._require(self.app)
+            self.cv.drop_target_register(tkinterdnd2.DND_FILES)
+            self.cv.dnd_bind("<<Drop>>", self.on_drop)
+            self.dnd_ok = True
+        except Exception as e:
+            self._dnd_err = str(e)
+
+    def drop_target(self, x, y):
+        """Canvas point -> ("variant", low, mood) | ("portrait",) | ("sprite",) | ("orig",) | None."""
+        for v in self.variants["repl"]:
+            x0, y0, x1, y1 = self.cv.coords(v["bg"])
+            if x0 - 3 <= x <= x1 + 3 and y0 - 3 <= y <= y1 + 3: return ("variant", v["low"], v["mood"])
+        fs = getattr(self, "_pf_size", 150) or 150
+        for k in ("orig", "repl"):
+            px, py, _, _ = self.views[k]["portrait"].box
+            if abs(x - px) <= fs / 2 and abs(y - py) <= fs / 2: return ("portrait",) if k == "repl" else ("orig",)
+            fx, foot, fw, fh = self.views[k]["flat"].box
+            if abs(x - fx) <= fw / 2 and foot - fh <= y <= foot + 30: return ("sprite",) if k == "repl" else ("orig",)
+        return None
+
+    @staticmethod
+    def _natural(p):
+        return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", Path(p).name)]
+
+    def on_drop(self, e):
+        paths = []
+        for p in self.app.tk.splitlist(e.data):
+            p = Path(p)
+            if p.is_dir(): paths += [q for q in p.iterdir() if q.suffix.lower() == ".png"]
+            elif p.suffix.lower() == ".png": paths.append(p)
+        paths.sort(key=self._natural)
+        x, y = e.x_root - self.cv.winfo_rootx(), e.y_root - self.cv.winfo_rooty()
+        t = self.drop_target(x, y)
+        try:
+            if not paths: self.say("Only PNG files (or a folder of PNGs) can be dropped here.")
+            elif t is None: self.say("Drop PNGs on the replacement's portrait, one of the variant boxes, or its sprite.")
+            elif t[0] == "orig": self.say("The original NPC is read-only here: drop on the Replacement side.")
+            elif t[0] == "sprite": self.drop_sprite(paths)
+            elif t[0] == "portrait": self.drop_portrait(paths, self.low.get(), self.mood.get())
+            else: self.drop_portrait(paths, t[1], t[2])
+        except Exception as ex:
+            messagebox.showerror("Drop", f"Could not copy the files:\n{ex}")
+        return getattr(e, "action", "copy")
+
+    def say(self, text):
+        self.status.config(text=text)
+
+    def weeb_textures(self):
+        w = self.weeb_dir.get()
+        if not w or not Path(w).is_dir():
+            messagebox.showinfo("Drop", "Set the Weeberfall mod folder under Folders… first; dropped files are copied into its Textures folder.")
+            return None
+        t = next((q for q in Path(w).iterdir() if q.is_dir() and q.name.lower() == "textures"), None) or Path(w) / "Textures"
+        t.mkdir(parents=True, exist_ok=True); return t
+
+    def write_frames(self, dest, base, pngs, what):
+        """Copy pngs as base-0.png, base-1.png ... into dest. Existing frames of base move to <Weeberfall folder>/_replaced/<time>/."""
+        for p in pngs: Image.open(p).verify()
+        old = sorted((q for q in dest.iterdir() if q.is_file() and re.fullmatch(re.escape(base.lower()) + r"-\d+\.png", q.name.lower())),
+                     key=self._natural)
+        if old and not messagebox.askyesno("Replace frames", f"{what} already has {len(old)} frame(s) ({base}-0.png ...).\n\n"
+                                           f"Replace them with the {len(pngs)} dropped PNG(s)? The old files move to _replaced\\ in the Weeberfall folder."):
+            return False
+        if old:
+            bak = Path(self.weeb_dir.get()) / "_replaced" / time.strftime("%Y%m%d-%H%M%S"); bak.mkdir(parents=True, exist_ok=True)
+            for q in old: shutil.move(str(q), str(bak / q.name))
+        for i, p in enumerate(pngs): shutil.copyfile(p, dest / f"{base}-{i}.png")
+        self.reload_index_only(); self.refresh_preview(); self.show_msgs(); self.fill_files(); self.fill_records_keep()
+        self.say(f"{what}: copied {len(pngs)} PNG(s) as {base}-0..{len(pngs) - 1}.png into {dest}")
+        return True
+
+    def fill_records_keep(self):
+        ri = self.ri; self.fill_records()
+        if ri is not None and ri < self.rlb.size(): self.rlb.selection_set(ri)
+
+    def drop_portrait(self, pngs, low, mood):
+        r = self.cur()
+        if r is None: return self.say("Pick a record first.")
+        fp = r.get("FlatPortrait")
+        if not isinstance(fp, int) or fp <= 502:
+            return messagebox.showinfo("Drop", "This record's Portrait ID is not a custom one (above 502). Set it (or click Auto) first.")
+        tex = self.weeb_textures()
+        if not tex: return
+        cr = next((q for q in tex.iterdir() if q.is_dir() and q.name.lower() == "cifrci"), None) or tex / "CifRci"
+        cr.mkdir(parents=True, exist_ok=True)
+        cif = self.res.determine_cif(fp) or "TFAC00I0.RCI"
+        state = ("Down" if low else "Up") + " " + {"": "Neutral", "_Hap": "Happy", "_Ang": "Angry"}.get(mood, mood)
+        if self.write_frames(cr, f"{cif}_{fp}{'_Low' if low else ''}{mood}", pngs, f"Portrait {fp} ({state})"):
+            self.pick_variant(low, mood)
+
+    def drop_sprite(self, pngs):
+        r = self.cur()
+        if r is None: return self.say("Pick a record first.")
+        ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+        if not isinstance(ra, int) or not isinstance(rr, int) or ra < 0 or rr < 0:
+            return messagebox.showinfo("Drop", "Set Replace archive and Replace record first.")
+        tex = self.weeb_textures()
+        if tex: self.write_frames(tex, f"{ra:03d}_{rr}", pngs, f"Sprite {ra}_{rr}")
 
     # ---------- previews
     def flat(self, archive, record, modded):
