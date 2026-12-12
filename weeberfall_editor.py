@@ -473,7 +473,8 @@ class Editor:
         # keyboard shortcuts (editor tab only)
         for cls in ("Entry", "Text"):     # Tk's Ctrl+D deletes a character there; we use it for Copy record
             for seq in ("<Control-d>", "<Control-D>"): top.bind_class(cls, seq, lambda e: None)
-        for seq, fn, typing_ok in (("<Control-s>", self.save_file, True), ("<Control-S>", self.save_file, True),
+        for seq, fn, typing_ok in (("<Control-s>", self.save_file, True), ("<Control-S>", self.save_file, True), ("<Control-Shift-s>", self.save_all_btn, True),
+                                   ("<Control-Shift-S>", self.save_all_btn, True),
                                    ("<Control-n>", self.new_npc_dialog, True), ("<Control-N>", self.new_npc_dialog, True),
                                    ("<Control-d>", self.dup_record, True), ("<Control-D>", self.dup_record, True),
                                    ("<Control-f>", self.focus_filter, True), ("<Control-F>", self.focus_filter, True),
@@ -539,6 +540,7 @@ class Editor:
         be = btn(row2, "Export", self.export_zip); be.pack(side="left", padx=(3, 0))
         Tip(bi, lambda e: "Import a folder of PNGs as new records"); Tip(be, lambda e: "Export a zip: FlatReplacements + .dfmod + portrait sounds")
         self.save_btn = btn(row2, "Save", self.save_file, accent=True); self.save_btn.pack(side="right")
+        Tip(self.save_btn, lambda e: f"Save this file (Ctrl+S). Ctrl+Shift+S saves all changed files ({len(self.dirty_files())} now).")
         self.status = olab(f, "", fg=DIM, wraplength=310)
         # buttons + status keep their room at the bottom; the two lists shrink instead
         top.pack_configure(side="top")
@@ -1288,6 +1290,26 @@ class Editor:
         self.fill_files(); self.fill_records()
         if self.ri is not None and self.ri in self.rmap: self.rlb.selection_set(self.rmap.index(self.ri))
         self.status.config(text=f"Saved {f.name} (first save kept a .bak copy).")
+
+    def dirty_files(self):
+        return [f for f in self.files if f.dirty and getattr(f, "source", None) in (None, "Patch")]
+
+    def save_all(self):
+        """Saves every changed Weeberfall / patch file. -> list of 'file: problem' for files that were not saved."""
+        bad = []; n = 0
+        for f in self.dirty_files():
+            probs = f.save()
+            if probs: bad.append(f"{f.name}: {probs[0][1]}")
+            else: n += 1
+        ri = self.ri; self.fill_files(); self.fill_records()
+        if ri is not None and ri in self.rmap: self.rlb.selection_set(self.rmap.index(ri))
+        self.status.config(text=f"Saved {n} file(s)." + (f" {len(bad)} not saved: " + "; ".join(bad[:3]) if bad else ""))
+        return bad
+
+    def save_all_btn(self):
+        if not self.dirty_files(): return self.say("Nothing to save.")
+        bad = self.save_all()
+        if bad: messagebox.showerror("Not saved", "These files have problems that would make bad JSON:\n\n" + "\n".join(bad[:20]))
 
     # ---------- checks
     def check_dialog(self):
