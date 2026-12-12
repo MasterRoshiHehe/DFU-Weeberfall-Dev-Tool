@@ -400,10 +400,14 @@ class App(tk.Tk):
     def refresh(self):
         self.lb.delete(0, "end"); root = Path(self.mods.get())
         self.found = sorted(root.rglob("*.dfmod.json")) if root.is_dir() else []
+        titles = []
+        for j in self.found:
+            try: titles.append(dfmod_pack.load_manifest(j).get("ModTitle") or "?")
+            except Exception: titles.append("(unreadable json)")
         for j in self.found:
             try: title = dfmod_pack.load_manifest(j).get("ModTitle") or "?"
             except Exception: title = "(unreadable json)"
-            self.lb.insert("end", f"  {title}")
+            self.lb.insert("end", f"  {title}" + (f"   [{j.parent.name}]" if titles.count(title) > 1 else ""))
         if not self.found: self.say(f"No *.dfmod.json found in {root}\n")
 
     def say(self, s):
