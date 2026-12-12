@@ -85,18 +85,24 @@ namespace WeeberfallReport
 
         static void Add(Dictionary<Key, Val> data, int r, DFLocation loc, DFLocation.BuildingData bd, DFBlock.RmbSubRecord sub, string modName)
         {
+            // interior NPCs are the RMB "people" records (DaggerfallInterior.AddPeople); a few NPC textures also sit in the flat list
+            var people = sub.Interior.BlockPeopleRecords;
+            if (people != null)
+                foreach (var pr in people) Count(data, r, loc, bd, pr.TextureArchive, pr.TextureRecord, modName);
             var flats = sub.Interior.BlockFlatObjectRecords;
-            if (flats == null) return;
-            foreach (var fl in flats)
-            {
-                if (!RDBLayout.IsNPCFlat(fl.TextureArchive)) continue;
-                var k = new Key { Region = r, LocType = (int)loc.MapTableData.LocationType, BldType = (int)bd.BuildingType,
-                                  Quality = bd.Quality, Faction = bd.FactionId, Archive = fl.TextureArchive, Record = fl.TextureRecord, Mod = modName ?? "" };
-                Val v;
-                if (!data.TryGetValue(k, out v)) data[k] = v = new Val();
-                v.Count++;
-                if (v.Examples.Count < 3 && !v.Examples.Contains(loc.Name)) v.Examples.Add(loc.Name);
-            }
+            if (flats != null)
+                foreach (var fl in flats)
+                    if (RDBLayout.IsNPCFlat(fl.TextureArchive)) Count(data, r, loc, bd, fl.TextureArchive, fl.TextureRecord, modName);
+        }
+
+        static void Count(Dictionary<Key, Val> data, int r, DFLocation loc, DFLocation.BuildingData bd, int archive, int record, string modName)
+        {
+            var k = new Key { Region = r, LocType = (int)loc.MapTableData.LocationType, BldType = (int)bd.BuildingType,
+                              Quality = bd.Quality, Faction = bd.FactionId, Archive = archive, Record = record, Mod = modName ?? "" };
+            Val v;
+            if (!data.TryGetValue(k, out v)) data[k] = v = new Val();
+            v.Count++;
+            if (v.Examples.Count < 3 && !v.Examples.Contains(loc.Name)) v.Examples.Add(loc.Name);
         }
 
         class Pool { public DFLocation.BuildingData Data; public bool Used; }
