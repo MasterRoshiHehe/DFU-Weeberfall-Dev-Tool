@@ -638,6 +638,8 @@ class Editor:
                 btn(cell, "Auto", lambda k=key: self.auto(k)).pack(side="right", padx=(3, 0))
             if key == "Width":
                 fb = btn(cell, "Fit", self.fit_dimensions); fb.pack(side="right", padx=(3, 0))
+                xb = btn(cell, "XML", self.import_xml); xb.pack(side="right", padx=(3, 0))
+                Tip(xb, lambda e: self.xml_tip())
                 Tip(fb, lambda e: "Set Width/Height from the replacement PNG: 320 px tall = the original NPC's in-game height, "
                                   "width from the PNG's aspect ratio (taller PNGs get taller). The XML scale is taken into account.")
             var.trace_add("write", lambda *a, k=key: self.on_change(k))
@@ -854,7 +856,7 @@ class Editor:
         key = json.dumps(r, sort_keys=True, default=str) + f"|{f.archive if f else None}"
         c = self._iss_cache.get(id(r))
         if c and c[0] == key: return c[1]
-        res = N.record_issues(r, f.archive if f else None, self.index, self.res) + self.censor_issues(r)
+        res = N.record_issues(r, f.archive if f else None, self.index, self.res) + self.censor_issues(r) + self.xml_issues(r)
         self._iss_cache[id(r)] = (key, res); return res
 
     def png_size(self, p):
@@ -1641,6 +1643,99 @@ class Editor:
             self.clear_filter(); self.apply_filter()
         if i not in self.rmap: return
         row = self.rmap.index(i); self.rlb.selection_clear(0, "end"); self.rlb.selection_set(row); self.rlb.see(row); self.pick_record()
+
+    # ---------- leftover texture XMLs (scaleX/scaleY from before NPCFR had Width/Height) -> Width/Height
+    def repl_xmls(self, r, index=None):
+        index = index or self.index
+        ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+        if not (isinstance(ra, int) and isinstance(rr, int)) or index is None: return []
+        out = []
+        for i in range(max(1, len(index.flat_frames(ra, rr)))):
+            p = index.get(f"{ra:03d}_{rr}-{i}", ".xml") or index.get(f"{ra}_{rr}-{i}", ".xml")
+            if p and p not in out: out.append(p)
+        return out
+
+    def xml_issues(self, r):
+        xs = self.repl_xmls(r)
+        if not xs: return []
+        sc = D.read_xml_scale(xs[0])
+        return [("warn", "Width", f"The replacement PNG still ships {len(xs)} XML file(s) ({xs[0].name}"
+                 + (f", scale {sc[0]:g}/{sc[1]:g}" if sc else "") + "), left over from before Width/Height: "
+                 "click XML next to Width to move that size into Width/Height.")]
+
+    def xml_tip(self):
+        r = self.cur(); xs = self.repl_xmls(r) if r else []
+        if not xs: return "Import a leftover texture XML (scaleX/scaleY) into Width/Height. This record's replacement has no XML."
+        return (f"Move the size from {', '.join(p.name for p in xs)} into Width/Height (same in-game size as now), "
+                "then optionally move the XML(s) out of the mod (backup in _replaced, removed from the .dfmod.json manifest).")
+
+    def import_xml(self):
+        r = self.cur()
+        if r is None: return
+        xs = self.repl_xmls(r)
+        if not xs: return messagebox.showinfo("XML", "This record's replacement PNG has no XML file.")
+        P = self.views["repl"]["flat"]
+        if not P.world: return messagebox.showinfo("XML", "No preview size for this record (replacement PNG missing?).")
+        w, h = P.world                                              # in-game size now, XML included
+        sx, sy = getattr(self, "_xml_scale", {}).get("repl", (1.0, 1.0))
+        ra, rr, ta, tr = (r.get(k) for k in ("ReplaceTextureArchive", "ReplaceTextureRecord", "TextureArchive", "TextureRecord"))
+        others = [f"{f.name} #{i + 1}" for f in self.files for i, x in enumerate(f.records)
+                  if x is not r and x.get("ReplaceTextureArchive") == ra and x.get("ReplaceTextureRecord") == rr]
+        sfw = self.repl_xmls(r, self.sfw_index) if self.sfw_index else []
+        move = messagebox.askyesnocancel("XML", (
+            f"In game now: {w:.3f} x {h:.3f} (XML scale {sx:g}/{sy:g}).\n\n"
+            f"Yes = write Width/Height for that size and move the XML file(s) out of the mod ({len(xs)}"
+            + (f" + {len(sfw)} in the censor patch" if sfw else "") + ", backup in _replaced, removed from the .dfmod.json manifest). "
+            "Recommended: NPCFR multiplies the XML scale on top of Width/Height.\n\n"
+            "No = write Width/Height but keep the XML (values are divided by its scale so the size stays the same).\n\n"
+            + (f"Note: {len(others)} other record(s) use the same PNG ({', '.join(others[:3])}); moving the XML changes them too.\n\n" if others else "")
+            + "Remember to Save."))
+        if move is None: return
+        if move:
+            nsc = None
+            if (ta, tr) != (ra, rr) and isinstance(ta, int) and isinstance(tr, int):    # without its own XML the original's scale stays
+                xp = self.index.get(f"{ta}_{tr}-0", ".xml") or self.index.get(f"{ta:03d}_{tr}-0", ".xml")
+                nsc = D.read_xml_scale(xp) if xp else None
+            nsx, nsy = nsc or (1.0, 1.0)
+        else:
+            nsx, nsy = sx, sy
+        W, H = round(w / (nsx or 1), 3), round(h / (nsy or 1), 3)
+        for key, val in (("Width", W), ("Height", H)):
+            wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
+        msg = f"Width/Height set to {W:g} x {H:g} from the XML"
+        if move:
+            moved, mani = self.move_xmls(xs + sfw)
+            msg += f"; moved {moved} XML file(s) to _replaced" + (f", removed from {', '.join(mani)}" if mani else "")
+            self._iss_cache = {}; self.refresh_preview(); self.fill_files(); self.fill_records()
+        self.say(msg + " (not saved yet).")
+
+    def move_xmls(self, paths):
+        bak = Path(self.weeb_dir.get() or Path(paths[0]).parent) / "_replaced" / time.strftime("%Y%m%d-%H%M%S")
+        bak.mkdir(parents=True, exist_ok=True)
+        names = {Path(p).name.lower() for p in paths}; moved = 0
+        for p in paths:
+            p = Path(p)
+            try:
+                shutil.move(str(p), str(bak / p.name)); moved += 1
+                for idx in (self.index, self.sfw_index):
+                    if idx is not None and idx.files.get((p.stem.lower(), ".xml")) == p: idx.files.pop((p.stem.lower(), ".xml"), None)
+            except Exception as ex:
+                self.say(f"Could not move {p}: {ex}")
+        # drop them from mod manifests (else the packer reports them missing)
+        mani = []
+        roots = {Path(x) for x in (self.weeb_dir.get(), getattr(self, "sfw_dir", None) and self.sfw_dir.get()) if x}
+        for root in roots:
+            if not root.is_dir(): continue
+            for mf in list(root.glob("*.dfmod.json")) + list(root.parent.glob("*.dfmod.json")):
+                try:
+                    d = json.loads(mf.read_text(encoding="utf-8-sig")); fl = d.get("Files") or []
+                    keep = [x for x in fl if Path(str(x).replace("\\", "/")).name.lower() not in names]
+                    if len(keep) != len(fl):
+                        shutil.copy2(mf, bak / mf.name); d["Files"] = keep
+                        mf.write_text(json.dumps(d, indent=4, ensure_ascii=False), encoding="utf-8"); mani.append(mf.name)
+                except Exception as ex:
+                    self.say(f"Could not update {mf.name}: {ex}")
+        return moved, mani
 
     def fit_dimensions(self):
         """Width/Height so the sprite keeps its PNG aspect ratio and 320 px = the replaced vanilla NPC's in-game height."""

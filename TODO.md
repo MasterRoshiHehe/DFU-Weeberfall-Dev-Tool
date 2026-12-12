@@ -13,3 +13,4 @@ Ideas from Glarthon. Not built yet: wait until the current version has been test
 - [x] Report: vanilla vs modded interiors per mod (Source box + "Not covered" list) so patches cover both (2026-12-12).
 - [x] Censored/uncensored toggle: when a sprite (or portrait) exists in both the uncensored mod and the censored patch (WeeberfallSFW), flip the preview between the two versions, and flag differences (frame count, PNG size, XML scale) so the censor patch matches the uncensored settings exactly.
 - [x] "Fit" button: set the record's Width/Height from the replacement PNG's aspect ratio (320 px baseline = the replaced NPC's height).
+- [x] Detect leftover texture XMLs next to replacement PNGs and import their scale into Width/Height (XML button) (2026-12-12).
