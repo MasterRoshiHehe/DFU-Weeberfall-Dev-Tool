@@ -1091,7 +1091,7 @@ class Editor:
         if k == "repl" and r.get("UseExactDimensions") is True:
             W, H = r.get("Width"), r.get("Height")
             if isinstance(W, (int, float)) and isinstance(H, (int, float)) and W > 0 and H > 0:
-                return (float(W), float(H)), f"exact {W:g}x{H:g}"
+                return (float(W), float(H)), f"{float(W):.2f}x{float(H):.2f} (exact dimensions)"
         xp = self.index.get(f"{a}_{rec}-0", ".xml") or self.index.get(f"{a:03d}_{rec}-0", ".xml")
         sc = D.read_xml_scale(xp) if xp else None
         sx, sy = sc or (1.0, 1.0)
@@ -1102,12 +1102,13 @@ class Editor:
             sc_note = f" XML {sx:g}/{sy:g} not applied"; sx = sy = 1.0; sc = None
         else:
             sc_note = ""
-        if base:
-            h = base[1] * sy * tall; w = h * pw / ph * (sx / sy if sy else 1)
-            return (w, h), f"{w:.0f}x{h:.0f} (vanilla {ta}_{tr} {base[0]}x{base[1]}" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (f", {ph}px = {tall:.2f} chars tall{sc_note})" if tall > 1 else ")")
+        if base:                                  # world units, like NPCFR Width/Height (MeshReader.GlobalScale 0.025 per pixel)
+            h = base[1] * 0.025 * sy * tall; w = h * pw / ph * (sx / sy if sy else 1)
+            return (w, h), f"{w:.2f}x{h:.2f} (vanilla {ta}_{tr} {base[0]}x{base[1]}px" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (f", {ph}px = {tall:.2f} chars tall{sc_note})" if tall > 1 else ")")
         f = 0.6 if (pw, ph) == (320, 320) else 1.0
-        w, h = pw * sx * f / 4, ph * sy * f / 4
-        return (w, h), (f"PNG size" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (" x0.6 (sitting)" if f < 1 else "")
+        u = 1.9 / 320                             # no arena2: a 320 px character ~ a vanilla NPC (about 76 px = 1.9 units)
+        w, h = pw * sx * f * u, ph * sy * f * u
+        return (w, h), (f"{w:.2f}x{h:.2f}, PNG size" + (f" x XML {sx:g}/{sy:g}" if sc else "") + (" x0.6 (sitting)" if f < 1 else "")
                         + (f", {ph}px = {tall:.2f} chars tall{sc_note}" if tall > 1 else "") + " (no arena2)")
 
     def fit_world(self):
