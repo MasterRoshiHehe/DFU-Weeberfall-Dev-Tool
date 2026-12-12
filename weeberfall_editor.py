@@ -433,8 +433,17 @@ class Tip:
             try: self.top.attributes("-topmost", True)
             except tk.TclError: pass
             tk.Label(self.top, text=t, justify="left", bg="#1d1915", fg="#ece8d4", bd=1, relief="solid",
-                     wraplength=420, padx=6, pady=4, font=("Segoe UI", 9)).pack()
-        self.top.geometry(f"+{e.x_root + 16}+{e.y_root + 12}")
+                     wraplength=min(420, max(200, self.w.winfo_toplevel().winfo_width() // 3)), padx=6, pady=4,
+                     font=("Segoe UI", 9)).pack()
+        # keep the tooltip inside the app window: flip left/up of the cursor when it would stick out
+        win = self.w.winfo_toplevel(); self.top.update_idletasks()
+        tw, th = self.top.winfo_reqwidth(), self.top.winfo_reqheight()
+        wx, wy, ww, wh = win.winfo_rootx(), win.winfo_rooty(), win.winfo_width(), win.winfo_height()
+        x, y = e.x_root + 16, e.y_root + 12
+        if x + tw > wx + ww - 4: x = e.x_root - tw - 8
+        if y + th > wy + wh - 4: y = e.y_root - th - 8
+        x = max(wx + 4, min(x, wx + ww - tw - 4)); y = max(wy + 4, min(y, wy + wh - th - 4))
+        self.top.geometry(f"+{x}+{y}")
 
     def hide(self, e=None):
         if self.top: self.top.destroy()
