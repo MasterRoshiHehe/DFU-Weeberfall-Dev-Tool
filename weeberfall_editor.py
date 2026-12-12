@@ -494,7 +494,8 @@ class Editor:
         for t, c in (("New", self.new_record), ("Copy", self.dup_record), ("Delete", self.del_record), ("▲", lambda: self.move(-1)), ("▼", lambda: self.move(1))):
             btn(row, t, c).pack(side="left", padx=(0, 3))
         row2 = tk.Frame(f, bg=PANEL); row2.pack(fill="x", pady=(4, 0))
-        btn(row2, "Import PNG folder…", self.import_pngs).pack(side="left")
+        btn(row2, "Import PNGs…", self.import_pngs).pack(side="left")
+        btn(row2, "Export zip…", self.export_zip).pack(side="left", padx=(3, 0))
         self.save_btn = btn(row2, "Save file", self.save_file, accent=True); self.save_btn.pack(side="right")
         self.status = olab(f, "", fg=DIM, wraplength=310); self.status.pack(fill="x", pady=(4, 0))
         # buttons + status keep their room at the bottom; the two lists shrink instead
@@ -610,6 +611,10 @@ class Editor:
                 widget.pack(side="left", fill="x", expand=True, ipady=2)
             if key in ("Replacement", "FlatPortrait"):
                 btn(cell, "Auto", lambda k=key: self.auto(k)).pack(side="right", padx=(3, 0))
+            if key == "Width":
+                fb = btn(cell, "Fit", self.fit_dimensions); fb.pack(side="right", padx=(3, 0))
+                Tip(fb, lambda e: "Set Width/Height from the replacement PNG: 320 px tall = the original NPC's in-game height, "
+                                  "width from the PNG's aspect ratio (taller PNGs get taller). The XML scale is taken into account.")
             var.trace_add("write", lambda *a, k=key: self.on_change(k))
             self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional, cell=cell)
             Tip(widget, lambda e, k=key: "\n".join(getattr(self, "_field_msgs", {}).get(k, [])))
@@ -1191,6 +1196,57 @@ class Editor:
             self.clear_filter(); self.apply_filter()
         if i not in self.rmap: return
         row = self.rmap.index(i); self.rlb.selection_clear(0, "end"); self.rlb.selection_set(row); self.rlb.see(row); self.pick_record()
+
+    def fit_dimensions(self):
+        """Width/Height so the sprite keeps its PNG aspect ratio and 320 px = the replaced vanilla NPC's in-game height."""
+        r = self.cur()
+        if r is None: return
+        ra, rr, ta, tr = (r.get(k) for k in ("ReplaceTextureArchive", "ReplaceTextureRecord", "TextureArchive", "TextureRecord"))
+        paths = self.index.flat_frames(ra, rr) if isinstance(ra, int) and isinstance(rr, int) else []
+        if not paths: return messagebox.showinfo("Fit", "No replacement PNG found for this record.")
+        with Image.open(paths[0]) as im: pw, ph = im.size
+        base = self.a2.flat_size(ta, tr) if isinstance(ta, int) and isinstance(tr, int) else None
+        base_h = base[1] * 0.025 if base else 1.9
+        xp = self.index.get(f"{ra}_{rr}-0", ".xml") or self.index.get(f"{ra:03d}_{rr}-0", ".xml")
+        sx, sy = (D.read_xml_scale(xp) if xp else None) or (1.0, 1.0)
+        h = base_h * ph / 320; w = h * pw / ph
+        H, W = round(h / (sy or 1), 3), round(w / (sx or 1), 3)
+        for key, val in (("Width", W), ("Height", H)):
+            wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
+        self.say(f"Width/Height set to {W:g} x {H:g} ({pw}x{ph}px, 320 px = {base_h:.2f} units"
+                 + ("" if base else ", guessed: set arena2 for the vanilla height") + (f", XML {sx:g}/{sy:g}" if xp else "") + ").")
+
+    # ---------- export: one zip laid out like DFU's StreamingAssets (FlatReplacements + Mods/*.dfmod + PortraitSounds)
+    def export_zip(self):
+        import zipfile
+        if not self.files: return messagebox.showinfo("Export zip", "Load the NPCFR folder first (Folders…).")
+        dirty = [f.name for f in self.files if f.dirty]
+        if dirty and not messagebox.askyesno("Export zip", f"{len(dirty)} file(s) have unsaved edits ({', '.join(dirty[:4])}...).\n\n"
+                                             "Export them as they are in the editor (strict JSON)? Your files on disk are not changed."):
+            return
+        bad = []
+        for f in self.files:
+            try: json.loads(f.to_text())
+            except Exception as ex: bad.append(f"{f.name}: {ex}")
+        if bad: return messagebox.showerror("Export zip", "These files would not be valid JSON:\n\n" + "\n".join(bad[:10]))
+        dfmod = filedialog.askopenfilename(title="Add which .dfmod? (Cancel = no .dfmod)", filetypes=[("DFU mod", "*.dfmod")],
+                                           initialdir=self.app.mods.get() or self.weeb_dir.get() or None)
+        sounds = []
+        for root in [Path(self.weeb_dir.get()) / "Sound" if self.weeb_dir.get() else None,
+                     Path(self.streaming_dir.get()) / "Sound" if self.streaming_dir.get() else None]:
+            if root and root.is_dir():
+                ps = next((q for q in root.iterdir() if q.is_dir() and q.name.lower() == "portraitsounds"), None)
+                if ps: sounds = sorted(q for q in ps.iterdir() if q.suffix.lower() == ".wav"); src = ps; break
+        if sounds and not messagebox.askyesno("Export zip", f"Add {len(sounds)} portrait sound(s) from\n{src}?"): sounds = []
+        out = filedialog.asksaveasfilename(title="Save zip as", defaultextension=".zip", filetypes=[("Zip", "*.zip")],
+                                           initialfile=f"Weeberfall-{time.strftime('%Y%m%d')}.zip")
+        if not out: return
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in self.files: z.writestr(f"StreamingAssets/FlatReplacements/{f.name}", f.to_text().encode("utf-8"))
+            if dfmod: z.write(dfmod, f"StreamingAssets/Mods/{Path(dfmod).name}")
+            for q in sounds: z.write(q, f"StreamingAssets/Sound/PortraitSounds/{q.name}")
+        self.say(f"Exported {len(self.files)} NPCFR file(s)" + (f", {Path(dfmod).name}" if dfmod else "") +
+                 (f", {len(sounds)} sound(s)" if sounds else "") + f" to {out}")
 
     # ---------- drag & drop PNGs from Explorer onto the replacement's portrait / variant boxes / sprite
     def setup_dnd(self):
