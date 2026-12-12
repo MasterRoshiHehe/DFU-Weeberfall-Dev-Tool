@@ -526,7 +526,8 @@ class Editor:
         Tip(self.view_cb, lambda e: "Show all files, only Weeberfall's, only one other mod's, or only your patch")
         self.flb = self._listbox(f, 6); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file()); Tip(self.flb, self.file_tip)
         olab(f, "Records").pack(anchor="w", pady=(6, 0))
-        self.rlb = self._listbox(f, 6); self.rlb.bind("<<ListboxSelect>>", lambda e: self.pick_record()); Tip(self.rlb, self.rec_tip)
+        self.rlb = self._listbox(f, 6); self.rlb.config(selectmode="extended")
+        self.rlb.bind("<<ListboxSelect>>", lambda e: self.pick_record()); Tip(self.rlb, self.rec_tip)
         row = tk.Frame(f, bg=PANEL); row2 = tk.Frame(f, bg=PANEL)
         for t, c in (("New NPC", self.new_npc_dialog), ("Copy", self.dup_record), ("Delete", self.del_record)):
             btn(row, t, c).pack(side="left", padx=(0, 3))
@@ -556,6 +557,8 @@ class Editor:
     def build_mid(self):
         """Sprites stand on the two podiums of the background; portraits sit between them; controls at the top."""
         self.views = {}
+        # podiums are canvas items (not baked into the background) so the wheel zoom can bring them closer
+        self.plat_items = {k: self.cv.create_image(0, 0, anchor="nw", tags=("edview",)) for k in ("orig", "repl")}; self._plat_imgs = {}
         # gold frame + the dialogue menu's marble square behind each portrait (created first = drawn underneath)
         self.pframes = [self.cv.create_image(0, 0, anchor="center", tags=("edview",)) for _ in range(2)]; self._pf_imgs = [None, None]
         for k, title in (("orig", "Original NPC"), ("repl", "Replacement NPC")):
@@ -573,6 +576,16 @@ class Editor:
                     for it in (bgi, im):
                         self.cv.tag_bind(it, "<Button-1>", lambda e, l=low, m=mood: self.pick_variant(l, m))
                     self.variants[k].append(dict(low=low, mood=mood, bg=bgi, im=im))
+        # enlarge button in each portrait frame's corner -> pop-out window with the portrait big
+        self.big_btns = {}; self._big = {}
+        for k in ("orig", "repl"):
+            b = self.cv.create_rectangle(0, 0, 1, 1, fill="#2a2018", outline=TEXT, width=1, tags=("edview", "bigbtn"))
+            t = self.cv.create_text(0, 0, text="+", fill=TEXT, font=("Arial", 12, "bold"), tags=("edview", "bigbtn"))
+            for it in (b, t):
+                self.cv.tag_bind(it, "<Button-1>", lambda e, k=k: self.portrait_popup(k))
+                self.cv.tag_bind(it, "<Enter>", lambda e: self.cv.config(cursor="hand2"))
+                self.cv.tag_bind(it, "<Leave>", lambda e: self.cv.config(cursor=""))
+            self.big_btns[k] = (b, t)
         self.var_labels = {t: CText(self.cv, width=120, fill=TEXT) for t in ("Neutral", "Happy", "Angry", "Up", "Down")}
         for t, c in self.var_labels.items(): c.config(text=t)
         self.mid = tk.Frame(self.cv, bg=PANEL); f = skin(self.mid, inner_pad=2)
@@ -722,13 +735,15 @@ class Editor:
         pwid = int(min(mw / 2 * 0.86, H * 0.22 / ratio)); ph = int(pwid * ratio)
         pbot = ttop + 6; ptop = pbot - ph
         cx = {"orig": lx + mw / 4, "repl": lx + mw * 3 / 4}
-        if plat:
-            pim = plat.resize((pwid, ph), Image.NEAREST)
-            for x in cx.values(): bg.alpha_composite(pim, (int(x - pwid / 2), ptop))
         if tray is not None:      # tray in front of the platform steps
             bg.alpha_composite(self.nine(tray, mw + 40, th_, 22, 21, 21, 21), (lx - 20, ttop))
         self._tray = dict(ps=ps, vt=vt, fs=fs, th=th_, gw=gw, gh=gh, ch=ch)
-        self.geo = dict(lx=lx, rx=rx, cx=cx, foot=ptop + ph * self.PLATFORM_STAND, ptop=ptop, pbot=pbot, pwid=pwid, ch=ch, ttop=ttop)
+        # feet go a bit lower on the podium than its stand point: about 2 cm on screen, at most 45% of the podium
+        try: down = self.cv.winfo_fpixels("2c")
+        except Exception: down = 75
+        foot = ptop + min(ph * self.PLATFORM_STAND + down, ph * 0.45)
+        self.geo = dict(lx=lx, rx=rx, cx=cx, foot=foot, foot0=foot, ptop=ptop, pbot=pbot, pwid=pwid, ph=ph, ch=ch, ttop=ttop)
+        self._plat_key = None
         return bg.convert("RGB")
 
     @staticmethod
@@ -797,7 +812,9 @@ class Editor:
             x = g["cx"][k]
             V["title"].place(x, 30, "s", 300)
             V["flat"].set_box(x, g["foot"], (g["rx"] - g["lx"]) / 2 * 0.9, max(60, g["foot"] - sprite_top))
-            V["finfo"].place(x, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.55, "n", int(g["pwid"] * 1.05))
+            V["finfo"].place(x, max(g["foot"] + 8, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.55), "n", int(g["pwid"] * 1.05))
+            bx, by = px_ + fs / 2 - 13, cy - fs / 2 + 13                # enlarge button in the frame's top-right corner
+            self.cv.coords(self.big_btns[k][0], bx - 9, by - 9, bx + 9, by + 9); self.cv.coords(self.big_btns[k][1], bx, by)
         # replacement's Up/Down x mood grid, labelled, centred above the controls
         gx0 = mx - gw / 2 + 44; gy0 = top_in + 16
         cwid = vt + 22
@@ -1004,12 +1021,28 @@ class Editor:
         recs = self.files[self.fi].records
         return recs[self.ri] if 0 <= self.ri < len(recs) else None
 
-    def pick_record(self):
+    def shown_row(self):
+        """The record shown on the right: the last clicked one of the selection (Shift/Ctrl-click select several)."""
         s = self.rlb.curselection()
-        if not s: return
-        if getattr(self, "ss_on", None) is not None and self.ss_on.get() and self.rmap[s[0]] != self.ri:
+        if not s: return None
+        a = self.rlb.index("active")
+        if a in s: return a
+        if self.ri in self.rmap and self.rmap.index(self.ri) in s: return self.rmap.index(self.ri)
+        return s[0]
+
+    def selected_records(self):
+        """Indices (in the current file) of every selected record; the shown one if nothing else."""
+        if self.fi is None: return []
+        rows = [self.rmap[i] for i in self.rlb.curselection() if i < len(self.rmap)]
+        return rows or ([self.ri] if self.ri is not None else [])
+
+    def pick_record(self):
+        row = self.shown_row()
+        if row is None: return
+        if getattr(self, "ss_on", None) is not None and self.ss_on.get() and self.rmap[row] != self.ri:
             self.ss_on.set(False); play_wav(None)
-        self.ri = self.rmap[s[0]]; r = self.cur(); self._loading = True
+        if self.rmap[row] == self.ri and len(self.rlb.curselection()) > 1: return    # only the selection grew
+        self.ri = self.rmap[row]; r = self.cur(); self._loading = True
         try:
             for key, w in self.w.items():
                 present = key in r; w["use"].set(present or not w["optional"]); v = r.get(key)
@@ -2137,30 +2170,56 @@ class Editor:
                 for i, x in enumerate(f.records)
                 if x is not r and tuple(x.get(k) for k in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord")) == key]
 
+    def copy_sources(self):
+        """[(source record, its twins)] for the selection: one source per original NPC + replacement PNG group
+        (the shown record wins inside its group, else the first selected), so selected twins never overwrite each other."""
+        if self.fi is None: return []
+        recs = self.files[self.fi].records; sel = [i for i in self.selected_records() if 0 <= i < len(recs)]
+        cur = self.cur(); groups = {}
+        for i in sel:
+            r = recs[i]
+            key = tuple(r.get(k) for k in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord"))
+            if None in key: continue
+            if key not in groups or r is cur: groups[key] = r
+        return [(r, self.twins(r)) for r in groups.values()]
+
     def twins_tip(self):
-        r = self.cur(); tw = self.twins(r) if r else []
-        if not tw: return "Copy Width / Height / Exact dimensions to every other record with the same original NPC and the same replacement PNG. None for this record."
+        srcs = [(r, tw) for r, tw in self.copy_sources() if tw]
+        nsel = len(self.selected_records())
+        if not srcs:
+            return ("Copy Width / Height / Exact dimensions to every other record with the same original NPC and the same replacement PNG. "
+                    + ("None for the selected records." if nsel > 1 else "None for this record."))
+        if nsel > 1:
+            n = sum(len(tw) for _, tw in srcs)
+            return (f"{nsel} records selected: each copies its own Width / Height / Exact dimensions to its own duplicates "
+                    f"(same original NPC + same replacement PNG). {len(srcs)} have duplicates, {n} record(s) would be set. "
+                    "Records with a different replacement sprite are never touched.")
+        r, tw = srcs[0]
         diff = sum(1 for fi, i in tw if any(self.files[fi].records[i].get(k) != r.get(k) for k in self.SIZE_KEYS))
         names = sorted({f"{self.files[fi].name} #{i + 1}" for fi, i in tw})
         return (f"Copy Width / Height / Exact dimensions to the {len(tw)} other record(s) with the same original NPC and replacement PNG"
-                f" ({diff} differ now): " + ", ".join(names[:8]) + (" ..." if len(names) > 8 else ""))
+                f" ({diff} differ now): " + ", ".join(names[:8]) + (" ..." if len(names) > 8 else "")
+                + ". Shift/Ctrl-click several records to copy each one's size to its own duplicates.")
 
     def copy_size_to_twins(self):
-        r = self.cur()
-        if r is None: return
-        tw = self.twins(r)
-        if not tw: return self.say("No other record uses this replacement PNG for this original NPC.")
-        self.snap(fi=sorted({self.fi} | {fi for fi, _ in tw}))
-        changed = 0
-        for fi, i in tw:
-            x = self.files[fi].records[i]; before = {k: x.get(k) for k in self.SIZE_KEYS}
-            for k in self.SIZE_KEYS:
-                if k in r: N.set_field(x, k, r[k])
-                else: x.pop(k, None)
-            if before != {k: x.get(k) for k in self.SIZE_KEYS}: changed += 1; self.files[fi].dirty = True
-        self._iss_cache = {}; self.fill_files(); self.fill_records_keep() if hasattr(self, "fill_records_keep") else self.fill_records()
-        self.say(f"Width/Height copied to {changed} of {len(tw)} matching record(s) in "
-                 f"{len({fi for fi, _ in tw})} file(s) (not saved yet; Ctrl+Z undoes).")
+        srcs = [(r, tw) for r, tw in self.copy_sources() if tw]
+        if not srcs: return self.say("No other record uses the same replacement PNG for the same original NPC.")
+        fis = sorted({self.fi} | {fi for _, tw in srcs for fi, _ in tw})
+        self.snap(fi=fis)
+        changed = total = 0
+        for r, tw in srcs:
+            for fi, i in tw:
+                x = self.files[fi].records[i]; total += 1; before = {k: x.get(k) for k in self.SIZE_KEYS}
+                for k in self.SIZE_KEYS:
+                    if k in r: N.set_field(x, k, r[k])
+                    else: x.pop(k, None)
+                if before != {k: x.get(k) for k in self.SIZE_KEYS}: changed += 1; self.files[fi].dirty = True
+        rows = self.rlb.curselection(); ytop = self.rlb.yview()[0]
+        self._iss_cache = {}; self.fill_files(); self.fill_records()
+        for row in rows: self.rlb.selection_set(row)
+        self.rlb.yview_moveto(ytop)
+        self.say(f"Width/Height copied from {len(srcs)} record(s) to {changed} of {total} matching record(s) in "
+                 f"{len(fis)} file(s) (not saved yet; Ctrl+Z undoes).")
 
     def fit_dimensions(self):
         """Width/Height so the sprite keeps its PNG aspect ratio and 320 px = the replaced vanilla NPC's in-game height."""
@@ -2545,8 +2604,36 @@ class Editor:
         zmax = max(1.0, (o.box[3] / o.world[1]) / ppu) if (o.world and ppu) else 1.0
         self.zoom = min(max(1.0, getattr(self, "zoom", 1.0)), zmax); self._zmax = zmax
         ppu *= self.zoom
+        self.place_podiums()
         for p in boxes:
             p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
+
+    def place_podiums(self):
+        """Podiums scale with the wheel zoom around the sprites' feet (they come closer / move away), cut off at the tray."""
+        g = getattr(self, "geo", None); plat = self.art().get("Platform")
+        if not g or plat is None: return
+        mw = g["rx"] - g["lx"]; s = getattr(self, "zoom", 1.0)
+        w, h = int(g["pwid"] * s), int(g["ph"] * s); foot = g["foot0"]
+        top = foot - (foot - g["ptop"]) * s                     # the feet stay where they are, the podium grows around them
+        cut = int(min(h, g["ttop"] + 6 - top))
+        # like a camera moving in: the podiums (and the sprites on them) spread apart so they never overlap; the outer
+        # parts go behind the side menus
+        mid = (g["lx"] + g["rx"]) / 2; half = max(mw / 4, w / 2 + 4)
+        cxz = {"orig": mid - half, "repl": mid + half}; self._cxz = cxz
+        for k in ("orig", "repl"):
+            P = self.views[k]["flat"]
+            if abs(P.box[0] - cxz[k]) > 0.5:
+                P.box = (cxz[k],) + tuple(P.box[1:]); self.cv.coords(P.item, cxz[k], P.box[1])
+                fi_ = self.views[k]["finfo"]; fi_.place(cxz[k], self.cv.coords(fi_.it)[1], "n")
+        key = (w, h, cut, round(top), round(half))
+        if key != getattr(self, "_plat_key", None):
+            self._plat_key = key
+            im = plat.resize((max(1, w), max(1, h)), Image.NEAREST)
+            if cut > 0: im = im.crop((0, 0, im.width, cut))
+            ph_ = ImageTk.PhotoImage(im) if cut > 0 else None
+            for k, it in self.plat_items.items():
+                self._plat_imgs[k] = ph_
+                self.cv.itemconfig(it, image=ph_ or ""); self.cv.coords(it, cxz[k] - w / 2, top)
 
     def original_portrait(self, ta, tr, weeb):
         """Weeberfall: FlatPortrait of the record that replaces this vanilla NPC with itself (e.g. 197_0 -> 6919700),
@@ -2598,7 +2685,35 @@ class Editor:
                '{"loopFrames":[...]} (loose StreamingAssets/Textures/CifRci only).  Sounds go in Sound/PortraitSounds.',
             fg=DIM, wraplength=600, justify="left").pack(anchor="w")
 
+    def portrait_popup(self, k):
+        """Pop-out window showing this side's portrait large, following the record / variant / reactions shown."""
+        old = self._big.get(k)
+        if old and old["win"].winfo_exists(): old["win"].lift(); return
+        src = self.views[k]["portrait"]
+        d = tk.Toplevel(self.cv, bg="#000000"); d.title(("Original" if k == "orig" else "Replacement") + " portrait")
+        side = int(min(640, self.cv.winfo_screenheight() * 0.7)); d.geometry(f"{side}x{side}")
+        c = tk.Canvas(d, bg="#000000", highlightthickness=0); c.pack(fill="both", expand=True)
+        P = Player(c); P.frames, P.ft, P.t0, P.override = src.frames, src.ft, src.t0, src.override; P.empty_text = src.empty_text
+        c.bind("<Configure>", lambda e: P.set_box(e.width / 2, e.height / 2, e.width - 8, e.height - 8))
+        c.bind("<Double-Button-1>", lambda e: self.edit_image(k, "portrait"))
+        d.bind("<Escape>", lambda e: d.destroy())
+        self._big[k] = dict(win=d, p=P)
+        self.say("Portrait popped out: resize the window to scale it (whole-number zoom, pixels stay sharp); Esc closes.")
+
+    def big_tick(self):
+        for k, b in list(self._big.items()):
+            try:
+                if not b["win"].winfo_exists(): del self._big[k]; continue
+            except tk.TclError: del self._big[k]; continue
+            src, P = self.views[k]["portrait"], b["p"]
+            if P.frames is not src.frames or P.override is not src.override:
+                P.frames, P.ft, P.t0, P.override, P.empty_text = src.frames, src.ft, src.t0, src.override, src.empty_text
+                P._cache = {}; P._comp = {}; P._last = None; P.draw(force=True)
+            else: P.draw()
+
     def tick(self):
+        try: self.big_tick()
+        except Exception: pass
         try:
             if self.cv.itemcget(self.views["repl"]["flat"].item, "state") != "hidden":
                 for v in self.views.values(): v["flat"].draw(); v["portrait"].draw()
