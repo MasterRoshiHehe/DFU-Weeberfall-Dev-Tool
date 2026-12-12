@@ -251,6 +251,80 @@ def build(json_path: Path, out_dir: Path, targets, name_override=None):
     return True
 
 
+
+def unpack(dfmod, workspace, log=print):
+    """Extract a .dfmod (AssetBundle) into workspace/<original asset paths> so it can be edited and packed again with
+    build(). Textures -> PNG, TextAssets -> their bytes (json/xml/txt/cs/dll.bytes), AudioClips -> WAV (manifest entry
+    renamed). Returns (manifest_path, written, skipped[(asset path, type, reason)])."""
+    dfmod, workspace = Path(dfmod), Path(workspace)
+    env = UnityPy.load(str(dfmod))
+    objs = {o.path_id: o for o in env.objects}
+    ab = next((o for o in env.objects if o.type.name == "AssetBundle"), None)
+    if ab is None: raise ValueError(f"{dfmod.name}: no AssetBundle inside (not a .dfmod?)")
+    cont = ab.read_typetree()["m_Container"]
+
+    def text_bytes(o):
+        d = o.read(); sc = d.m_Script
+        return sc.encode("utf-8", "surrogateescape") if isinstance(sc, str) else bytes(sc)
+
+    manifest, man_key = None, next((k for k, _ in cont if k.endswith(".dfmod.json")), None)
+    case = {}
+    if man_key:
+        o = objs.get(dict(cont)[man_key]["asset"]["m_PathID"])
+        try:
+            manifest = json.loads(text_bytes(o).decode("utf-8-sig"))
+            for f in (manifest.get("Files") or []): case[f.lower()] = f
+        except Exception as e:
+            log(f"  manifest unreadable ({e}); rebuilding one")
+    by_base = {Path(v).name.lower(): v for v in case.values()}
+    written, skipped, renamed, done = [], [], {}, set()
+    for key, info in cont:
+        o = objs.get(info["asset"]["m_PathID"])
+        if o is None or o.type.name == "Sprite" or (key == man_key and manifest is not None): continue
+        t = o.type.name
+        rel = case.get(key)
+        if rel is None and key.startswith("assets/untracked/modbuilder/"):      # Mod Builder copies .cs as .cs.txt here
+            rel = by_base.get(Path(key).name.lower()) or by_base.get(Path(key).name.lower()[:-4])
+        if rel is None: rel = key
+        if rel.lower() in done: continue
+        out = workspace / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if t == "Texture2D":
+                o.read().image.save(out.with_suffix(".png") if out.suffix.lower() != ".png" else out)
+            elif t == "TextAsset":
+                out.write_bytes(text_bytes(o))
+            elif t == "AudioClip":
+                samples = o.read().samples
+                if not samples: raise ValueError("no samples decoded")
+                wav = out.with_suffix(".wav"); wav.write_bytes(next(iter(samples.values())))
+                if wav != out: renamed[rel] = str(Path(rel).with_suffix(".wav").as_posix()); out = wav
+            else:
+                skipped.append((rel, t, "type not supported")); continue
+            written.append(out); done.add(rel.lower())
+        except Exception as e:
+            skipped.append((rel, t, str(e)))
+    title = (manifest or {}).get("ModTitle") or dfmod.stem
+    if manifest is None:
+        mod = "".join(ch for ch in title if ch.isalnum()) or "Mod"
+        man_rel = f"Assets/Game/Mods/{mod}/{mod}.dfmod.json"
+        manifest = {"ModTitle": title, "ModVersion": "1.0", "ModAuthor": "", "ContactInfo": "", "DFUnity_Version": "1.1.1",
+                    "ModDescription": "", "GUID": "", "Files": [], "Dependencies": []}
+        manifest["Files"] = [p.relative_to(workspace).as_posix() for p in written]
+    else:
+        man_rel = case.get(man_key) or man_key
+        if man_rel == man_key:      # keep the folder's case from a Files entry in the same folder
+            par = Path(man_key).parent.as_posix()
+            src = next((f for f in case.values() if f.lower().startswith(par + "/")), None)
+            if src: man_rel = f"{src[:len(par)]}/{Path(man_key).name}"
+        if renamed: manifest["Files"] = [renamed.get(f, f) for f in manifest.get("Files") or []]
+    man_path = workspace / man_rel; man_path.parent.mkdir(parents=True, exist_ok=True)
+    man_path.write_text(json.dumps(manifest, indent=4, ensure_ascii=False), encoding="utf-8")
+    log(f"  {len(written)} file(s) written, {len(skipped)} skipped" + (f", {len(renamed)} audio file(s) saved as .wav" if renamed else ""))
+    for rel, t, why in skipped[:20]: log(f"    skipped {rel} ({t}): {why}")
+    return man_path, written, skipped
+
+
 def write_metas(folder: Path):
     tpl = META_TEMPLATE.read_text(encoding="utf-8")
     n = 0

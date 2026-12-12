@@ -19,6 +19,13 @@ AssetBundle. Unity doesn't have to be open or even installed. It was made for We
 | .cs | `<name>.cs.txt` TextAsset | Same as Mod Builder. DFU compiles it at runtime. |
 | anything else | error | Build that mod in Unity. |
 
+**Open .dfmod…** (packer tab): unpacks any .dfmod into a workspace folder you pick, under its original
+`Assets\Game\Mods\...` paths: textures as PNG, text assets byte-for-byte (json, xml, .cs, .dll.bytes), audio as WAV
+(the manifest entry is renamed to .wav). The workspace can then be shown in the mod list and, optionally, used as the
+editor's Weeberfall folder. Building it afterwards offers to save back into the original .dfmod (the old one is kept
+as `.bak`). Types the packer can't write (models, prefabs, materials...) are listed as skipped; packing back would drop them.
+Tested: a round trip of "Weebs of Hammerfell - censored" gives identical pixels.
+
 ## Use (Windows)
 1. Install `uv` (https://docs.astral.sh/uv/) or Python 3.9+. The .bat installs the dependencies itself.
 2. Drag a `*.dfmod.json` onto `pack-dfmod.bat`, or run `pack-dfmod.bat all`.

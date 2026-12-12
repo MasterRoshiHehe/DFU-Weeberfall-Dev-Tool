@@ -74,7 +74,9 @@ class App(tk.Tk):
                              selectbackground=ACCENT, selectforeground="white", highlightthickness=0, activestyle="none")
         sb = ttk.Scrollbar(lf, command=self.lb.yview); self.lb.config(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y"); self.lb.pack(side="left", fill="both", expand=True)
-        self.btn_(left, "Refresh list", self.refresh).pack(fill="x")
+        rowb = tk.Frame(left, bg=PANEL); rowb.pack(fill="x")
+        self.btn_(rowb, "Open .dfmod…", self.open_dfmod).pack(side="left", fill="x", expand=True, padx=(0, 3))
+        self.btn_(rowb, "Refresh list", self.refresh).pack(side="left", fill="x", expand=True)
         self.left = left
 
         # right panel: log + platforms + build (sits over the right arch)
@@ -223,7 +225,11 @@ class App(tk.Tk):
             for j in jsons:
                 t = time.time(); print(f"{j.name}:")
                 try:
-                    if dfmod_pack.build(j, self.out_dir_for(j), targets): ok += 1; print(f"  done in {time.time() - t:.0f}s\n")
+                    r = dfmod_pack.build(j, self.out_dir_for(j), targets)
+                    if r:
+                        ok += 1; print(f"  done in {time.time() - t:.0f}s\n")
+                        outs = sorted(self.out_dir_for(j).glob("StandaloneWindows/*.dfmod")) or sorted(self.out_dir_for(j).rglob("*.dfmod"))
+                        self._built = getattr(self, "_built", []) + [(str(j), [str(o) for o in outs])]
                     else: print("  FAILED\n")
                 except SystemExit as e: print(f"  FAILED: {e}\n")
                 except Exception: print("  FAILED:\n" + traceback.format_exc() + "\n")
@@ -233,6 +239,55 @@ class App(tk.Tk):
 
     def done(self):
         self.busy = False; self.btn.config(state="normal")
+        built, self._built = getattr(self, "_built", []), []
+        origins = self.cfg.get("unpacked", {})
+        for j, outs in built:
+            src = origins.get(str(Path(j).resolve()))
+            if not src or not Path(src).is_file(): continue
+            new = next((o for o in outs if Path(o).name.lower() == Path(src).name.lower()), outs[0] if outs else None)
+            if new and messagebox.askyesno(APP, f"Save back into the original .dfmod?\n\n{src}\n\nThe old file is kept as .bak."):
+                bak = Path(str(src) + ".bak")
+                if bak.exists(): bak.unlink()
+                Path(src).replace(bak); import shutil; shutil.copyfile(new, src)
+                self.say(f"Saved back into {src} (old one: {bak.name})\n")
+
+    # ---------- open a .dfmod: unpack it into a workspace so it can be edited and packed again
+    def open_dfmod(self):
+        if self.busy: return
+        src = filedialog.askopenfilename(title="Open which .dfmod?", filetypes=[("DFU mod", "*.dfmod"), ("All files", "*.*")])
+        if not src: return
+        ws = filedialog.askdirectory(title="Unpack into which workspace folder? (it gets an Assets\\Game\\Mods\\... tree)",
+                                     initialdir=str(Path(src).parent))
+        if not ws: return
+        self.busy = True; self.btn.config(state="disabled")
+        threading.Thread(target=self.unpack_worker, args=(src, ws), daemon=True).start()
+
+    def unpack_worker(self, src, ws):
+        old = sys.stdout; sys.stdout = QueueWriter(self.q); res = None
+        try:
+            print(f"Unpacking {Path(src).name} into {ws}:")
+            res = dfmod_pack.unpack(src, ws)
+            print(f"  manifest: {res[0]}\n")
+        except Exception:
+            print("  FAILED:\n" + traceback.format_exc() + "\n")
+        finally:
+            sys.stdout = old; self.after(0, lambda: self.unpacked(src, ws, res))
+
+    def unpacked(self, src, ws, res):
+        self.busy = False; self.btn.config(state="normal")
+        if not res: return
+        man, written, skipped = res
+        self.cfg.setdefault("unpacked", {})[str(Path(man).resolve())] = str(Path(src).resolve()); save_cfg(self.cfg)
+        msg = (f"Unpacked {len(written)} file(s)" + (f", skipped {len(skipped)} (see log; packing back would drop them)" if skipped else "") +
+               ".\n\nShow it in the mod list? (sets the Mods folder to the workspace)\n\nAfter editing, select it and Build: you'll be asked "
+               "whether to save back into the original .dfmod.")
+        if messagebox.askyesno(APP, msg):
+            self.mods.set(ws); self.refresh()
+            for i, j in enumerate(self.found):
+                if Path(j).resolve() == Path(man).resolve(): self.lb.selection_clear(0, "end"); self.lb.selection_set(i)
+        tex = next((p for p in Path(man).parent.iterdir() if p.is_dir() and p.name.lower() == "textures"), None)
+        if tex and messagebox.askyesno(APP, f"It has a Textures folder. Use\n{Path(man).parent}\nas the Weeberfall mod folder in the editor?"):
+            self.editor.weeb_dir.set(str(Path(man).parent)); self.editor.save_cfg(); self.editor.reload_index_only(); self.editor.refresh_preview()
 
 
 if __name__ == "__main__":
