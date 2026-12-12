@@ -8,7 +8,7 @@ One Windows exe (`DfmodPacker.exe`) with two tabs: **Projects** (save/load proje
 
 ## Projects tab
 
-The start page, in the same style as the editor (menus on the pillars, Daggerfall font and buttons, the Weeberfall art in the middle). A project saves every folder of both tabs (Mods/Output, NPCFR, arena2, StreamingAssets, Weeberfall, censor patch,
+The start page, in the same style as the editor (menus on the pillars, Daggerfall font and buttons, the same tavern background). A project saves every folder of both tabs (Mods/Output, NPCFR, arena2, StreamingAssets, Weeberfall, censor patch,
 patch folder, other mods, game report), the platforms, which mods are selected to build, and notes, as
 `%APPDATA%\DfmodPacker\projects\<name>.dfproj.json`. Pick one from the list to switch everything at once; New starts one from
 the current folders, Save (or Ctrl+S on this tab) / Save as… / Load… (any .dfproj.json, e.g. shared by someone) / Delete (keeps a .bak).

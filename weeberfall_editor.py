@@ -747,8 +747,9 @@ class Editor:
         return wl, W - wr
 
     def compose_projects_bg(self, W, H, art_img=None):
-        """Projects page: the Weeberfall art between the same pillars the editor uses."""
+        """Projects page: the editor's tavern room between the same pillars (art_img only if the room is missing)."""
         bg = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+        art_img = self.art().get("Editor background NEW") or art_img
         if art_img is not None:
             sc = max(W / art_img.width, H / art_img.height); rw, rh = round(art_img.width * sc), round(art_img.height * sc)
             bg.alpha_composite(art_img.convert("RGBA").resize((rw, rh), Image.NEAREST), ((W - rw) // 2, (H - rh) // 2))
