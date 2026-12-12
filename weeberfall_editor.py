@@ -1508,18 +1508,9 @@ class Editor:
         r = self.cur()
         if r is None: return
         f = self.files[self.fi]; src = getattr(f, "source", None) or "Weeberfall"
-        pd = self.patch_dir.get()
-        if not pd:
-            pd = filedialog.askdirectory(title="Write your patch JSON into which folder? (it becomes a FlatReplacements folder)")
-            if not pd: return
-            self.patch_dir.set(pd); self.save_cfg()
-        name = f"Patch_{re.sub(r'[^\w.-]', '_', src)}.json"; path = Path(pd) / name
-        pf = next((x for x in self.files if Path(x.path) == path), None)
-        if pf is None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if not path.exists(): path.write_text("[\n]\n", encoding="utf-8")
-            pf = N.NpcFile(path); pf.source = "Patch"; self.files.append(pf)
-            if "Patch" not in getattr(self, "view_names", []): self.view_names = getattr(self, "view_names", ["All"]) + ["Patch"]; self.view_cb.config(values=self.view_names)
+        pf = self.patch_file(src)
+        if pf is None: return
+        name = pf.name
         nr = json.loads(json.dumps(r))
         if isinstance(nr.get("Priority"), int): nr["Priority"] += 1
         if "Replacement" in nr: nr["Replacement"] = N.replacement_label(nr)
@@ -1754,14 +1745,10 @@ class Editor:
         except Exception: qmin, qmax = 1, 20
         return qmin <= q <= qmax
 
-    def uncovered_dialog(self):
-        R = getattr(self, "report", None)
-        if not R:
-            self.flt["report"].set(True); self.toggle_report(); R = getattr(self, "report", None)
-            if not R: return
-        if self.flt["src"].get() in (self.SRC_VAN, self.SRC_BOTH) and not R["vanilla"]:
-            return messagebox.showinfo("Not covered", "This report has no vanilla data. Install the new Weeberfall Report mod and run weeb_report again.")
-        own = {}
+    def uncovered(self):
+        """{(archive, record, buildingType): dict(n, ex, mods, regs, keys)} for NPCs that spawn where the Source/left filter
+        asks but that no Weeberfall or patch record replaces there. keys = (region, locType, bldType, quality, faction)."""
+        R = self.report; own = {}
         for f in self.files:
             if getattr(f, "source", None) not in (None, "Patch"): continue     # your patch records cover too
             for r in f.records:
@@ -1771,34 +1758,195 @@ class Editor:
             for row in rows:
                 if not self.row_wanted(row): continue
                 if any(self.row_covered(r, row) for r in own.get((a, rec), [])): continue
-                k = (a, rec, row[2]); e = miss.setdefault(k, [0, set(), set(), set()])
-                e[0] += row[5]; e[1].update(row[6]); e[2].add(row[7] or ("vanilla" if row[8] == "vanilla" else "-"))
-                if 0 <= row[0] < len(D.REGIONS): e[3].add(D.REGIONS[row[0]])
-        lines = []
-        for (a, rec, b), (n, ex, ms, regs) in sorted(miss.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
-            has = "  (has records, conditions don't reach)" if (a, rec) in own else ""
-            lines.append(f"{a}_{rec}  in {D.label(D.BUILDING_TYPES, b)}: {n}x, {len(regs)} region(s)"
-                         f"  [{', '.join(sorted(m for m in ms if m != '-')) or 'game'}]{has}")
-            lines.append(f"      e.g. {', '.join(sorted(ex)[:4])}")
-        F = self.flt
-        head = (f"Source: {F['src'].get()}" + "".join(f", {F[k].get()}" for k, a in (("region", self.ANY_REGION), ("bt", self.ANY_BT), ("fac", self.ANY_FAC))
-                                                     if F[k].get() != a)
-                + f".  {len(miss)} NPC/building combinations have no Weeberfall record that replaces them there"
-                + " (checked: TextureArchive/Record, Regions, BuildingType, Quality; [..] = mod that changed the interior).")
-        top = tk.Toplevel(self.cv); top.title("Not covered"); top.configure(bg=PANEL); top.geometry("760x520")
-        tk.Label(top, text=head, bg=PANEL, fg=FG, wraplength=730, justify="left").pack(fill="x", padx=8, pady=6)
-        fr = tk.Frame(top, bg=PANEL); fr.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        sb = tk.Scrollbar(fr); sb.pack(side="right", fill="y")
-        t = tk.Text(fr, bg=BG, fg=FG, wrap="none", yscrollcommand=sb.set); t.pack(fill="both", expand=True); sb.config(command=t.yview)
-        t.insert("end", "\n".join(lines) or "Everything is covered."); t.config(state="disabled")
+                e = miss.setdefault((a, rec, row[2]), dict(n=0, ex=set(), mods=set(), regs=set(), keys=set(), has=(a, rec) in own))
+                e["n"] += row[5]; e["ex"].update(row[6]); e["keys"].add(tuple(row[:5]))
+                e["mods"].add(row[7] or ("vanilla" if row[8] == "vanilla" else "-")); e["regs"].add(row[0])
+        return miss
+
+    def suggestions(self, a, rec, keys):
+        """[(count, (archive, record))] of NPCs that vanilla puts in the same kind of place (region, location type, building
+        type, quality, faction): the ones a mod most likely swapped for this NPC, so their Weeberfall records fit it."""
+        cnt = {}
+        for (sa, sr), rows in self.report["by"].items():
+            if (sa, sr) == (a, rec): continue
+            for row in rows:
+                if row[8] == "vanilla" and tuple(row[:5]) in keys: cnt[(sa, sr)] = cnt.get((sa, sr), 0) + row[5]
+        return sorted(((n, k) for k, n in cnt.items()), reverse=True)
+
+    def uncovered_dialog(self):
+        """Clickable list of NPCs no record replaces (for the Source + left filter). Picking one shows, in the left lists,
+        the records that replace what vanilla has there (plus this NPC's own records); "Make patch record" copies the
+        picked record into a patch file aimed at the missing NPC, same replacement sprite."""
+        R = getattr(self, "report", None)
+        if not R:
+            self.flt["report"].set(True); self.toggle_report(); R = getattr(self, "report", None)
+            if not R: return
+        if self.flt["src"].get() in (self.SRC_VAN, self.SRC_BOTH) and not R["vanilla"]:
+            return messagebox.showinfo("Not covered", "This report has no vanilla data. Install the new Weeberfall Report mod and run weeb_report again.")
+        old = getattr(self, "_cov_win", None)
+        if old is not None and old.winfo_exists(): old.destroy()
+        top = tk.Toplevel(self.cv); top.title("Not covered"); top.configure(bg=PANEL, padx=8, pady=6); top.geometry("900x700")
+        self._cov_win = top
+        head = tk.Label(top, bg=PANEL, fg=FG, wraplength=870, justify="left", anchor="w"); head.pack(fill="x")
+        steps = tk.Label(top, bg=PANEL, fg=TEXT, wraplength=870, justify="left", anchor="w",
+                         text="1. Click a missing NPC (top list).  2. The bottom list shows your records for the NPCs vanilla puts in "
+                              "that kind of building, best match first (the left lists show the same).  3. Click one to preview its waifu.  "
+                              "4. Make patch record (or double-click): copies it into Patch_<mod>.json aimed at the missing NPC, same sprite, "
+                              "Regions/quality widened to where it spawns; the next missing NPC is picked.  5. Save the patch file (Ctrl+S).")
+        steps.pack(fill="x", pady=(4, 4))
+        pw = tk.PanedWindow(top, orient="vertical", bg=PANEL, sashwidth=6, bd=0); pw.pack(fill="both", expand=True)
+        fr = tk.Frame(pw, bg=PANEL); pw.add(fr, stretch="always")
+        cols = (("npc", "NPC", 80), ("bld", "Building", 150), ("n", "Count", 55), ("reg", "Regions", 160), ("mod", "Changed by", 170), ("ex", "e.g.", 240))
+        tree = ttk.Treeview(fr, columns=[c for c, _, _ in cols], show="headings", style="Stone.Treeview", selectmode="browse")
+        for c, t, w in cols: tree.heading(c, text=t); tree.column(c, width=w, stretch=(c == "ex"))
+        sb = ttk.Scrollbar(fr, command=tree.yview, style="Stone.Vertical.TScrollbar"); tree.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y"); tree.pack(fill="both", expand=True)
+        fr2 = tk.Frame(pw, bg=PANEL); pw.add(fr2, stretch="always")
+        tk.Label(fr2, text="Records to copy from (best match first; click one to preview it, double-click = Make patch record):",
+                 bg=PANEL, fg=TEXT, anchor="w").pack(fill="x", pady=(4, 0))
+        ccols = (("why", "Replaces", 150), ("file", "File", 220), ("rec", "#", 40), ("desc", "Record", 260), ("to", "Sprite", 90))
+        cand = ttk.Treeview(fr2, columns=[c for c, _, _ in ccols], show="headings", style="Stone.Treeview", selectmode="browse", height=7)
+        for c, t, w in ccols: cand.heading(c, text=t); cand.column(c, width=w, stretch=(c == "desc"))
+        sb2 = ttk.Scrollbar(fr2, command=cand.yview, style="Stone.Vertical.TScrollbar"); cand.config(yscrollcommand=sb2.set)
+        sb2.pack(side="right", fill="y"); cand.pack(fill="both", expand=True)
+        info = tk.Label(top, bg=PANEL, fg=FG, wraplength=870, justify="left", anchor="w"); info.pack(fill="x", pady=(4, 0))
+        row = tk.Frame(top, bg=PANEL); row.pack(fill="x", pady=(6, 0))
+        state = dict(miss={}, ids={}, cand={})
+
+        def fill(keep=None):
+            src_filter = self.flt["src"].get()
+            miss = self.uncovered(); state["miss"] = miss; state["ids"] = {}
+            tree.delete(*tree.get_children())
+            for k in sorted(miss, key=lambda k: (-miss[k]["n"], k)):
+                e = miss[k]; a, rec, b = k
+                regs = sorted(D.REGIONS[g] for g in e["regs"] if 0 <= g < len(D.REGIONS))
+                iid = tree.insert("", "end", values=(f"{a}_{rec}", D.label(D.BUILDING_TYPES, b), e["n"],
+                                                     ", ".join(regs[:3]) + (f" +{len(regs) - 3}" if len(regs) > 3 else ""),
+                                                     ", ".join(sorted(m for m in e["mods"] if m != "-")) or "game",
+                                                     ", ".join(sorted(e["ex"])[:4]) + ("   (has records, conditions don't reach)" if e["has"] else "")))
+                state["ids"][iid] = k
+            head.config(text=f"Source: {src_filter}.  {len(miss)} NPC / building combination(s) have no Weeberfall or patch record "
+                             "that replaces them there (checked: TextureArchive/Record, Regions, BuildingType, Quality).")
+            if keep:
+                for iid, k in state["ids"].items():
+                    if k == keep: tree.selection_set(iid); tree.see(iid); break
+
+        def pick(e=None):
+            sel = tree.selection()
+            if not sel: return
+            k = state["ids"][sel[0]]; m = state["miss"][k]; a, rec, b = k
+            sug = self.suggestions(a, rec, m["keys"])
+            have = {(x.get("TextureArchive"), x.get("TextureRecord")) for f in self.files for x in f.records}
+            sug = [(n, s) for n, s in sug if s in have]
+            cand.delete(*cand.get_children()); state["cand"] = {}
+            nby = dict((s_, n) for n, s_ in sug); facs = {key_[4] for key_ in m["keys"]}
+            found = []
+            for fi, f in enumerate(self.files):
+                if getattr(f, "source", None) not in (None, "Patch"): continue
+                for ri, x in enumerate(f.records):
+                    s_ = (x.get("TextureArchive"), x.get("TextureRecord"))
+                    if s_ != (a, rec) and s_ not in nby: continue
+                    # best first: this NPC's own records, then same faction, same building type, a real replacement
+                    # (not the NPC replaced by itself), then how often vanilla has that NPC there
+                    score = (s_ == (a, rec), x.get("FactionId") in facs, x.get("BuildingType") == b,
+                             x.get("ReplaceTextureArchive") != x.get("TextureArchive"), nby.get(s_, 0))
+                    found.append((score, fi, ri, s_, x))
+            for score, fi, ri, s_, x in sorted(found, key=lambda t: t[0], reverse=True):
+                why = f"this NPC ({s_[0]}_{s_[1]})" if s_ == (a, rec) else f"{s_[0]}_{s_[1]} ({nby[s_]}x there)"
+                iid = cand.insert("", "end", values=(why, self.files[fi].name, ri + 1, x.get("Description") or x.get("Replacement") or "",
+                                                     f"{x.get('ReplaceTextureArchive')}_{x.get('ReplaceTextureRecord')}"))
+                state["cand"][iid] = (fi, ri)
+            self.cov_focus = dict(npc=(a, rec), bt=b, regs=set(m["regs"]), mods=m["mods"], keys=m["keys"],
+                              want={s for _, s in sug} | {(a, rec)})
+            self.apply_filter()
+            if sug:
+                info.config(text=f"{a}_{rec} spawns where vanilla has " + ", ".join(f"{s[0]}_{s[1]} ({n}x)" for n, s in sug[:6])
+                                 + (" ..." if len(sug) > 6 else "") + ". Pick the record whose waifu should stand there, then Make patch record.")
+            else:
+                info.config(text=f"{a}_{rec}: no record replaces a vanilla NPC from that kind of building"
+                                 + (" (the report has no vanilla data)" if not self.report["vanilla"] else "")
+                                 + ". Pick any record on the left (clear the highlight first) or use New NPC.")
+
+        def pick_cand(e=None):
+            cs = cand.selection()
+            if not cs: return
+            fi, ri = state["cand"][cs[0]]; self.select_file(fi); self.select_rec(ri)
+
+        def make():
+            cs = cand.selection()
+            if cs and state["cand"].get(cs[0]):
+                fi, ri = state["cand"][cs[0]]
+                if self.fi != fi or self.ri != ri: self.select_file(fi); self.select_rec(ri)
+            sel = tree.selection()
+            if not sel: return messagebox.showinfo("Not covered", "Click an NPC in the list first.", parent=top)
+            k = state["ids"][sel[0]]; r = self.cur()
+            if r is None: return messagebox.showinfo("Not covered", "Pick a record on the left to copy.", parent=top)
+            ids = list(state["ids"]); nxt = ids.index(sel[0]) + 1
+            nk = state["ids"][ids[nxt]] if nxt < len(ids) else None
+            self.patch_for_npc(r, k, state["miss"][k]); fill(keep=nk); top.lift()      # next missing NPC is selected
+
+        def clear():
+            self.cov_focus = None; self.apply_filter(); info.config(text="")
+
+        tree.bind("<<TreeviewSelect>>", pick)
+        cand.bind("<<TreeviewSelect>>", pick_cand); cand.bind("<Double-Button-1>", lambda e: make())
+        for t, c, acc in (("Make patch record", make, True), ("Clear highlight", clear, False), ("Refresh", lambda: fill(), False)):
+            btn(row, t, c, accent=acc).pack(side="left", padx=(0, 6))
+        top.protocol("WM_DELETE_WINDOW", lambda: (clear(), top.destroy()))
+        fill()
+        self._cov = dict(tree=tree, cand=cand, state=state, make=make, fill=fill, info=info)
+        return top
+
+    def patch_file(self, label):
+        """The patch JSON for a mod (created if needed) -> NpcFile, or None if no patch folder was picked."""
+        pd = self.patch_dir.get()
+        if not pd:
+            pd = filedialog.askdirectory(title="Write your patch JSON into which folder? (it becomes a FlatReplacements folder)")
+            if not pd: return None
+            self.patch_dir.set(pd); self.save_cfg()
+        name = f"Patch_{re.sub(r'[^\w.-]', '_', label)}.json"; path = Path(pd) / name
+        pf = next((x for x in self.files if Path(x.path) == path), None)
+        if pf is None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists(): path.write_text("[\n]\n", encoding="utf-8")
+            pf = N.NpcFile(path); pf.source = "Patch"; self.files.append(pf)
+            if "Patch" not in getattr(self, "view_names", []): self.view_names = getattr(self, "view_names", ["All"]) + ["Patch"]; self.view_cb.config(values=self.view_names)
+        return pf
+
+    def patch_for_npc(self, r, k, m):
+        """Copy record r into Patch_<mod>.json so it replaces NPC k=(archive, record, buildingType) where the report found it."""
+        a, rec, b = k
+        mods = sorted(x for x in m["mods"] if x not in ("-", "vanilla"))
+        pf = self.patch_file(mods[0] if len(mods) == 1 else ("Vanilla" if not mods else "Mods"))
+        if pf is None: return
+        nr = json.loads(json.dumps(r))
+        nr["TextureArchive"], nr["TextureRecord"] = a, rec
+        if nr.get("BuildingType") not in (None, -1) and nr.get("BuildingType") != b: nr["BuildingType"] = b
+        regs = nr.get("Regions")
+        if isinstance(regs, list) and regs and -1 not in regs:
+            nr["Regions"] = sorted(set(regs) | set(m["regs"]))
+        try: qmin, qmax = int(nr.get("QualityMin", 1)), int(nr.get("QualityMax", 20))
+        except Exception: qmin, qmax = 1, 20
+        qs = [key[3] for key in m["keys"]]
+        if qs and (min(qs) < qmin or max(qs) > qmax):
+            nr["QualityMin"], nr["QualityMax"] = min(qmin, min(qs)), max(qmax, max(qs))
+        if "Replacement" in nr: nr["Replacement"] = N.replacement_label(nr)
+        fi = self.files.index(pf)
+        self.snap(fi=fi); pf.records.append(nr); pf.dirty = True
+        self.fill_files(); self.select_file(fi); self.select_rec(len(pf.records) - 1)
+        self.say(f"Added to {pf.name}: {a}_{rec} -> {nr.get('ReplaceTextureArchive')}_{nr.get('ReplaceTextureRecord')} "
+                 f"({nr.get('Description') or ''}). Not saved yet (Ctrl+S); Ctrl+Z undoes.")
 
     def filter_active(self):
         F = getattr(self, "flt", None)
+        if getattr(self, "cov_focus", None): return True
         return bool(F) and (F["region"].get() != self.ANY_REGION or F["bt"].get() != self.ANY_BT
                             or F["fac"].get() != self.ANY_FAC or F["text"].get().strip() != ""
                             or (F["report"].get() and bool(getattr(self, "report", None))))
 
     def rec_matches(self, r):
+        fo = getattr(self, "cov_focus", None)
+        if fo: return (r.get("TextureArchive"), r.get("TextureRecord")) in fo["want"]     # Not covered: records to copy from
         F = self.flt; exact = F["exact"].get()
         reg = F["region"].get()
         if reg != self.ANY_REGION and reg in D.REGIONS:
