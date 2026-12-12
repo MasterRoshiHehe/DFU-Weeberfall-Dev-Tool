@@ -1726,6 +1726,19 @@ class Editor:
         for k in ("orig", "repl"):
             for part in ("flat", "portrait"):
                 self.cv.tag_bind(self.views[k][part].item, "<Double-Button-1>", lambda e, k=k, p=part: self.edit_image(k, p))
+        # zoom: wheel over either sprite; right-click a sprite = back to fit
+        self.cv.bind("<MouseWheel>", lambda e: self.wheel_zoom(e, 1 if e.delta > 0 else -1), add="+")
+        self.cv.bind("<Button-4>", lambda e: self.wheel_zoom(e, 1), add="+")
+        self.cv.bind("<Button-5>", lambda e: self.wheel_zoom(e, -1), add="+")
+        for k in ("orig", "repl"):
+            self.cv.tag_bind(self.views[k]["flat"].item, "<Button-3>", lambda e: self.set_zoom(1.0))
+        # drag the replacement sprite up/down to resize it (keeps its width:height); writes Width/Height on release
+        it = self.views["repl"]["flat"].item
+        self.cv.tag_bind(it, "<ButtonPress-1>", self.drag_start)
+        self.cv.tag_bind(it, "<B1-Motion>", self.drag_move)
+        self.cv.tag_bind(it, "<ButtonRelease-1>", self.drag_end)
+        self.cv.tag_bind(it, "<Enter>", lambda e: self.cv.config(cursor="sb_v_double_arrow"))
+        self.cv.tag_bind(it, "<Leave>", lambda e: self.cv.config(cursor=""))
         self._watch = {}; self._watch_until = 0
 
     def shown_paths(self, k, part):
@@ -1773,6 +1786,49 @@ class Editor:
             self.refresh_preview(); self.say("Reloaded the edited image.")
         if time.time() < self._watch_until: self.cv.after(1000, self.check_watch)
         else: self._watch = {}; self._watch_until = 0
+
+    # ---------- zoom + drag-resize in the previews
+    def over_sprites(self, x, y):
+        for k in ("orig", "repl"):
+            fx, foot, fw, fh = self.views[k]["flat"].box
+            if abs(x - fx) <= fw / 2 and 0 <= y <= foot + 30: return True
+        return False
+
+    def wheel_zoom(self, e, d):
+        if self.cv.itemcget(self.views["repl"]["flat"].item, "state") == "hidden": return
+        if not self.over_sprites(self.cv.canvasx(e.x), self.cv.canvasy(e.y)): return
+        self.set_zoom(getattr(self, "zoom", 1.0) * (1.15 if d > 0 else 1 / 1.15))
+
+    def set_zoom(self, z):
+        self.zoom = z; self.fit_world()
+        zm = getattr(self, "_zmax", 1.0)
+        self.say(f"Zoom {self.zoom:.2f}x" + (" (original NPC fills the box)" if self.zoom >= zm - 1e-6 and zm > 1 else "")
+                 + ". Wheel over a sprite to zoom, right-click a sprite to fit.")
+
+    def drag_start(self, e):
+        P = self.views["repl"]["flat"]
+        self._drag = dict(y=e.y, world=P.world, moved=False) if P.world and P.ppu and self.cur() is not None else None
+
+    def drag_move(self, e):
+        d = getattr(self, "_drag", None)
+        if not d: return
+        P = self.views["repl"]["flat"]; w0, h0 = d["world"]
+        dy = d["y"] - e.y
+        if not d["moved"] and abs(dy) < 3: return
+        d["moved"] = True
+        h = max(0.05, h0 + dy / P.ppu); f = h / h0
+        P.world = (w0 * f, h); P._cache = {}; P._last = None; P.draw(force=True)
+        sx, sy = getattr(self, "_xml_scale", {}).get("repl", (1.0, 1.0))
+        self.say(f"In game {w0 * f:.2f} x {h:.2f} -> Width {w0 * f / (sx or 1):.3g}, Height {h / (sy or 1):.3g} (release to set)")
+
+    def drag_end(self, e):
+        d = getattr(self, "_drag", None); self._drag = None
+        if not d or not d["moved"]: return
+        P = self.views["repl"]["flat"]; w, h = P.world
+        sx, sy = getattr(self, "_xml_scale", {}).get("repl", (1.0, 1.0))
+        for key, val in (("Width", round(w / (sx or 1), 3)), ("Height", round(h / (sy or 1), 3))):
+            wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
+        self.say(f"Width/Height set to {self.w['Width']['var'].get()} x {self.w['Height']['var'].get()} (not saved yet).")
 
     # ---------- previews
     def flat(self, archive, record, modded):
@@ -1837,6 +1893,7 @@ class Editor:
         if k == "repl" and not sc and (ta, tr) != (a, rec):
             sc = xml(ta, tr); note = " of original" if sc else ""
         sx, sy = sc or (1.0, 1.0)
+        self._xml_scale = getattr(self, "_xml_scale", {}); self._xml_scale[k] = (sx, sy)
         xs = f" x XML{note} {sx:g}/{sy:g}" if sc else ""
         num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
         if k == "repl":
@@ -1867,6 +1924,11 @@ class Editor:
             _, foot, bw, bh = p.box; q = bh / self.VIEW_UNITS
             if p.world: q = min(q, (foot - 4) / p.world[1], bw / p.world[0])
             ppu = q if ppu is None else min(ppu, q)
+        # zoom (mouse wheel over a sprite): 1 = fit everything; the most zoom makes the original NPC fill its box
+        o = self.views["orig"]["flat"]
+        zmax = max(1.0, (o.box[3] / o.world[1]) / ppu) if (o.world and ppu) else 1.0
+        self.zoom = min(max(1.0, getattr(self, "zoom", 1.0)), zmax); self._zmax = zmax
+        ppu *= self.zoom
         for p in boxes:
             p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
 
