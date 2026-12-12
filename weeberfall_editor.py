@@ -457,7 +457,7 @@ class Editor:
         self.style()
         self.build_left(); self.build_mid(); self.build_right()
         self.panels = [self.left, self.mid, self.right]
-        self.setup_dnd()
+        self.setup_dnd(); self.bind_edit()
         self.cv.after(200, self.tick)
 
     # ---------- layout pieces
@@ -1212,6 +1212,59 @@ class Editor:
         tex = self.weeb_textures()
         if tex: self.write_frames(tex, f"{ra:03d}_{rr}", pngs, f"Sprite {ra}_{rr}")
 
+    # ---------- double-click a sprite/portrait: open the shown frame in the default image editor, reload when saved
+    def bind_edit(self):
+        for k in ("orig", "repl"):
+            for part in ("flat", "portrait"):
+                self.cv.tag_bind(self.views[k][part].item, "<Double-Button-1>", lambda e, k=k, p=part: self.edit_image(k, p))
+        self._watch = {}; self._watch_until = 0
+
+    def shown_paths(self, k, part):
+        v = self.views[k]
+        if part == "flat":
+            a, rec, modded = v.get("flat_src", (None, None, False))
+            return self.index.flat_frames(a, rec) if (a is not None and rec is not None and modded) else []
+        rec = v.get("rec")
+        if rec is None: return []
+        low, mood = self.low.get(), self.mood.get()
+        for suffix in (["_Low" + mood, "_Low", mood, ""] if low else [mood, ""]):
+            for cif in D.CIF_CANDIDATES:
+                paths = self.index.frames(f"{cif}_{rec}{suffix}")
+                if paths: return paths
+        return []
+
+    def edit_image(self, k, part):
+        paths = self.shown_paths(k, part)
+        if not paths:
+            return self.say("No loose PNG for that one (vanilla graphics from arena2 can't be edited here).")
+        P = self.views[k][part]
+        i = int((time.perf_counter() - P.t0) / P.ft) % len(paths) if P.frames and P.ft else 0
+        path = paths[min(i, len(paths) - 1)]
+        try:
+            if hasattr(os, "startfile"): os.startfile(str(path))
+            else:
+                import subprocess; subprocess.Popen(["xdg-open", str(path)])
+        except Exception as ex:
+            return messagebox.showerror("Open image", f"Could not open {path}:\n{ex}")
+        for p in paths:
+            try: self._watch[str(p)] = Path(p).stat().st_mtime
+            except OSError: pass
+        start = not self._watch_until or time.time() > self._watch_until
+        self._watch_until = time.time() + 1800
+        self.say(f"Opened {Path(path).name} (frame {i}). The preview reloads when you save it.")
+        if start: self.cv.after(1000, self.check_watch)
+
+    def check_watch(self):
+        changed = False
+        for p, m in list(self._watch.items()):
+            try: n = Path(p).stat().st_mtime
+            except OSError: continue
+            if n != m: self._watch[p] = n; changed = True
+        if changed:
+            self.refresh_preview(); self.say("Reloaded the edited image.")
+        if time.time() < self._watch_until: self.cv.after(1000, self.check_watch)
+        else: self._watch = {}; self._watch_until = 0
+
     # ---------- previews
     def flat(self, archive, record, modded):
         if modded:
@@ -1235,7 +1288,7 @@ class Editor:
         ta, tr, ra, rr, fp = gi("TextureArchive"), gi("TextureRecord"), gi("ReplaceTextureArchive"), gi("ReplaceTextureRecord"), gi("FlatPortrait")
         weeb = self.orig_src.get() == "weeb"
         for k, (a, rec, modded) in (("orig", (ta, tr, weeb)), ("repl", (ra, rr, True))):
-            v = self.views[k]
+            v = self.views[k]; v["flat_src"] = (a, rec, modded)
             if a is None or rec is None:
                 v["flat"].set([], 1, "no archive/record"); v["finfo"].config(text=""); continue
             frames, src = self.flat(a, rec, modded); fps = D.flat_fps(a, rec)

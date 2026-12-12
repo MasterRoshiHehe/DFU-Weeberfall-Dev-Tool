@@ -2,7 +2,7 @@
 
 Ideas from Glarthon. Not built yet: wait until the current version has been tested and they say go.
 
-- [ ] Double-click a sprite or portrait to open it in the default image editor; the GUI reloads it when the file is saved.
+- [x] Double-click a sprite or portrait to open it in the default image editor; the GUI reloads it when the file is saved.
 - [ ] Drag PNGs from Explorer into a "Replacer" slot to start a new record.
 - [ ] Auto-pair sprites and portraits by the naming rule: sprite `69xxx_R-F.png` <-> portrait `TFAC00I0.RCI_{69xxx*100+R}-0.png` in CifRci (reserved banks: 69000+ PNG archives, 6900000+ portrait IDs).
 - [ ] Open an existing .dfmod (e.g. Weeberfall's) directly: unpack to a chosen workspace folder, edit, save back into the .dfmod. Parts only Unity can build (DLLs, prefabs) stay untouched.
