@@ -905,10 +905,14 @@ class Editor:
         rows = self.report_rows(r)
         rep_line = ""
         if rows is not None:
-            regs = sorted({D.REGIONS[g] for g, *_ in rows if 0 <= g < len(D.REGIONS)})
-            n = sum(x[5] for x in rows)
+            game = [x for x in rows if x[8] == "game"]; van = [x for x in rows if x[8] == "vanilla"]
+            regs = sorted({D.REGIONS[x[0]] for x in game if 0 <= x[0] < len(D.REGIONS)})
+            n = sum(x[5] for x in game)
+            mods = sorted({x[7] for x in game if x[7]})
             rep_line = (f"In game: NPC {r.get('TextureArchive')}_{r.get('TextureRecord')} is placed {n}x in {len(regs)} region(s)"
-                        + (f": {', '.join(regs[:6])}{' ...' if len(regs) > 6 else ''}" if regs else " (not found in any interior)"))
+                        + (f": {', '.join(regs[:6])}{' ...' if len(regs) > 6 else ''}" if regs else " (not found in any interior)")
+                        + (f"; vanilla {sum(x[5] for x in van)}x" if self.report.get("vanilla") else "")
+                        + (f"; in interiors from {', '.join(mods[:4])}{' ...' if len(mods) > 4 else ''}" if mods else ""))
         return "\n".join([rep_line] * bool(rep_line) + [("Error: " if l == "error" else "") + m + ("" if k in self.w or k is None else "") for l, k, m in iss])
 
     def mark_fields(self, r):
@@ -1419,7 +1423,7 @@ class Editor:
     def build_filter(self, f):
         self.flt = dict(region=tk.StringVar(value=self.ANY_REGION), bt=tk.StringVar(value=self.ANY_BT),
                         fac=tk.StringVar(value=self.ANY_FAC), text=tk.StringVar(), exact=tk.BooleanVar(value=False),
-                        report=tk.BooleanVar(value=False))
+                        report=tk.BooleanVar(value=False), src=tk.StringVar(value=self.SRC_GAME))
         box = tk.Frame(f, bg=PANEL); box.pack(fill="x", pady=(6, 0))
         hl = tk.Frame(box, bg=PANEL); hl.grid(row=0, column=0, sticky="w")
         olab(hl, "Filter").pack(side="left")
@@ -1439,8 +1443,17 @@ class Editor:
         btn(rowt, "X", self.clear_filter).pack(side="right", padx=(2, 0)); ent.pack(side="left", fill="x", expand=True, ipady=1)
         Tip(box.grid_slaves(row=0, column=1)[0], lambda e: "Leave out records that match only because they allow any region / building / faction")
         Tip(ent, lambda e: "Text search in every value of a record (description, numbers, labels...)")
+        self.flt_src = ttk.Combobox(box, textvariable=self.flt["src"], values=self.src_values(), height=20,
+                                    style="Stone.TCombobox", width=16, state="disabled")
+        self.flt_src.grid(row=3, column=0, sticky="ew", pady=1, padx=(0, 2))
+        cov = btn(box, "Not covered", self.uncovered_dialog); cov.grid(row=3, column=1, sticky="ew", pady=1)
+        Tip(self.flt_src, lambda e: "Which interiors the game report filter uses: as loaded in your game (with interior mods), vanilla "
+                                    "(no world data mods), vanilla or game (both), only buildings changed by mods, or one mod's buildings. "
+                                    "Needs a report from Weeberfall Report 2.")
+        Tip(cov, lambda e: "List the NPCs that the game report places in interiors (using Source + Region / Building / Faction) "
+                           "which no Weeberfall record replaces there, so a patch can cover both vanilla and modded interiors.")
         box.columnconfigure(0, weight=1); box.columnconfigure(1, weight=1)
-        for k in ("region", "bt", "fac", "text"): self.flt[k].trace_add("write", lambda *a: self.apply_filter_soon())
+        for k in ("region", "bt", "fac", "text", "src"): self.flt[k].trace_add("write", lambda *a: self.apply_filter_soon())
 
     REPORT_DEFAULT = os.path.join(os.environ.get("USERPROFILE", str(Path.home())), "AppData", "LocalLow", "Daggerfall Workshop",
                                   "Daggerfall Unity", "WeeberfallReport.json")
@@ -1452,16 +1465,41 @@ class Editor:
                     "load order, open the console and run weeb_report. Ticking this loads WeeberfallReport.json; then Region / "
                     "Building / Faction only keep records whose original NPC really appears there in your game.")
         return (f"Report {R['date']} ({R['locations']} locations, {len(R['load'])} mods: " + ", ".join(R['load'][:8])
-                + (" ..." if len(R['load']) > 8 else "") + "). Run weeb_report again after changing the load order.")
+                + (" ..." if len(R['load']) > 8 else "") + "). "
+                + ("" if R.get("vanilla") else "No vanilla data in this report (old mod version). ")
+                + (f"Vanilla pass failed: {R['verr']}. " if R.get("verr") else "")
+                + "Run weeb_report again after changing the load order.")
+
+    SRC_GAME, SRC_VAN, SRC_BOTH, SRC_MODDED = "Game (as loaded)", "Vanilla", "Vanilla or game", "Changed by mods"
+
+    def src_values(self):
+        R = getattr(self, "report", None)
+        return [self.SRC_GAME, self.SRC_VAN, self.SRC_BOTH, self.SRC_MODDED] + [f"Mod: {m}" for m in (R["mods"] if R else [])]
 
     def load_report(self, path):
         d = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-        by = {}
-        for row in d.get("rows", []):
-            reg, lt, bt, q, fac, a, rec, n, ex = row
-            by.setdefault((a, rec), []).append((reg, lt, bt, q, fac, n, ex))
-        self.report = dict(by=by, date=d.get("date", "?"), load=d.get("loadOrder", []), locations=d.get("locations", 0), path=str(path))
+        by = {}; mods = set()
+        for kind, key in (("game", "rows"), ("vanilla", "vanillaRows")):
+            for row in d.get(key, []):
+                reg, lt, bt, q, fac, a, rec, n, ex = row[:9]
+                m = row[9] if len(row) > 9 else ""
+                if m: mods.add(m)
+                by.setdefault((a, rec), []).append((reg, lt, bt, q, fac, n, ex, m, kind))
+        self.report = dict(by=by, date=d.get("date", "?"), load=d.get("loadOrder", []), locations=d.get("locations", 0), path=str(path),
+                           mods=sorted(mods, key=str.lower), vanilla="vanillaRows" in d, verr=d.get("vanillaError"))
         self._iss_cache = {}
+        if hasattr(self, "flt_src"):
+            self.flt_src.config(values=self.src_values(), state="readonly")
+            if self.flt["src"].get() not in self.src_values(): self.flt["src"].set(self.SRC_GAME)
+
+    def src_ok(self, row):
+        m, kind = row[7], row[8]; s = self.flt["src"].get()
+        if s == self.SRC_VAN: return kind == "vanilla"
+        if s == self.SRC_BOTH: return True
+        if kind != "game": return False
+        if s == self.SRC_MODDED: return bool(m)
+        if s.startswith("Mod: "): return m == s[5:]
+        return True
 
     def toggle_report(self):
         if self.flt["report"].get() and not getattr(self, "report", None):
@@ -1485,22 +1523,66 @@ class Editor:
         """Original NPC appears (per the report) where the filter asks AND where this record's own conditions allow."""
         F = self.flt; rows = self.report_rows(r)
         if rows is None: return True
-        reg = D.REGIONS.index(F["region"].get()) if F["region"].get() in D.REGIONS else None
-        bt = D.parse_label(F["bt"].get()) if F["bt"].get() != self.ANY_BT else None
-        fac = D.parse_label(F["fac"].get()) if F["fac"].get() != self.ANY_FAC else None
-        regs = r.get("Regions") if isinstance(r.get("Regions"), list) and r.get("Regions") and -1 not in r.get("Regions") else None
-        rbt = r.get("BuildingType"); rbt = None if rbt in (None, -1) else rbt
+        return any(self.row_wanted(row) and self.row_covered(r, row) for row in rows)
+
+    def row_wanted(self, row):
+        """Report row passes the left filter (source, region, building type, faction)."""
+        F = self.flt; g, lt, b, q, f = row[:5]
+        if not self.src_ok(row): return False
+        if F["region"].get() in D.REGIONS and g != D.REGIONS.index(F["region"].get()): return False
+        if F["bt"].get() != self.ANY_BT and b != D.parse_label(F["bt"].get()): return False
+        if F["fac"].get() != self.ANY_FAC and f != D.parse_label(F["fac"].get()): return False
+        return True
+
+    @staticmethod
+    def row_covered(r, row):
+        """This record's own conditions (Regions, BuildingType, Quality) allow the place in a report row."""
+        g, lt, b, q = row[:4]
+        regs = r.get("Regions")
+        if isinstance(regs, list) and regs and -1 not in regs and g not in regs: return False
+        rbt = r.get("BuildingType")
+        if rbt not in (None, -1) and b != rbt: return False
         try: qmin, qmax = int(r.get("QualityMin", 1)), int(r.get("QualityMax", 20))
         except Exception: qmin, qmax = 1, 20
-        for (g, lt, b, q, f, n, ex) in rows:
-            if reg is not None and g != reg: continue
-            if bt is not None and b != bt: continue
-            if fac is not None and f != fac: continue
-            if regs is not None and g not in regs: continue
-            if rbt is not None and b != rbt: continue
-            if not qmin <= q <= qmax: continue
-            return True
-        return False
+        return qmin <= q <= qmax
+
+    def uncovered_dialog(self):
+        R = getattr(self, "report", None)
+        if not R:
+            self.flt["report"].set(True); self.toggle_report(); R = getattr(self, "report", None)
+            if not R: return
+        if self.flt["src"].get() in (self.SRC_VAN, self.SRC_BOTH) and not R["vanilla"]:
+            return messagebox.showinfo("Not covered", "This report has no vanilla data. Install the new Weeberfall Report mod and run weeb_report again.")
+        own = {}
+        for f in self.files:
+            if getattr(f, "source", None): continue
+            for r in f.records:
+                own.setdefault((r.get("TextureArchive"), r.get("TextureRecord")), []).append(r)
+        miss = {}
+        for (a, rec), rows in R["by"].items():
+            for row in rows:
+                if not self.row_wanted(row): continue
+                if any(self.row_covered(r, row) for r in own.get((a, rec), [])): continue
+                k = (a, rec, row[2]); e = miss.setdefault(k, [0, set(), set(), set()])
+                e[0] += row[5]; e[1].update(row[6]); e[2].add(row[7] or ("vanilla" if row[8] == "vanilla" else "-"))
+                if 0 <= row[0] < len(D.REGIONS): e[3].add(D.REGIONS[row[0]])
+        lines = []
+        for (a, rec, b), (n, ex, ms, regs) in sorted(miss.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
+            has = "  (has records, conditions don't reach)" if (a, rec) in own else ""
+            lines.append(f"{a}_{rec}  in {D.label(D.BUILDING_TYPES, b)}: {n}x, {len(regs)} region(s)"
+                         f"  [{', '.join(sorted(m for m in ms if m != '-')) or 'game'}]{has}")
+            lines.append(f"      e.g. {', '.join(sorted(ex)[:4])}")
+        F = self.flt
+        head = (f"Source: {F['src'].get()}" + "".join(f", {F[k].get()}" for k, a in (("region", self.ANY_REGION), ("bt", self.ANY_BT), ("fac", self.ANY_FAC))
+                                                     if F[k].get() != a)
+                + f".  {len(miss)} NPC/building combinations have no Weeberfall record that replaces them there"
+                + " (checked: TextureArchive/Record, Regions, BuildingType, Quality; [..] = mod that changed the interior).")
+        top = tk.Toplevel(self.cv); top.title("Not covered"); top.configure(bg=PANEL); top.geometry("760x520")
+        tk.Label(top, text=head, bg=PANEL, fg=FG, wraplength=730, justify="left").pack(fill="x", padx=8, pady=6)
+        fr = tk.Frame(top, bg=PANEL); fr.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        sb = tk.Scrollbar(fr); sb.pack(side="right", fill="y")
+        t = tk.Text(fr, bg=BG, fg=FG, wrap="none", yscrollcommand=sb.set); t.pack(fill="both", expand=True); sb.config(command=t.yview)
+        t.insert("end", "\n".join(lines) or "Everything is covered."); t.config(state="disabled")
 
     def filter_active(self):
         F = getattr(self, "flt", None)

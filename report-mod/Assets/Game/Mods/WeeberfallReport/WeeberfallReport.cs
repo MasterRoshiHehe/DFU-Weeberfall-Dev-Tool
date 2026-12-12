@@ -3,6 +3,9 @@
 // in the current load order are applied: RMB block overrides, building replacements) and writes
 // <persistent data>/WeeberfallReport.json: the load order plus, aggregated, which interior NPC flats (archive/record)
 // appear in which region / location type / building type / quality / building faction, and how often.
+// Report 2: every row also names the mod whose WorldData (building / block / location override) made that interior
+// ("" = untouched), and a second pass with asset injection off lists the same for vanilla ("vanillaRows"), so a
+// patch can be checked against both the vanilla and the modded interiors. Variants are not followed.
 // MIT licence (see the repository). Written against DFU 1.1.1.
 using System;
 using System.Collections.Generic;
@@ -15,6 +18,7 @@ using DaggerfallWorkshop;
 using DaggerfallWorkshop.Game;
 using DaggerfallWorkshop.Game.Utility.ModSupport;
 using DaggerfallWorkshop.Utility;
+using DaggerfallWorkshop.Utility.AssetInjection;
 using Wenzil.Console;
 
 namespace WeeberfallReport
@@ -36,11 +40,12 @@ namespace WeeberfallReport
         struct Key
         {
             public int Region, LocType, BldType, Quality, Faction, Archive, Record;
-            public override int GetHashCode() { return ((((Region * 31 + LocType) * 31 + BldType) * 31 + Quality) * 131 + Faction) * 1031 + Archive * 257 + Record; }
+            public string Mod;
+            public override int GetHashCode() { return (((((Region * 31 + LocType) * 31 + BldType) * 31 + Quality) * 131 + Faction) * 1031 + Archive * 257 + Record) ^ (Mod ?? "").GetHashCode(); }
             public override bool Equals(object o)
             {
                 if (!(o is Key)) return false; var k = (Key)o;
-                return k.Region == Region && k.LocType == LocType && k.BldType == BldType && k.Quality == Quality && k.Faction == Faction && k.Archive == Archive && k.Record == Record;
+                return k.Region == Region && k.LocType == LocType && k.BldType == BldType && k.Quality == Quality && k.Faction == Faction && k.Archive == Archive && k.Record == Record && (k.Mod ?? "") == (Mod ?? "");
             }
         }
 
@@ -59,6 +64,86 @@ namespace WeeberfallReport
             return sb.ToString();
         }
 
+        // Which enabled mod (highest priority first) or loose WorldData file provides a world data override file; null = none.
+        static Dictionary<string, string> provider = new Dictionary<string, string>();
+        static string Provider(string file)
+        {
+            string p;
+            if (provider.TryGetValue(file, out p)) return p;
+            p = null;
+            if (!string.IsNullOrEmpty(WorldDataReplacement.WorldDataPath) && File.Exists(Path.Combine(WorldDataReplacement.WorldDataPath, file)))
+                p = "StreamingAssets/WorldData";
+            else if (ModManager.Instance != null)
+            {
+                Mod[] mods = ModManager.Instance.GetAllMods(true);
+                for (int i = mods.Length - 1; i >= 0 && p == null; i--)
+                    if (mods[i].Enabled && mods[i].AssetBundle != null && mods[i].AssetBundle.Contains(file)) p = mods[i].Title;
+            }
+            provider[file] = p;
+            return p;
+        }
+
+        static void Add(Dictionary<Key, Val> data, int r, DFLocation loc, DFLocation.BuildingData bd, DFBlock.RmbSubRecord sub, string modName)
+        {
+            var flats = sub.Interior.BlockFlatObjectRecords;
+            if (flats == null) return;
+            foreach (var fl in flats)
+            {
+                if (!RDBLayout.IsNPCFlat(fl.TextureArchive)) continue;
+                var k = new Key { Region = r, LocType = (int)loc.MapTableData.LocationType, BldType = (int)bd.BuildingType,
+                                  Quality = bd.Quality, Faction = bd.FactionId, Archive = fl.TextureArchive, Record = fl.TextureRecord, Mod = modName ?? "" };
+                Val v;
+                if (!data.TryGetValue(k, out v)) data[k] = v = new Val();
+                v.Count++;
+                if (v.Examples.Count < 3 && !v.Examples.Contains(loc.Name)) v.Examples.Add(loc.Name);
+            }
+        }
+
+        class Pool { public DFLocation.BuildingData Data; public bool Used; }
+
+        // Vanilla pass: own MAPS.BSA / BLOCKS.BSA readers with asset injection off, then the same named-building merge as
+        // RMBLayout.GetLocationBuildingData (minus the replacement data).
+        static int Vanilla(Dictionary<Key, Val> data, string arena2, int only)
+        {
+            int locations = 0;
+            var maps = new MapsFile(Path.Combine(arena2, MapsFile.Filename), FileUsage.UseMemory, true);
+            var blocksFile = new BlocksFile(Path.Combine(arena2, BlocksFile.Filename), FileUsage.UseMemory, true);
+            for (int r = 0; r < maps.RegionCount; r++)
+            {
+                if (only >= 0 && r != only) continue;
+                DFRegion region = maps.GetRegion(r);
+                for (int l = 0; l < region.LocationCount; l++)
+                {
+                    DFLocation loc;
+                    try { loc = maps.GetLocation(r, l); } catch (Exception) { continue; }
+                    if (!loc.Loaded) continue;
+                    locations++;
+                    var pool = new List<Pool>();
+                    for (int i = 0; i < loc.Exterior.BuildingCount; i++)
+                        if (RMBLayout.IsNamedBuilding(loc.Exterior.Buildings[i].BuildingType)) pool.Add(new Pool { Data = loc.Exterior.Buildings[i] });
+                    for (int y = 0; y < loc.Exterior.ExteriorData.Height; y++)
+                        for (int x = 0; x < loc.Exterior.ExteriorData.Width; x++)
+                        {
+                            DFBlock block = blocksFile.GetBlock(blocksFile.CheckName(maps.GetRmbBlockName(loc, x, y)));
+                            if (block.RmbBlock.SubRecords == null) continue;
+                            for (int i = 0; i < block.RmbBlock.SubRecords.Length; i++)
+                            {
+                                DFLocation.BuildingData bd = block.RmbBlock.FldHeader.BuildingDataList[i];
+                                if (RMBLayout.IsNamedBuilding(bd.BuildingType))
+                                {
+                                    Pool item = pool.Find(p => !p.Used && p.Data.BuildingType == bd.BuildingType);
+                                    if (item != null) { item.Used = true; bd.FactionId = item.Data.FactionId; bd.Quality = item.Data.Quality; }
+                                    if (block.RmbBlock.FldHeader.OtherNames != null && block.RmbBlock.FldHeader.OtherNames[i] == "KRAVE01.HS2")
+                                    { bd.BuildingType = DFLocation.BuildingTypes.GuildHall; bd.FactionId = 414; }
+                                }
+                                Add(data, r, loc, bd, block.RmbBlock.SubRecords[i], "");
+                            }
+                        }
+                }
+            }
+            return locations;
+        }
+
         static string Run(params string[] args)
         {
             var dfu = DaggerfallUnity.Instance;
@@ -68,6 +153,7 @@ namespace WeeberfallReport
             if (args != null && args.Length > 0) int.TryParse(args[0], out only);
             var data = new Dictionary<Key, Val>();
             int locations = 0, failed = 0;
+            provider.Clear();
             for (int r = 0; r < cr.MapFileReader.RegionCount; r++)
             {
                 if (only >= 0 && r != only) continue;
@@ -80,28 +166,26 @@ namespace WeeberfallReport
                     DFBlock[] blocks;
                     try { blocks = RMBLayout.GetLocationBuildingData(loc); }
                     catch (Exception) { failed++; continue; }
+                    string locMod = Provider(WorldDataReplacement.GetDFLocationReplacementFilename(r, l));
                     foreach (DFBlock block in blocks)
                     {
                         if (block.RmbBlock.SubRecords == null) continue;
+                        string blockMod = Provider(WorldDataReplacement.GetDFBlockReplacementFilename(block.Name));
                         for (int i = 0; i < block.RmbBlock.SubRecords.Length; i++)
                         {
-                            var bd = block.RmbBlock.FldHeader.BuildingDataList[i];
-                            var flats = block.RmbBlock.SubRecords[i].Interior.BlockFlatObjectRecords;
-                            if (flats == null) continue;
-                            foreach (var fl in flats)
-                            {
-                                if (!RDBLayout.IsNPCFlat(fl.TextureArchive)) continue;
-                                var k = new Key { Region = r, LocType = (int)loc.MapTableData.LocationType, BldType = (int)bd.BuildingType,
-                                                  Quality = bd.Quality, Faction = bd.FactionId, Archive = fl.TextureArchive, Record = fl.TextureRecord };
-                                Val v;
-                                if (!data.TryGetValue(k, out v)) data[k] = v = new Val();
-                                v.Count++;
-                                if (v.Examples.Count < 3 && !v.Examples.Contains(loc.Name)) v.Examples.Add(loc.Name);
-                            }
+                            string m = Provider(WorldDataReplacement.GetBuildingReplacementFilename(block.Name, block.Index, i)) ?? blockMod ?? locMod;
+                            Add(data, r, loc, block.RmbBlock.FldHeader.BuildingDataList[i], block.RmbBlock.SubRecords[i], m);
                         }
                     }
                 }
             }
+
+            var vanilla = new Dictionary<Key, Val>();
+            int vanillaLocations = 0; string vanillaError = null;
+            bool injection = DaggerfallUnity.Settings.AssetInjection;
+            try { DaggerfallUnity.Settings.AssetInjection = false; vanillaLocations = Vanilla(vanilla, dfu.Arena2Path, only); }
+            catch (Exception e) { vanillaError = e.Message; }
+            finally { DaggerfallUnity.Settings.AssetInjection = injection; }
 
             var sb = new StringBuilder();
             sb.Append("{\n\"tool\": \"WeeberfallReport 1\",\n\"date\": \"").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append("\",\n");
@@ -114,21 +198,29 @@ namespace WeeberfallReport
                     sb.Append(first ? "" : ", ").Append('"').Append(Esc(m.Title)).Append('"'); first = false;
                 }
             sb.Append("],\n\"locations\": ").Append(locations).Append(",\n\"failed\": ").Append(failed).Append(",\n");
-            sb.Append("\"fields\": [\"region\", \"locationType\", \"buildingType\", \"quality\", \"faction\", \"archive\", \"record\", \"count\", \"examples\"],\n\"rows\": [\n");
-            first = true;
+            sb.Append("\"vanillaLocations\": ").Append(vanillaLocations).Append(",\n");
+            if (vanillaError != null) sb.Append("\"vanillaError\": \"").Append(Esc(vanillaError)).Append("\",\n");
+            sb.Append("\"fields\": [\"region\", \"locationType\", \"buildingType\", \"quality\", \"faction\", \"archive\", \"record\", \"count\", \"examples\", \"mod\"],\n");
+            sb.Append("\"rows\": ["); Rows(sb, data); sb.Append("],\n\"vanillaRows\": ["); Rows(sb, vanilla); sb.Append("]\n}\n");
+            string path = Path.Combine(Application.persistentDataPath, "WeeberfallReport.json");
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            return string.Format("Wrote {0} rows from {1} locations ({2} failed), {3} vanilla rows{4} to {5}", data.Count, locations, failed,
+                                 vanilla.Count, vanillaError != null ? " (vanilla pass failed: " + vanillaError + ")" : "", path);
+        }
+
+        static void Rows(StringBuilder sb, Dictionary<Key, Val> data)
+        {
+            bool first = true;
             foreach (var kv in data)
             {
                 var k = kv.Key; var v = kv.Value;
-                sb.Append(first ? "" : ",\n").Append('[').Append(k.Region).Append(',').Append(k.LocType).Append(',').Append(k.BldType).Append(',')
+                sb.Append(first ? "\n" : ",\n").Append('[').Append(k.Region).Append(',').Append(k.LocType).Append(',').Append(k.BldType).Append(',')
                   .Append(k.Quality).Append(',').Append(k.Faction).Append(',').Append(k.Archive).Append(',').Append(k.Record).Append(',').Append(v.Count).Append(",[");
                 for (int e = 0; e < v.Examples.Count; e++) sb.Append(e > 0 ? "," : "").Append('"').Append(Esc(v.Examples[e])).Append('"');
-                sb.Append("]]");
+                sb.Append("],\"").Append(Esc(k.Mod)).Append("\"]");
                 first = false;
             }
-            sb.Append("\n]\n}\n");
-            string path = Path.Combine(Application.persistentDataPath, "WeeberfallReport.json");
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
-            return string.Format("Wrote {0} rows from {1} locations ({2} failed) to {3}", data.Count, locations, failed, path);
+            if (!first) sb.Append('\n');
         }
     }
 }
