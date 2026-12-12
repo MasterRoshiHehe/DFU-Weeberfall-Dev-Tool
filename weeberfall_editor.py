@@ -398,8 +398,9 @@ class CText:
     def cget(self, k): return self._t
 
 
-def play_wav(path):
-    """Plays a WAV without blocking (Windows). Converts float/24-bit to 16-bit first so winsound can play it."""
+def play_wav(path, loop=False):
+    """Plays a WAV without blocking (Windows). Converts float/24-bit to 16-bit first so winsound can play it.
+    winsound plays one sound at a time: a new one stops the previous."""
     try:
         import winsound
     except ImportError:
@@ -409,10 +410,10 @@ def play_wav(path):
         if not path: return
         import dfmod_pack
         ch, rate, pcm = dfmod_pack.read_wav(Path(path), normalize=False)
-        tmp = Path(tempfile.gettempdir()) / "dfmodpacker_preview.wav"
+        tmp = Path(tempfile.gettempdir()) / f"dfmodpacker_preview{'_loop' if loop else ''}.wav"
         with wave.open(str(tmp), "wb") as w:
             w.setnchannels(ch); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm.tobytes())
-        winsound.PlaySound(str(tmp), winsound.SND_FILENAME | winsound.SND_ASYNC)
+        winsound.PlaySound(str(tmp), winsound.SND_FILENAME | winsound.SND_ASYNC | (winsound.SND_LOOP if loop else 0))
     except Exception:
         pass
 
@@ -570,6 +571,11 @@ class Editor:
         OCheck(r4, "Sound", self.sound).pack(side="left", padx=(0, 6))
         btn(r4, "Portrait files…", self.coverage_dialog).pack(side="left")
         cc = OCheck(r4, "Censored", self.censored, command=self.toggle_censored); cc.pack(side="left", padx=(6, 0))
+        r5 = tk.Frame(f, bg=PANEL); r5.pack(anchor="center", pady=(4, 0))
+        self.ss_on = tk.BooleanVar(value=False)
+        sc = OCheck(r5, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.pack(side="left", padx=(0, 6))
+        sb_ = btn(r5, "Sprite sound…", self.ss_dialog); sb_.pack(side="left")
+        for w_ in (sc, sb_): Tip(w_, lambda e: self.ss_tip())
         Tip(cc, lambda e: "Show the censor patch's version of sprites/portraits where it has one (set its folder under Folders…). "
                           "Differences in frame count or PNG size between the two versions are flagged as problems.")
         olab(f, "Original NPC from:").pack(anchor="center", pady=(6, 0))
@@ -864,7 +870,7 @@ class Editor:
         key = json.dumps(r, sort_keys=True, default=str) + f"|{f.archive if f else None}"
         c = self._iss_cache.get(id(r))
         if c and c[0] == key: return c[1]
-        res = N.record_issues(r, f.archive if f else None, self.index, self.res) + self.censor_issues(r) + self.xml_issues(r)
+        res = N.record_issues(r, f.archive if f else None, self.index, self.res) + self.censor_issues(r) + self.xml_issues(r) + self.ss_issues(r)
         self._iss_cache[id(r)] = (key, res); return res
 
     def png_size(self, p):
@@ -972,6 +978,8 @@ class Editor:
     def pick_record(self):
         s = self.rlb.curselection()
         if not s: return
+        if getattr(self, "ss_on", None) is not None and self.ss_on.get() and self.rmap[s[0]] != self.ri:
+            self.ss_on.set(False); play_wav(None)
         self.ri = self.rmap[s[0]]; r = self.cur(); self._loading = True
         try:
             for key, w in self.w.items():
@@ -1790,6 +1798,242 @@ class Editor:
                     self.say(f"Could not update {mf.name}: {ex}")
         return moved, mani
 
+    # ---------- Sprite Sound Framework (MasterRoshiHehe/SpriteSoundFramework): loose files in
+    # StreamingAssets/Sound/SpriteSounds: {key}.wav (looped / one-shot), {key}-{name}.wav (random variants, musician
+    # tracks), {key}.json config (JsonUtility: loop, volume, minDistance, maxDistance, rolloff, frameSounds[{frame,
+    # soundKey}], isMusician, randomize). Key = texture name minus trailing -N/_N: the replacement PNG's
+    # {archive:03}_{record}, NPCFR FlatTextureName, or vanilla {archive}_{record}.
+    SS_DEFAULT = dict(loop=True, volume=1.0, minDistance=1.0, maxDistance=12.0, rolloff="logarithmic", frameSounds=[],
+                      isMusician=False, randomize=False)
+
+    def ss_key(self, r):
+        if r is None: return None
+        ft = r.get("FlatTextureName")
+        if isinstance(ft, str) and ft.strip() not in ("", "-1"):
+            return re.sub(r"[-_]\d*$", "", Path(ft.strip()).name)
+        ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+        if isinstance(ra, int) and isinstance(rr, int) and ra >= 0: return f"{ra:03d}_{rr}"
+        ta, tr = r.get("TextureArchive"), r.get("TextureRecord")
+        return f"{ta}_{tr}" if isinstance(ta, int) and isinstance(tr, int) else None
+
+    def ss_dirs(self):
+        """Folders that can hold SpriteSounds: the game's StreamingAssets (what the mod reads) first, then the
+        Weeberfall workspace's Sound folder."""
+        out = []
+        for base in (self.streaming_dir.get(), self.weeb_dir.get()):
+            if not base or not Path(base).is_dir(): continue
+            snd = next((q for q in Path(base).iterdir() if q.is_dir() and q.name.lower() == "sound"), None)
+            if snd is None: continue
+            ss = next((q for q in snd.iterdir() if q.is_dir() and q.name.lower() == "spritesounds"), None)
+            if ss is not None: out.append(ss)
+        return out
+
+    def ss_write_dir(self):
+        d = self.ss_dirs()
+        if d: return d[0]
+        base = self.streaming_dir.get() or self.weeb_dir.get()
+        return Path(base) / "Sound" / "SpriteSounds" if base else None
+
+    def ss_files(self):
+        """{name lower: path} of every wav/json in the SpriteSounds folders (first folder wins), cached briefly."""
+        c = getattr(self, "_ss_cache", None)
+        if c and time.time() - c[0] < 3: return c[1]
+        files = {}
+        for d in self.ss_dirs():
+            for q in d.iterdir():
+                if q.suffix.lower() in (".wav", ".json"): files.setdefault(q.name.lower(), q)
+        self._ss_cache = (time.time(), files); return files
+
+    def ss_info(self, key):
+        files = self.ss_files(); k = (key or "").lower()
+        base = files.get(k + ".wav")
+        variants = sorted((q for n, q in files.items() if n.endswith(".wav") and n.startswith(k + "-")), key=lambda q: q.name.lower())
+        cfgp = files.get(k + ".json"); cfg, err = dict(self.SS_DEFAULT), None
+        if cfgp:
+            try:
+                d = json.loads(cfgp.read_text(encoding="utf-8-sig")); assert isinstance(d, dict); cfg.update(d)
+            except Exception as ex:
+                err = str(ex)
+        return dict(key=key, base=base, variants=variants, cfg_path=cfgp, cfg=cfg, err=err,
+                    active=bool(base or cfgp))
+
+    def ss_sound(self, key):
+        """Like PickRandomVariant: a random {key}-*.wav, else {key}.wav."""
+        import random
+        info = self.ss_info(key)
+        if info["variants"]: return random.choice(info["variants"])
+        return info["base"]
+
+    def ss_issues(self, r):
+        key = self.ss_key(r)
+        if not key or not self.ss_dirs(): return []
+        info = self.ss_info(key); out = []
+        if info["err"]: out.append(("error", None, f"Sprite sound config {info['cfg_path'].name} is not valid JSON: {info['err']}"))
+        for t in info["cfg"].get("frameSounds") or []:
+            sk = t.get("soundKey") if isinstance(t, dict) else None
+            if sk and not self.ss_sound(sk):
+                out.append(("warn", None, f"Sprite sound trigger at frame {t.get('frame')}: no {sk}.wav (or {sk}-*.wav) in SpriteSounds."))
+        if info["cfg_path"] and not info["base"] and not info["variants"] and not info["cfg"].get("frameSounds"):
+            out.append(("warn", None, f"Sprite sound config {key}.json has no {key}.wav, variants or frame triggers."))
+        return out
+
+    def ss_tip(self):
+        r = self.cur(); key = self.ss_key(r)
+        if not key: return "Sprite Sound Framework: pick a record."
+        if not self.ss_dirs():
+            return (f"Sprite Sound Framework reads loose files from StreamingAssets/Sound/SpriteSounds. Set the StreamingAssets "
+                    f"folder under Folders…, or drop a WAV on the replacement sprite to start ({key}.wav).")
+        i = self.ss_info(key)
+        if not i["active"]: return f"No sprite sound for key {key}. Drop WAVs on the replacement sprite or open Sprite sound… to add one."
+        c = i["cfg"]
+        return (f"Sprite sound {key}: " + ", ".join(x for x in [f"{key}.wav" if i["base"] else "", f"{len(i['variants'])} variant(s)" if i["variants"] else "",
+                f"config ({'loop' if c.get('loop') else 'one-shot'}, vol {c.get('volume')}, {len(c.get('frameSounds') or [])} trigger(s)"
+                + (", musician" if c.get("isMusician") else "") + (", random" if c.get("randomize") else "") + ")" if i["cfg_path"] else "no config (defaults: loop)"] if x)
+                + ". Play sprite sound plays it with the preview (one sound at a time).")
+
+    def ss_toggle(self):
+        self._ss_last_frame = None
+        if not self.ss_on.get(): play_wav(None); return
+        r = self.cur(); key = self.ss_key(r)
+        i = self.ss_info(key) if key else None
+        if not i or not i["active"]:
+            self.ss_on.set(False); return self.say(f"No sprite sound for {key}. Open Sprite sound… or drop a WAV on the replacement sprite.")
+        snd = (self.ss_sound(key) if (i["cfg"].get("randomize") or i["cfg"].get("isMusician")) else i["base"]) or self.ss_sound(key)
+        if snd:
+            play_wav(snd, loop=bool(i["cfg"].get("loop")) and not i["cfg"].get("frameSounds"))
+            self.say(f"Playing {snd.name}" + (" (loop)" if i["cfg"].get("loop") else "") + ". Untick to stop.")
+        elif i["cfg"].get("frameSounds"):
+            self.say(f"Frame triggers of {key} play as the sprite animates. Untick to stop.")
+
+    def ss_frame_tick(self):
+        r = self.cur(); key = self.ss_key(r)
+        if not key: return
+        trig = self.ss_info(key)["cfg"].get("frameSounds") or []
+        if not trig: return
+        P = self.views["repl"]["flat"]
+        if not P.frames: return
+        i = int((time.perf_counter() - P.t0) / P.ft) % len(P.frames)
+        if i == getattr(self, "_ss_last_frame", None): return
+        self._ss_last_frame = i
+        for t in trig:
+            if isinstance(t, dict) and t.get("frame") == i and t.get("soundKey"):
+                snd = self.ss_sound(t["soundKey"])
+                if snd: play_wav(snd)
+
+    def ss_add_wavs(self, wavs, key=None):
+        if not wavs: return
+        key = key or self.ss_key(self.cur())
+        if not key: return self.say("Pick a record first.")
+        dest = self.ss_write_dir()
+        if dest is None: return messagebox.showinfo("Sprite sound", "Set the StreamingAssets folder (or the Weeberfall folder) under Folders… first.")
+        info = self.ss_info(key); names = []
+        if len(wavs) == 1 and not info["base"] and not messagebox.askyesno(
+                "Sprite sound", f"Add {wavs[0].name} as\n\nYes = {key}.wav (the sprite's sound)\nNo = {key}-{wavs[0].stem}.wav (a random variant / musician track)"):
+            names = [f"{key}-{wavs[0].stem}.wav"]
+        elif len(wavs) == 1 and not info["base"]:
+            names = [f"{key}.wav"]
+        else:
+            names = [f"{key}-{w.stem}.wav" for w in wavs]
+        dest.mkdir(parents=True, exist_ok=True)
+        for w, n in zip(wavs, names):
+            t = dest / n
+            if t.exists():
+                bak = Path(self.weeb_dir.get() or dest) / "_replaced" / time.strftime("%Y%m%d-%H%M%S"); bak.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(t), str(bak / n))
+            shutil.copyfile(w, t)
+        self._ss_cache = None; self._iss_cache = {}; self.show_msgs()
+        self.say(f"Added {', '.join(names)} to {dest}.")
+        if getattr(self, "_ss_dlg", None) and self._ss_dlg.winfo_exists(): self._ss_dlg_fill()
+
+    def ss_dialog(self):
+        r = self.cur(); key = self.ss_key(r)
+        if not key: return self.say("Pick a record first.")
+        if getattr(self, "_ss_dlg", None) and self._ss_dlg.winfo_exists(): self._ss_dlg.destroy()
+        d = tk.Toplevel(self.cv, bg=PANEL, padx=10, pady=8); d.title(f"Sprite sound {key}"); d.transient(self.cv.winfo_toplevel())
+        self._ss_dlg = d; self._ss_dlg_key = key
+        self._ss_head = tk.Label(d, bg=PANEL, fg=FG, justify="left", anchor="w", wraplength=520); self._ss_head.pack(fill="x")
+        fl = tk.Frame(d, bg=PANEL); fl.pack(fill="x", pady=4)
+        self._ss_lb = tk.Listbox(fl, height=5, width=40, bg=BG, fg=FG, selectbackground=ACCENT, highlightthickness=0, exportselection=False)
+        self._ss_lb.pack(side="left", fill="x", expand=True)
+        bb = tk.Frame(fl, bg=PANEL); bb.pack(side="left", padx=(6, 0))
+        btn(bb, "Add WAV…", lambda: self.ss_add_wavs([Path(p) for p in filedialog.askopenfilenames(
+            title="WAV for this sprite", filetypes=[("WAV", "*.wav")])] or [], key) if True else None).pack(fill="x")
+        btn(bb, "Play", self._ss_play_sel).pack(fill="x", pady=2)
+        btn(bb, "Stop", lambda: play_wav(None)).pack(fill="x")
+        self._ss_lb.bind("<Double-Button-1>", lambda e: self._ss_play_sel())
+        form = tk.Frame(d, bg=PANEL); form.pack(fill="x", pady=(6, 0))
+        self._ss_v = dict(loop=tk.BooleanVar(), isMusician=tk.BooleanVar(), randomize=tk.BooleanVar(), volume=tk.StringVar(),
+                          minDistance=tk.StringVar(), maxDistance=tk.StringVar(), rolloff=tk.StringVar())
+        tips = dict(loop="Keep playing (a playlist of variants when random/musician is on). Off = triggers / one-shot only.",
+                    isMusician="Musicians share one song: every musician with this key plays the same {key}-<song>.wav, in sync.",
+                    randomize="Pick a random {key}-*.wav each time.", volume="0..1", minDistance="Full volume inside this distance (world units).",
+                    maxDistance="Silent beyond this distance.", rolloff="logarithmic (natural) or linear (even fade).")
+        row = 0
+        for k in ("loop", "isMusician", "randomize"):
+            c = OCheck(form, {"loop": "Loop", "isMusician": "Musician (synced song)", "randomize": "Random variant"}[k], self._ss_v[k])
+            c.grid(row=0, column=row, sticky="w", padx=(0, 10)); Tip(c, lambda e, t=tips[k]: t); row += 1
+        for i_, (k, lab) in enumerate((("volume", "Volume"), ("minDistance", "Min distance"), ("maxDistance", "Max distance"))):
+            olab(form, lab).grid(row=1 + i_, column=0, sticky="w")
+            en = tk.Entry(form, textvariable=self._ss_v[k], bg=BG, fg=FG, insertbackground=FG, width=8); en.grid(row=1 + i_, column=1, sticky="w", pady=1)
+            Tip(en, lambda e, t=tips[k]: t)
+        olab(form, "Rolloff").grid(row=4, column=0, sticky="w")
+        cb = ttk.Combobox(form, textvariable=self._ss_v["rolloff"], values=["logarithmic", "linear"], state="readonly", width=12, style="Stone.TCombobox")
+        cb.grid(row=4, column=1, sticky="w", pady=1)
+        tl = olab(d, "Frame triggers: one per line, frame soundKey"); tl.pack(anchor="w", pady=(6, 0))
+        Tip(tl, lambda e: "e.g. 2 BroomSweep plays BroomSweep.wav (or a random BroomSweep-*.wav) when the sprite shows frame 2. Frames count from 0.")
+        self._ss_trig = tk.Text(d, height=5, bg=BG, fg=FG, insertbackground=FG, width=40); self._ss_trig.pack(fill="x")
+        b2 = tk.Frame(d, bg=PANEL); b2.pack(fill="x", pady=(6, 0))
+        btn(b2, "Save config", self._ss_save, accent=True).pack(side="right")
+        btn(b2, "Close", d.destroy).pack(side="right", padx=4)
+        self._ss_dlg_fill()
+
+    def _ss_dlg_fill(self):
+        key = self._ss_dlg_key; i = self.ss_info(key); c = i["cfg"]
+        dirs = self.ss_dirs()
+        self._ss_head.config(text=f"Key: {key}   (texture name of the replacement; the mod plays {key}.wav, picks {key}-*.wav for random/musician)\n"
+                             f"Folder: {dirs[0] if dirs else (self.ss_write_dir() or 'set StreamingAssets under Folders…')}"
+                             + (f"\nConfig error: {i['err']}" if i["err"] else ""))
+        self._ss_lb.delete(0, "end"); self._ss_paths = []
+        for q in ([i["base"]] if i["base"] else []) + i["variants"]:
+            self._ss_lb.insert("end", q.name); self._ss_paths.append(q)
+        if not self._ss_paths: self._ss_lb.insert("end", "(no WAV yet: Add WAV… or drop one on the replacement sprite)")
+        for k in ("loop", "isMusician", "randomize"): self._ss_v[k].set(bool(c.get(k)))
+        for k in ("volume", "minDistance", "maxDistance"): self._ss_v[k].set(f"{c.get(k)}")
+        self._ss_v["rolloff"].set(str(c.get("rolloff") or "logarithmic"))
+        self._ss_trig.delete("1.0", "end")
+        self._ss_trig.insert("1.0", "\n".join(f"{t.get('frame')} {t.get('soundKey')}" for t in (c.get("frameSounds") or []) if isinstance(t, dict)))
+
+    def _ss_play_sel(self):
+        s = self._ss_lb.curselection()
+        if s and s[0] < len(self._ss_paths): play_wav(self._ss_paths[s[0]])
+
+    def _ss_save(self):
+        key = self._ss_dlg_key; i = self.ss_info(key)
+        cfg = dict(i["cfg"]) if not i["err"] else dict(self.SS_DEFAULT)
+        try:
+            for k in ("volume", "minDistance", "maxDistance"): cfg[k] = float(self._ss_v[k].get())
+        except ValueError:
+            return messagebox.showerror("Sprite sound", "Volume and distances must be numbers.")
+        for k in ("loop", "isMusician", "randomize"): cfg[k] = bool(self._ss_v[k].get())
+        cfg["rolloff"] = self._ss_v["rolloff"].get() or "logarithmic"
+        trig = []
+        for n, line in enumerate(self._ss_trig.get("1.0", "end").splitlines(), 1):
+            if not line.strip(): continue
+            parts = line.split(None, 1)
+            if len(parts) != 2 or not parts[0].lstrip("-").isdigit():
+                return messagebox.showerror("Sprite sound", f"Trigger line {n} should be: frame soundKey")
+            trig.append(dict(frame=int(parts[0]), soundKey=parts[1].strip().removesuffix(".wav")))
+        cfg["frameSounds"] = trig
+        dest = (i["cfg_path"].parent if i["cfg_path"] else self.ss_write_dir())
+        if dest is None: return messagebox.showinfo("Sprite sound", "Set the StreamingAssets folder under Folders… first.")
+        dest.mkdir(parents=True, exist_ok=True); p = i["cfg_path"] or dest / f"{key}.json"
+        if p.exists():
+            bak = Path(self.weeb_dir.get() or dest) / "_replaced" / time.strftime("%Y%m%d-%H%M%S"); bak.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, bak / p.name)
+        p.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+        self._ss_cache = None; self._iss_cache = {}; self.show_msgs(); self._ss_dlg_fill()
+        self.say(f"Saved {p}.")
+
     # ---------- copy Width/Height to the other records with the same replacement PNG for the same vanilla NPC
     SIZE_KEYS = ("Width", "Height", "UseExactDimensions")
 
@@ -1874,6 +2118,8 @@ class Editor:
                 ps = next((q for q in root.iterdir() if q.is_dir() and q.name.lower() == "portraitsounds"), None)
                 if ps: sounds = sorted(q for q in ps.iterdir() if q.suffix.lower() == ".wav"); src = ps; break
         if sounds and not messagebox.askyesno("Export zip", f"Add {len(sounds)} portrait sound(s) from\n{src}?"): sounds = []
+        ssf = sorted({q for q in self.ss_files().values()}, key=lambda q: q.name.lower())
+        if ssf and not messagebox.askyesno("Export zip", f"Add {len(ssf)} sprite sound file(s) (WAV + config) from SpriteSounds?"): ssf = []
         out = filedialog.asksaveasfilename(title="Save zip as", defaultextension=".zip", filetypes=[("Zip", "*.zip")],
                                            initialfile=f"Weeberfall-{time.strftime('%Y%m%d')}.zip")
         if not out: return
@@ -1881,6 +2127,7 @@ class Editor:
             for f in files: z.writestr(f"StreamingAssets/FlatReplacements/{f.name}", f.to_text().encode("utf-8"))
             if dfmod: z.write(dfmod, f"StreamingAssets/Mods/{Path(dfmod).name}")
             for q in sounds: z.write(q, f"StreamingAssets/Sound/PortraitSounds/{q.name}")
+            for q in ssf: z.write(q, f"StreamingAssets/Sound/SpriteSounds/{q.name}")
         self.say(f"Exported {len(files)} NPCFR file(s)" + (f", {Path(dfmod).name}" if dfmod else "") +
                  (f", {len(sounds)} sound(s)" if sounds else "") + f" to {out}")
 
@@ -1919,11 +2166,16 @@ class Editor:
         for p in self.app.tk.splitlist(e.data):
             p = Path(p)
             if p.is_dir(): paths += [q for q in p.iterdir() if q.suffix.lower() == ".png"]
-            elif p.suffix.lower() == ".png": paths.append(p)
+            elif p.suffix.lower() in (".png", ".wav"): paths.append(p)
         paths.sort(key=self._natural)
         x, y = e.x_root - self.cv.winfo_rootx(), e.y_root - self.cv.winfo_rooty()
         t = self.drop_target(x, y)
+        wavs = [p for p in paths if p.suffix.lower() == ".wav"]; paths = [p for p in paths if p.suffix.lower() == ".png"]
         try:
+            if wavs:
+                if t and t[0] == "sprite": self.ss_add_wavs(wavs)
+                else: self.say("Drop WAVs on the replacement sprite to add them as its sprite sound.")
+                if not paths: return getattr(e, "action", "copy")
             if not paths: self.say("Only PNG files (or a folder of PNGs) can be dropped here.")
             elif t is None: self.say("Drop PNGs on the replacement's portrait, one of the variant boxes, or its sprite.")
             elif t[0] == "orig": self.say("The original NPC is read-only here: drop on the Replacement side.")
@@ -2257,6 +2509,7 @@ class Editor:
         try:
             if self.cv.itemcget(self.views["repl"]["flat"].item, "state") != "hidden":
                 for v in self.views.values(): v["flat"].draw(); v["portrait"].draw()
+                if self.ss_on.get(): self.ss_frame_tick()
         except Exception:
             pass
         self.cv.after(20, self.tick)
