@@ -1704,6 +1704,42 @@ class Editor:
 
     SRC_GAME, SRC_VAN, SRC_BOTH, SRC_MODDED = "Game (as loaded)", "Vanilla", "Vanilla or game", "Changed by mods"
 
+    def narrow_dropdowns(self):
+        """With the game report on, Region / Building / Faction only offer values that occur in the chosen Source's interiors
+        (and fit the other two choices); without it, everything."""
+        F = self.flt; R = getattr(self, "report", None)
+        full_r = [self.ANY_REGION] + sorted(D.REGIONS)
+        full_b = [self.ANY_BT] + [D.label(D.BUILDING_TYPES, v) for v, _ in D.BUILDING_TYPES if v != -1]
+        full_f = [self.ANY_FAC] + [D.label(D.FACTIONS, v) for v, _ in D.FACTIONS if v != -1]
+        if not (R and F["report"].get()):
+            vals = (full_r, full_b, full_f)
+        else:
+            rsel = D.REGIONS.index(F["region"].get()) if F["region"].get() in D.REGIONS else None
+            bsel = D.parse_label(F["bt"].get()) if F["bt"].get() != self.ANY_BT else None
+            fsel = D.parse_label(F["fac"].get()) if F["fac"].get() != self.ANY_FAC else None
+            key = (F["src"].get(), rsel, bsel, fsel, id(R))
+            if getattr(self, "_narrow_key", None) == key: return
+            self._narrow_key = key
+            regs, bts, facs = set(), set(), set()
+            if R.get("_places") is None:     # (region, buildingType, faction, mod, kind), deduplicated once per report
+                R["_places"] = list({(row[0], row[2], row[4], row[7], row[8]) for rows in R["by"].values() for row in rows})
+            src = F["src"].get()
+            for g, b, f, m, kind in R["_places"]:
+                if src.startswith("Mod: "):
+                    if kind != "game" or m != src[5:]: continue
+                elif not self.src_ok((g, 0, b, 0, f, 0, (), m, kind, None)): continue
+                okr, okb, okf = rsel is None or g == rsel, bsel is None or b == bsel, fsel is None or f == fsel
+                if okb and okf: regs.add(g)
+                if okr and okf: bts.add(b)
+                if okr and okb: facs.add(f)
+            lab_f = lambda v: D.label(D.FACTIONS, v) if any(v == x for x, _ in D.FACTIONS) else ("0 - No faction" if v == 0 else f"{v} - faction {v}")
+            vals = ([self.ANY_REGION] + sorted(D.REGIONS[g] for g in regs if 0 <= g < len(D.REGIONS)),
+                    [self.ANY_BT] + [D.label(D.BUILDING_TYPES, b) for b in sorted(bts)],
+                    [self.ANY_FAC] + [lab_f(f) for f in sorted(facs) if f not in (-1,)])
+        for cb, v, var in ((self.flt_region, vals[0], F["region"]), (self.flt_bt, vals[1], F["bt"]), (self.flt_fac, vals[2], F["fac"])):
+            if var.get() not in v: v = v[:1] + [var.get()] + v[1:]       # keep the current choice selectable
+            cb.config(values=v)
+
     def src_values(self):
         R = getattr(self, "report", None)
         return [self.SRC_GAME, self.SRC_VAN, self.SRC_BOTH, self.SRC_MODDED] + [f"Mod: {m}" for m in (R["mods"] if R else [])]
@@ -1758,17 +1794,39 @@ class Editor:
 
     def report_match(self, r):
         """Original NPC appears (per the report) where the filter asks AND where this record's own conditions allow."""
-        F = self.flt; rows = self.report_rows(r)
-        if rows is None: return True
-        return any(self.row_wanted(row) and self.row_covered(r, row) for row in rows)
+        R = getattr(self, "report", None)
+        if not R: return True
+        key = (r.get("TextureArchive"), r.get("TextureRecord"))
+        st = self._fstate()
+        wc = R.setdefault("_wanted", {})
+        if wc.get("_state") != st: wc.clear(); wc["_state"] = st
+        rows = wc.get(key)
+        if rows is None:
+            self._fs_hold = st
+            try: rows = wc[key] = [row for row in R["by"].get(key, []) if self.row_wanted(row)]
+            finally: self._fs_hold = None
+        return any(self.row_covered(r, row) for row in rows)
+
+    def _fstate(self):
+        F = self.flt
+        return (F["src"].get(), D.REGIONS.index(F["region"].get()) if F["region"].get() in D.REGIONS else None,
+                D.parse_label(F["bt"].get()) if F["bt"].get() != self.ANY_BT else None,
+                D.parse_label(F["fac"].get()) if F["fac"].get() != self.ANY_FAC else None)
 
     def row_wanted(self, row):
         """Report row passes the left filter (source, region, building type, faction)."""
-        F = self.flt; g, lt, b, q, f = row[:5]
-        if not self.src_ok(row): return False
-        if F["region"].get() in D.REGIONS and g != D.REGIONS.index(F["region"].get()): return False
-        if F["bt"].get() != self.ANY_BT and b != D.parse_label(F["bt"].get()): return False
-        if F["fac"].get() != self.ANY_FAC and f != D.parse_label(F["fac"].get()): return False
+        src, rg, bt, fac = self._fstate() if getattr(self, "_fs_hold", None) is None else self._fs_hold
+        m, kind = row[7], row[8]
+        if src == self.SRC_VAN: ok = kind == "vanilla"
+        elif src == self.SRC_BOTH: ok = True
+        elif kind != "game": ok = False
+        elif src == self.SRC_MODDED: ok = bool(m)
+        elif src.startswith("Mod: "): ok = m == src[5:]
+        else: ok = True
+        if not ok: return False
+        if rg is not None and row[0] != rg: return False
+        if bt is not None and row[2] != bt: return False
+        if fac is not None and row[4] != fac: return False
         return True
 
     @staticmethod
@@ -1791,7 +1849,12 @@ class Editor:
             if getattr(f, "source", None) not in (None, "Patch"): continue     # your patch records cover too
             for r in f.records:
                 own.setdefault((r.get("TextureArchive"), r.get("TextureRecord")), []).append(r)
-        miss = {}
+        miss = {}; self._fs_hold = self._fstate()
+        try: self._uncovered(R, own, miss)
+        finally: self._fs_hold = None
+        return miss
+
+    def _uncovered(self, R, own, miss):
         for (a, rec), rows in R["by"].items():
             for row in rows:
                 if not self.row_wanted(row): continue
@@ -2016,6 +2079,8 @@ class Editor:
 
     def apply_filter(self):
         self._flt_job = None
+        try: self.narrow_dropdowns()
+        except Exception: pass
         if not self.files: return
         self.fill_files()
         if self.fi in self.fmap: self.flb.see(self.fmap.index(self.fi))
