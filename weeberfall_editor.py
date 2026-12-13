@@ -66,23 +66,23 @@ NEW_RECORD = {"Replacement": "", "Category": "", "Description": "", "Regions": [
 _BTN_IMGS = []
 
 
-def btn_face(text, accent=False):
+def btn_face(text, accent=False, size=12):
     """PhotoImage of a Daggerfall button with the text drawn in (stone, or red for main/active)."""
     from PIL import ImageDraw
-    f = df_font(12); tw, th = df_size(text, f); w = tw + 22; h = th + 8
+    f = df_font(size); tw, th = df_size(text, f); w = tw + 22 + (size - 12); h = th + 8 + (size - 12) // 2
     face = dfui.button(SRC, w, h, red=accent, seed=hash(text) & 0xffff).convert("RGBA")
     df_text(ImageDraw.Draw(face), ((w - tw) // 2, (h - th) // 2 + 1), text, f, TEXT)
     img = ImageTk.PhotoImage(face); _BTN_IMGS.append(img)
     return img, w, h
 
 
-def btn(parent, text, cmd, accent=False, **kw):
+def btn(parent, text, cmd, accent=False, size=12, **kw):
     """Daggerfall button: stone (or red for main actions) face with bevel and yellow text."""
     b = tk.Button(parent, text=text, command=cmd, relief="flat", bd=0, highlightthickness=0, padx=10, pady=2,
                   bg=PANEL, fg=TEXT, activebackground=PANEL, activeforeground="#ffffff", cursor="hand2",
                   font=("Georgia", 9, "bold"), compound="center", **kw)
     try:
-        img, w, h = btn_face(text, accent)
+        img, w, h = btn_face(text, accent, size)
         b.config(image=img, text="", padx=0, pady=0, width=w, height=h)
     except Exception:
         b.config(relief="raised", bd=2, bg=ACCENT if accent else STONE_BTN)
@@ -285,6 +285,156 @@ class OCheck(OText):
 
 def olab(parent, text, **kw):
     return OText(parent, text, **kw)
+
+
+class SpriteBrowser:
+    """Grid (squares with the texture name under them) or list (name + description, small sprite on the right) of
+    NPC sprites, one tile per texture. Pictures load lazily while scrolling. The editor fills it with set_items()."""
+    LIST_H, CELL_W, CELL_H = 46, 92, 112
+
+    def __init__(self, ed, parent, cfg_key, on_pick, loader, tip=None, on_double=None):
+        self.ed, self.cfg_key, self.on_pick, self.loader, self.tipfn, self.on_double = ed, cfg_key, on_pick, loader, tip, on_double
+        self.items, self.sel, self.on, self._tk, self.queue, self.job, self._w = [], None, False, {}, [], None, 0
+        self.frame = F = tk.Frame(parent, bg=PANEL)
+        hdr = tk.Frame(F, bg=PANEL); hdr.pack(fill="x", pady=(6, 0))
+        self.title = olab(hdr, "", size=16); self.title.pack(side="left")
+        self.mode = tk.StringVar(value=ed.app.cfg.get(cfg_key, "Grid"))
+        cb = ttk.Combobox(hdr, textvariable=self.mode, values=["Grid", "List"], state="readonly", width=6, style="Stone.TCombobox")
+        cb.pack(side="right"); Tip(cb, lambda e: "Grid of squares, or a list with the sprite on the right")
+        self.mode.trace_add("write", lambda *a: (ed.app.cfg.__setitem__(cfg_key, self.mode.get()), ed.save_cfg_soon(), self.draw()))
+        self.bar = tk.Frame(F, bg=PANEL); self.bar.pack(fill="x")          # the editor adds its buttons here
+        self.info = olab(F, "", fg=DIM, wraplength=300); self.info.pack(fill="x", pady=(2, 0))
+        fr = tk.Frame(F, bg=PANEL); fr.pack(fill="both", expand=True, pady=(2, 0))
+        cv = self.cv = tk.Canvas(fr, bg=BG, highlightthickness=0, relief="sunken", bd=2)
+        sb = ttk.Scrollbar(fr, command=cv.yview, style="Stone.Vertical.TScrollbar")
+        cv.config(yscrollcommand=lambda a, b: (sb.set(a, b), self.load_visible()))
+        sb.pack(side="right", fill="y"); cv.pack(side="left", fill="both", expand=True)
+        cv.bind("<Configure>", lambda e: self.draw() if e.width != self._w else self.load_visible())
+        cv.bind("<Button-1>", self.click); cv.bind("<Double-Button-1>", self.double)
+        cv.bind("<Button-4>", lambda e: cv.yview_scroll(-2, "units")); cv.bind("<Button-5>", lambda e: cv.yview_scroll(2, "units"))
+        cv.bind_all("<MouseWheel>", lambda e: cv.yview_scroll(int(-e.delta / 40), "units")
+                    if self.on and ed._over(e, cv) else None, add="+")
+        for k in ("Up", "Down", "Left", "Right"):
+            cv.bind(f"<{k}>", lambda e, k=k: self.step(-1 if k in ("Up", "Left") else 1, k in ("Up", "Down")))
+        cv.bind("<Return>", lambda e: self.on_double and self.sel_index() is not None and self.on_double(self.items[self.sel_index()]))
+        Tip(cv, self.tip)
+
+    def set_items(self, items, title, info):
+        self.items = items; self.title.config(text=title); self.info.config(text=info)
+        if self.sel not in {it["key"] for it in items}: self.sel = None
+        self.draw()
+
+    def layout(self):
+        W = max(self.cv.winfo_width() - 6, 50)
+        if self.mode.get() == "Grid":
+            cols = max(1, W // self.CELL_W); return cols, W / cols, self.CELL_H
+        return 1, W, self.LIST_H
+
+    def box(self, i):
+        cols, cw, ch = self.layout(); x0, y0 = 3 + (i % cols) * cw, 3 + (i // cols) * ch
+        return x0, y0, x0 + cw, y0 + ch
+
+    def draw(self):
+        cv = self.cv; cv.delete("all"); self._w = cv.winfo_width(); self.queue = []
+        cols, cw, ch = self.layout(); grid = self.mode.get() == "Grid"
+        for i, e in enumerate(self.items):
+            x0, y0, x1, y1 = self.box(i); sel = e["key"] == self.sel
+            cv.create_rectangle(x0 + 1, y0 + 1, x1 - 1, y1 - 1, outline=ACCENT if sel else "#3a332a",
+                                fill=ACCENT if sel else "", tags=(f"bg{i}",))
+            n = len(e["refs"]); name = e["name"] + (f" ({n})" if n > 1 else "")
+            if e.get("mark"): cv.create_text(x0 + 5, y0 + 4, anchor="nw", text=e["mark"], fill=WARN_SOFT, font=("Segoe UI", 9, "bold"))
+            if grid:
+                cv.create_text((x0 + x1) / 2, y1 - 9, text=name, fill=FG, font=("Segoe UI", 8), width=cw - 4)
+            else:
+                cv.create_text(x0 + 6, y0 + ch / 2 - 7, anchor="w", text=name, fill=FG, font=("Segoe UI", 9, "bold"))
+                cv.create_text(x0 + 6, y0 + ch / 2 + 8, anchor="w", text=str(e.get("desc", ""))[:60], fill=DIM,
+                               font=("Segoe UI", 8), width=max(40, cw - ch - 14))
+        rows = -(-len(self.items) // cols)
+        cv.config(scrollregion=(0, 0, cw * cols, rows * ch + 6))
+        if not self.items:
+            cv.create_text(max(cv.winfo_width(), 100) / 2, 30, text="Nothing in this view", fill=DIM, font=("Segoe UI", 9))
+        self.load_visible()
+
+    def visible(self):
+        if not self.items: return range(0)
+        cols, cw, ch = self.layout(); top = self.cv.canvasy(0); bot = top + self.cv.winfo_height()
+        r0 = max(0, int((top - 3) // ch)); r1 = int((bot - 3) // ch) + 1
+        return range(r0 * cols, min(len(self.items), (r1 + 1) * cols))
+
+    def load_visible(self):
+        if not self.items or not self.on: return
+        want = [i for i in self.visible() if not self.cv.find_withtag(f"im{i}")]
+        self.queue = want + [i for i in self.queue if i not in want]
+        if want and not self.job: self.job = self.cv.after(1, self.work)
+
+    def work(self):
+        self.job = None; t0 = time.perf_counter(); vis = set(self.visible())
+        while self.queue and time.perf_counter() - t0 < 0.04:
+            i = self.queue.pop(0)
+            if i in vis and i < len(self.items) and not self.cv.find_withtag(f"im{i}"): self.put_thumb(i)
+        if self.queue: self.job = self.cv.after(1, self.work)
+
+    def put_thumb(self, i):
+        e = self.items[i]; x0, y0, x1, y1 = self.box(i); grid = self.mode.get() == "Grid"
+        bw, bh = (x1 - x0 - 8, y1 - y0 - 24) if grid else (y1 - y0 - 6, y1 - y0 - 6)
+        cx = (x0 + x1) / 2 if grid else x1 - 4 - bw / 2
+        cy = y0 + 4 + bh / 2 if grid else (y0 + y1) / 2
+        k = (e["key"], int(bw), int(bh)); ph = self._tk.get(k)
+        if ph is None:
+            try: im = self.loader(e["key"])
+            except Exception: im = None
+            if im is None:
+                self.cv.create_text(cx, cy, text="?", fill=WARN_SOFT, font=("Segoe UI", 14, "bold"), tags=(f"im{i}",)); return
+            s = min(bw / im.width, bh / im.height)
+            w, h = max(1, round(im.width * s)), max(1, round(im.height * s))
+            ph = self._tk[k] = ImageTk.PhotoImage(im.resize((w, h), Image.NEAREST if s >= 1 else Image.BOX))
+        self.cv.create_image(cx, cy, image=ph, tags=(f"im{i}",))
+
+    def clear_cache(self): self._tk.clear()
+
+    def index_at(self, e):
+        cols, cw, ch = self.layout(); x, y = self.cv.canvasx(e.x) - 3, self.cv.canvasy(e.y) - 3
+        if x < 0 or y < 0 or x >= cols * cw: return None
+        i = int(y // ch) * cols + int(x // cw)
+        return i if 0 <= i < len(self.items) else None
+
+    def sel_index(self):
+        return next((n for n, it in enumerate(self.items) if it["key"] == self.sel), None)
+
+    def mark(self, key, see=True):
+        """Highlight the tile with this key (no callback)."""
+        old = self.sel_index(); self.sel = key; new = self.sel_index()
+        for n in (old, new):
+            if n is None: continue
+            on = n == new
+            self.cv.itemconfig(f"bg{n}", outline=ACCENT if on else "#3a332a", fill=ACCENT if on else "")
+        if see and new is not None:
+            x0, y0, x1, y1 = self.box(new); top = self.cv.canvasy(0); h = self.cv.winfo_height()
+            try: total = float(str(self.cv.cget("scrollregion")).split()[3]) or 1.0
+            except Exception: total = 1.0
+            if y0 < top: self.cv.yview_moveto(max(0, y0 - 3) / total)
+            elif y1 > top + h: self.cv.yview_moveto((y1 + 3 - h) / total)
+
+    def select(self, i, cycle=False):
+        it = self.items[i]; again = it["key"] == self.sel
+        self.mark(it["key"]); self.on_pick(it, cycle and again)
+
+    def click(self, e):
+        self.cv.focus_set(); i = self.index_at(e)
+        if i is not None: self.select(i, cycle=True)
+
+    def double(self, e):
+        i = self.index_at(e)
+        if i is not None and self.on_double: self.on_double(self.items[i])
+
+    def step(self, d, vertical=False):
+        if not self.items: return
+        cols = self.layout()[0] if vertical else 1; cur = self.sel_index()
+        self.select(0 if cur is None else max(0, min(len(self.items) - 1, cur + d * cols)))
+
+    def tip(self, e):
+        i = self.index_at(e)
+        return self.tipfn(self.items[i]) if (i is not None and self.tipfn) else ""
 
 
 # ---------------------------------------------------------------- animation
@@ -519,12 +669,12 @@ class Editor:
         bm = btn(top, "Mods", self.others_dialog); bm.pack(side="left")
         Tip(bm, lambda e: "Other mods (folders, .zip or .dfmod) to read NPCFR records and graphics from, for making patches")
         btn(top, "Check", self.check_dialog, accent=True).pack(side="right")
-        self.cb_btn = btn(top, "Characters", self.toggle_char_browser); self.cb_btn.pack(side="right", padx=(0, 4))
-        Tip(self.cb_btn, lambda e: "Character browser: every NPC sprite in the current view as a grid or list (click again to go back to the files)")
         self.build_filter(f)
         self.lists = L = tk.Frame(f, bg=PANEL); L.pack(fill="both", expand=True)
         self.build_patch_mode(f)
-        self.build_char_browser(f)
+        self._br_all = False; self._br_pil = {}
+        self.bl = SpriteBrowser(self, f, "br_left_mode", self.bl_pick, lambda k: self.br_frame0(k, "orig"),
+                                tip=lambda it: self.br_tip(it, "orig"))
         hdr = tk.Frame(L, bg=PANEL); hdr.pack(fill="x", pady=(6, 0))
         olab(hdr, "Category files").pack(side="left")
         self.view_cb = ttk.Combobox(hdr, textvariable=self.view, values=["All", "Weeberfall"], state="readonly", width=12, style="Stone.TCombobox")
@@ -594,6 +744,27 @@ class Editor:
                 self.cv.tag_bind(it, "<Enter>", lambda e: self.cv.config(cursor="hand2"))
                 self.cv.tag_bind(it, "<Leave>", lambda e: self.cv.config(cursor=""))
             self.big_btns[k] = (b, t)
+        # player-height rulers (left of the original, right of the replacement)
+        self.show_player = tk.BooleanVar(value=self.app.cfg.get("player_h", True)); self.pmark = {}
+        for k in ("orig", "repl"):
+            lines = [self.cv.create_line(0, 0, 1, 1, fill="#7fd3ff", width=w, tags=("edview", "pmark")) for w in (2, 2, 2, 2)]
+            lab_ = CText(self.cv, width=80, fill="#7fd3ff"); lab_.config(text="Player 1.8"); self.cv.addtag_withtag("pmark", lab_.it)
+            self.pmark[k] = dict(lines=lines, label=lab_)
+        # big buttons over the podiums: flip the left pillar to the original NPCs, the right one to the replacers
+        self.pod_btns = {}
+        for k, cmd, tip in (("orig", lambda: self.flip_left(), "Flip the left side between the file lists and a browser of the original NPCs"),
+                            ("repl", lambda: self.flip_right(), "Flip the right side between the record fields and a browser of the replacers")):
+            b = btn(self.cv, "Browse", cmd, accent=True, size=16); Tip(b, lambda e, t=tip: t)
+            self.pod_btns[k] = (b, self.cv.create_window(0, 0, window=b, anchor="n", tags=("edview",)))
+        # enlarged portrait overlay (instead of a new window)
+        self._bigk = None
+        self.big_bg = self.cv.create_rectangle(0, 0, 1, 1, fill="#000000", outline=TEXT, state="hidden", tags=("edview", "bigov"))
+        self.bigP = Player(self.cv); self.big_title = CText(self.cv, width=400, fill=TEXT)
+        for x in (self.bigP.item, self.bigP.text.it, self.big_title.it): self.cv.addtag_withtag("bigov", x)
+        for x in (self.big_bg, self.bigP.item):
+            self.cv.tag_bind(x, "<Button-1>", lambda e: self.close_big())
+        self.cv.tag_bind(self.bigP.item, "<Double-Button-1>", lambda e: self._bigk and self.edit_image(self._bigk, "portrait"))
+        self.cv.winfo_toplevel().bind("<Escape>", lambda e: self.close_big() if self._bigk else None, add="+")
         self.var_labels = {t: CText(self.cv, width=120, fill=TEXT) for t in ("Neutral", "Happy", "Angry", "Up", "Down")}
         for t, c in self.var_labels.items(): c.config(text=t)
         self.mid = tk.Frame(self.cv, bg=PANEL); f = skin(self.mid, inner_pad=2)
@@ -604,6 +775,10 @@ class Editor:
         OCheck(r4, "Sound", self.sound).pack(side="left", padx=(0, 6))
         btn(r4, "Portrait files…", self.coverage_dialog).pack(side="left")
         cc = OCheck(r4, "Censored", self.censored, command=self.toggle_censored); cc.pack(side="left", padx=(6, 0))
+        ph_ = OCheck(r4, "Player height", self.show_player, command=lambda: (self.app.cfg.__setitem__("player_h", self.show_player.get()),
+                                                                             self.save_cfg_soon(), self.fit_world()))
+        ph_.pack(side="left", padx=(6, 0))
+        Tip(ph_, lambda e: "Show a ruler as tall as the player next to the sprites (DFU: 1.8 units for every race, eyes at 1.71)")
         r5 = tk.Frame(f, bg=PANEL); r5.pack(anchor="center", pady=(4, 0))
         self.ss_on = tk.BooleanVar(value=False)
         sc = OCheck(r5, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.pack(side="left", padx=(0, 6))
@@ -648,8 +823,13 @@ class Editor:
     def build_right(self):
         self.right = tk.Frame(self.cv, bg=PANEL); outer = skin(self.right, seed=2)
         outer.config(padx=6, pady=6)
-        olab(outer, "Record", size=16).pack(anchor="w")
-        cvs = tk.Canvas(outer, bg=PANEL, highlightthickness=0); sb = ttk.Scrollbar(outer, command=cvs.yview, style="Stone.Vertical.TScrollbar")
+        self.rform = RF = tk.Frame(outer, bg=PANEL); RF.pack(fill="both", expand=True)
+        self.br = SpriteBrowser(self, outer, "br_right_mode", self.br_pick, lambda k: self.br_frame0(k, "repl"),
+                                tip=lambda it: self.br_tip(it, "repl"), on_double=lambda it: self.flip_right(False))
+        self.br_all_btn = btn(self.br.bar, "Show all", self.br_show_all)
+        Tip(self.br_all_btn, lambda e: "Show every replacer in the view, not only the ones for the NPC picked on the left")
+        olab(RF, "Record", size=16).pack(anchor="w")
+        cvs = tk.Canvas(RF, bg=PANEL, highlightthickness=0); sb = ttk.Scrollbar(RF, command=cvs.yview, style="Stone.Vertical.TScrollbar")
         cvs._glass_item = cvs.create_image(0, 0, anchor="nw")
         cvs.config(yscrollcommand=lambda a, b: (sb.set(a, b), self.repaint())); sb.pack(side="right", fill="y"); cvs.pack(side="left", fill="both", expand=True)
         form = tk.Frame(cvs, bg=PANEL); win = cvs.create_window(0, 0, window=form, anchor="nw")
@@ -809,7 +989,7 @@ class Editor:
                 fr = ImageTk.PhotoImage(dfui.gold_frame(SRC, fs, fs, inner)); self._pf_imgs = [fr, fr]
                 for it in self.pframes: self.cv.itemconfig(it, image=fr)
             except Exception: pass
-        self._var_t = vt; sprite_top = 46
+        self._var_t = vt; sprite_top = 46 + 34
         for k in ("orig", "repl"):
             V = self.views[k]; sgn = 1 if k == "orig" else -1
             edge = g["lx"] + 10 if k == "orig" else g["rx"] - 10
@@ -819,6 +999,7 @@ class Editor:
             V["pinfo"].place(px_, cy + fs / 2 + 1, "n", fs + 40)
             x = g["cx"][k]
             V["title"].place(x, 30, "s", 300)
+            self.cv.coords(self.pod_btns[k][1], x, 36)
             V["flat"].set_box(x, g["foot"], (g["rx"] - g["lx"]) / 2 * 0.9, max(60, g["foot"] - sprite_top))
             V["finfo"].place(x, max(g["foot"] + 8, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.55), "n", int(g["pwid"] * 1.05))
             bx, by = px_ + fs / 2 - 13, cy - fs / 2 + 13                # enlarge button in the frame's top-right corner
@@ -851,7 +1032,12 @@ class Editor:
 
     def set_visible(self, on):
         self.cv.itemconfig("edview", state="normal" if on else "hidden")
-        if on: self.cv.tag_raise("edview")
+        if on:
+            self.cv.tag_raise("edview")
+            if getattr(self, "_bigk", None) is None: self.cv.itemconfig("bigov", state="hidden")
+            else:
+                for b in self.pod_btns.values(): self.cv.itemconfig(b[1], state="hidden")
+            if not self.show_player.get(): self.cv.itemconfig("pmark", state="hidden")
 
     # ---------- folders / loading
     def folders_dialog(self):
@@ -1100,7 +1286,7 @@ class Editor:
         r = self.cur()
         if r is None: return
         if key in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatTextureName", "Description"):
-            self.cb_refresh_soon()
+            self.br_refresh_soon()
         pm = getattr(self, "pm", None)
         if pm is None:
             f = self.files[self.fi]
@@ -1900,62 +2086,12 @@ class Editor:
         return pf
 
     # ---------- Patch a mod: every NPC the chosen Source places that no record replaces gets a proposed waifu; review, Create patch
-    # ---------- Character browser: every NPC sprite in the current view, as a list or a grid
-    CB_LIST_H, CB_CELL_W, CB_CELL_H, CB_THUMB = 46, 92, 112, 78
-
-    def build_char_browser(self, parent):
-        C = self.cbf = tk.Frame(parent, bg=PANEL)
-        hdr = tk.Frame(C, bg=PANEL); hdr.pack(fill="x", pady=(6, 0))
-        olab(hdr, "Character browser").pack(side="left")
-        self.cb_mode = tk.StringVar(value=self.app.cfg.get("cb_mode", "Grid"))
-        self.cb_src = tk.StringVar(value=self.app.cfg.get("cb_src", "Replacer"))
-        bar = tk.Frame(C, bg=PANEL); bar.pack(fill="x", pady=(3, 0))
-        for var, vals, tip in ((self.cb_mode, ["Grid", "List"], "Grid of squares, or a list with the sprite on the right"),
-                               (self.cb_src, ["Replacer", "Original"], "Show the replacement sprites (ReplaceTextureArchive/Record) "
-                                                                       "or the NPCs they replace (TextureArchive/Record)")):
-            cb = ttk.Combobox(bar, textvariable=var, values=vals, state="readonly", width=9, style="Stone.TCombobox")
-            cb.pack(side="left", padx=(0, 4)); Tip(cb, lambda e, t=tip: t)
-            var.trace_add("write", lambda *a: (self.app.cfg.update(cb_mode=self.cb_mode.get(), cb_src=self.cb_src.get()),
-                                               self.save_cfg_soon(), self.cb_refresh()))
-        self.cb_info = olab(C, "", fg=DIM, wraplength=300); self.cb_info.pack(fill="x", pady=(2, 0))
-        fr = tk.Frame(C, bg=PANEL); fr.pack(fill="both", expand=True, pady=(2, 0))
-        cv = self.cbc = tk.Canvas(fr, bg=BG, highlightthickness=0, relief="sunken", bd=2)
-        sb = ttk.Scrollbar(fr, command=cv.yview, style="Stone.Vertical.TScrollbar")
-        cv.config(yscrollcommand=lambda a, b: (sb.set(a, b), self.cb_load_visible()))
-        sb.pack(side="right", fill="y"); cv.pack(side="left", fill="both", expand=True)
-        cv.bind("<Configure>", lambda e: self.cb_draw() if e.width != getattr(self, "_cb_w", 0) else None)
-        cv.bind("<Button-1>", self.cb_click)
-        cv.bind("<Double-Button-1>", lambda e: self.cb_click(e, nxt=True))
-        cv.bind("<Button-4>", lambda e: cv.yview_scroll(-2, "units")); cv.bind("<Button-5>", lambda e: cv.yview_scroll(2, "units"))
-        cv.bind_all("<MouseWheel>", lambda e: cv.yview_scroll(int(-e.delta / 40), "units")
-                    if self.cb_shown() and self._over(e, cv) else None, add="+")
-        for k, d in (("<Up>", -1), ("<Down>", 1), ("<Left>", -1), ("<Right>", 1)):
-            cv.bind(k, lambda e, d=d, k=k: self.cb_step(d, vertical=k in ("<Up>", "<Down>")))
-        Tip(cv, self.cb_tip)
-        self.cb_items, self.cb_sel, self._cb_pil, self._cb_tk, self._cb_queue, self._cb_job = [], None, {}, {}, [], None
-
-    def toggle_char_browser(self):
-        self._cb_on = not getattr(self, "_cb_on", False)
-        if not self._cb_on:
-            self.lists.pack(fill="both", expand=True, before=self.cbf); self.cbf.pack_forget(); self.cb_btn_txt("Characters")
-        else:
-            if getattr(self, "pm", None) is not None: self.exit_patch_mode()
-            self.cbf.pack(fill="both", expand=True, after=self.lists); self.lists.pack_forget(); self.cb_btn_txt("Files")
-            self.cb_refresh(); self.cbc.focus_set()
-        self.repaint()
-
-    def cb_btn_txt(self, t):
-        try:
-            img, w, h = btn_face(t); self.cb_btn.config(image=img, width=w, height=h)
-        except Exception: self.cb_btn.config(text=t)
-
-    def cb_shown(self):
-        return getattr(self, "_cb_on", False)
-
-    def cb_key(self, r):
-        """(archive, record) of the sprite the browser shows for a record, or ("name", FlatTextureName); None if unset."""
+    # ---------- sprite browsers: the left pillar flips to the original NPCs, the right pillar to the replacers
+    def sprite_key(self, r, kind):
+        """(archive, record) of a record's original ('orig') or replacement ('repl') sprite, ("name", FlatTextureName)
+        for named replacements, None if unset."""
         ok = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0
-        if self.cb_src.get() == "Original":
+        if kind == "orig":
             a, rec = r.get("TextureArchive"), r.get("TextureRecord")
             return (a, rec) if ok(a) and ok(rec) else None
         a, rec = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
@@ -1964,170 +2100,178 @@ class Editor:
         return ("name", str(n)) if n not in (None, "", -1, "-1") else None
 
     @staticmethod
-    def cb_name(key):
+    def sprite_name(key):
         return key[1] if key[0] == "name" else f"{key[0]:03d}_{key[1]}"
 
-    def cb_refresh_soon(self):
-        if not self.cb_shown(): return
-        if getattr(self, "_cb_rjob", None): self.cv.after_cancel(self._cb_rjob)
-        self._cb_rjob = self.cv.after(500, self.cb_refresh)
-
-    def cb_refresh(self):
-        self._cb_rjob = None
-        if not self.cb_shown(): return
-        if getattr(self, "_cb_index", None) is not self.index or getattr(self, "_cb_orig", None) != self.orig_src.get():
-            self._cb_pil.clear(); self._cb_tk.clear()           # folders reloaded / other original source: new pictures
-            self._cb_index, self._cb_orig = self.index, self.orig_src.get()
-        act = self.filter_active(); ents = {}; nrec = 0
-        for fi in self.fmap:
-            for ri, r in enumerate(self.files[fi].records):
-                if act and not self.rec_matches(r): continue
-                k = self.cb_key(r)
-                if k is None: continue
-                nrec += 1
-                e = ents.setdefault(k, {"key": k, "name": self.cb_name(k), "refs": [],
-                                        "desc": r.get("Description") or r.get("Category") or Path(self.files[fi].name).stem})
-                e["refs"].append((fi, ri))
-        self.cb_items = sorted(ents.values(), key=lambda e: (e["key"][0] == "name", e["key"]))
-        what = "replacement sprites" if self.cb_src.get() == "Replacer" else "original NPCs"
-        self.cb_info.config(text=f"{len(self.cb_items)} {what} in {nrec} record(s)"
-                                 + (" (filtered)" if act else "") + ". Click = show, again = next record.")
-        if self.cb_sel not in ents: self.cb_sel = None
-        self.cb_draw()
-
-    def cb_layout(self):
-        W = max(self.cbc.winfo_width() - 6, 50)
-        if self.cb_mode.get() == "Grid":
-            cols = max(1, W // self.CB_CELL_W); cw = W / cols
-            return cols, cw, self.CB_CELL_H
-        return 1, W, self.CB_LIST_H
-
-    def cb_box(self, i):
-        cols, cw, ch = self.cb_layout()
-        x0, y0 = 3 + (i % cols) * cw, 3 + (i // cols) * ch
-        return x0, y0, x0 + cw, y0 + ch
-
-    def cb_draw(self):
-        cv = self.cbc; cv.delete("all"); self._cb_w = cv.winfo_width(); self._cb_queue = []
-        cols, cw, ch = self.cb_layout(); grid = self.cb_mode.get() == "Grid"
-        font = ("Segoe UI", 8 if grid else 9)
-        for i, e in enumerate(self.cb_items):
-            x0, y0, x1, y1 = self.cb_box(i)
-            sel = e["key"] == self.cb_sel
-            cv.create_rectangle(x0 + 1, y0 + 1, x1 - 1, y1 - 1, outline=ACCENT if sel else "#3a332a",
-                                fill=ACCENT if sel else "", width=1, tags=(f"bg{i}",))
-            n = len(e["refs"]); cnt = f" ({n})" if n > 1 else ""
-            if grid:
-                cv.create_text((x0 + x1) / 2, y1 - 9, text=e["name"] + cnt, fill=FG, font=font, width=cw - 4, tags=(f"t{i}",))
-            else:
-                cv.create_text(x0 + 6, y0 + ch / 2 - 7, anchor="w", text=e["name"] + cnt, fill=FG, font=("Segoe UI", 9, "bold"))
-                cv.create_text(x0 + 6, y0 + ch / 2 + 8, anchor="w", text=str(e["desc"])[:60], fill=DIM, font=font,
-                               width=cw - ch - 14)
-        rows = -(-len(self.cb_items) // cols)
-        cv.config(scrollregion=(0, 0, cw * cols, rows * ch + 6))
-        if not self.cb_items:
-            cv.create_text(max(cv.winfo_width(), 100) / 2, 30, text="No NPCs in this view", fill=DIM, font=font)
-        self.cb_load_visible()
-
-    def cb_visible(self):
-        if not self.cb_items: return range(0)
-        cols, cw, ch = self.cb_layout()
-        top = self.cbc.canvasy(0); bot = top + self.cbc.winfo_height()
-        r0 = max(0, int((top - 3) // ch)); r1 = int((bot - 3) // ch) + 1
-        return range(r0 * cols, min(len(self.cb_items), (r1 + 1) * cols))
-
-    def cb_load_visible(self):
-        if not self.cb_items or not self.cb_shown(): return
-        want = [i for i in self.cb_visible() if not self.cbc.find_withtag(f"im{i}")]
-        self._cb_queue = want + [i for i in self._cb_queue if i not in want]
-        if want and not self._cb_job: self._cb_job = self.cv.after(1, self.cb_work)
-
-    def cb_work(self):
-        self._cb_job = None; t0 = time.perf_counter(); vis = set(self.cb_visible())
-        while self._cb_queue and time.perf_counter() - t0 < 0.04:
-            i = self._cb_queue.pop(0)
-            if i not in vis or i >= len(self.cb_items) or self.cbc.find_withtag(f"im{i}"): continue
-            self.cb_put_thumb(i)
-        if self._cb_queue: self._cb_job = self.cv.after(1, self.cb_work)
-
-    def cb_frame0(self, key):
-        if key not in self._cb_pil:
+    def br_frame0(self, key, kind):
+        """First frame of a sprite, cached per folder load."""
+        if getattr(self, "_br_index", None) is not self.index or getattr(self, "_br_orig", None) != self.orig_src.get():
+            self._br_pil = {}; self._br_index, self._br_orig = self.index, self.orig_src.get()
+            for b in (self.bl, self.br): b.clear_cache()
+        ck = (kind, key)
+        if ck not in self._br_pil:
             im = None
-            try:
-                if key[0] == "name":
-                    p = self.index.frames(key[1]); im = D.open_rgba(p[0]) if p else None
-                else:
-                    modded = self.cb_src.get() == "Replacer" or self.orig_src.get() == "weeb"
-                    frames, _ = self.flat(key[0], key[1], modded); im = frames[0] if frames else None
-            except Exception: im = None
-            self._cb_pil[key] = im
-        return self._cb_pil[key]
+            if key[0] == "name":
+                p = self.index.frames(key[1]); im = D.open_rgba(p[0]) if p else None
+            else:
+                frames, _ = self.flat(key[0], key[1], kind == "repl" or self.orig_src.get() == "weeb")
+                im = frames[0] if frames else None
+            self._br_pil[ck] = im
+        return self._br_pil[ck]
 
-    def cb_put_thumb(self, i):
-        e = self.cb_items[i]; x0, y0, x1, y1 = self.cb_box(i); grid = self.cb_mode.get() == "Grid"
-        bw, bh = (x1 - x0 - 8, y1 - y0 - 24) if grid else (y1 - y0 - 6, y1 - y0 - 6)
-        tk_key = (e["key"], self.cb_src.get(), int(bw), int(bh))
-        ph = self._cb_tk.get(tk_key)
-        if ph is None:
-            im = self.cb_frame0(e["key"])
-            if im is None:
-                self.cbc.create_text((x0 + x1) / 2 if grid else x1 - bw / 2 - 4, y0 + 4 + bh / 2, text="?", fill=WARN_SOFT,
-                                     font=("Segoe UI", 14, "bold"), tags=(f"im{i}", "thumb"))
-                return
-            s = min(bw / im.width, bh / im.height)
-            w, h = max(1, round(im.width * s)), max(1, round(im.height * s))
-            ph = self._cb_tk[tk_key] = ImageTk.PhotoImage(im.resize((w, h), Image.NEAREST if s >= 1 else Image.BOX))
-        cx = (x0 + x1) / 2 if grid else x1 - 4 - bw / 2
-        cy = y0 + 4 + bh / 2 if grid else (y0 + y1) / 2
-        self.cbc.create_image(cx, cy, image=ph, tags=(f"im{i}", "thumb"))
+    def br_collect(self, kind, only=None):
+        act = self.filter_active(); ents = {}; n = 0
+        for fi in self.fmap:
+            f = self.files[fi]
+            for ri, r in enumerate(f.records):
+                if act and not self.rec_matches(r): continue
+                k = self.sprite_key(r, kind)
+                if k is None or (only is not None and self.sprite_key(r, "orig") != only): continue
+                n += 1
+                e = ents.setdefault(k, {"key": k, "name": self.sprite_name(k), "refs": [],
+                                        "desc": r.get("Description") or r.get("Category") or Path(f.name).stem})
+                e["refs"].append((fi, ri))
+        return sorted(ents.values(), key=lambda e: (e["key"][0] == "name", e["key"])), n
 
-    def cb_index_at(self, e):
-        cols, cw, ch = self.cb_layout()
-        x, y = self.cbc.canvasx(e.x) - 3, self.cbc.canvasy(e.y) - 3
-        if x < 0 or y < 0 or x >= cols * cw: return None
-        i = int(y // ch) * cols + int(x // cw)
-        return i if 0 <= i < len(self.cb_items) else None
+    def br_refresh_soon(self):
+        if not (self.bl.on or self.br.on): return
+        if getattr(self, "_br_job", None): self.cv.after_cancel(self._br_job)
+        self._br_job = self.cv.after(500, self.br_refresh)
 
-    def cb_click(self, e, nxt=False):
-        self.cbc.focus_set(); i = self.cb_index_at(e)
-        if i is not None: self.cb_select(i, cycle=True)
+    def br_refresh(self):
+        self._br_job = None
+        flt = " (filtered)" if self.filter_active() else ""
+        if self.bl.on:
+            items, n = self.br_collect("orig")
+            self.bl.set_items(items, "Original NPCs", f"{len(items)} NPCs replaced by {n} record(s){flt}. "
+                                                       "Click = show it and its replacers on the right.")
+        if self.br.on:
+            only = self.bl.sel if (self.bl.on and self.bl.sel is not None and not self._br_all) else None
+            items, n = self.br_collect("repl", only)
+            head = f"Replacing {self.sprite_name(only)}" if only else "Replacers"
+            self.br.set_items(items, head, f"{len(items)} sprite(s) in {n} record(s){flt}. Click = show, "
+                                           "again = next record using it, double-click = edit.")
+            self.br_all_btn.pack(side="left") if only else self.br_all_btn.pack_forget()
+            r = self.cur(); k = self.sprite_key(r, "repl") if r else None
+            if k is not None and any(it["key"] == k for it in items): self.br.mark(k)
 
-    def cb_select(self, i, cycle=False):
-        e = self.cb_items[i]; refs = e["refs"]
-        cur = (self.fi, self.ri)
-        j = (refs.index(cur) + 1) % len(refs) if cycle and e["key"] == self.cb_sel and cur in refs else 0
-        old = self.cb_sel; self.cb_sel = e["key"]
-        for k in (old, e["key"]):
-            for n, it in enumerate(self.cb_items):
-                if it["key"] == k:
-                    on = k == self.cb_sel
-                    self.cbc.itemconfig(f"bg{n}", outline=ACCENT if on else "#3a332a", fill=ACCENT if on else "")
+    def br_goto(self, it, cycle):
+        refs = it["refs"]; cur = (self.fi, self.ri)
+        j = (refs.index(cur) + 1) % len(refs) if cycle and cur in refs else (refs.index(cur) if cur in refs else 0)
         fi, ri = refs[j]
         if fi != self.fi: self.select_file(fi)
         self.select_rec(ri)
-        x0, y0, x1, y1 = self.cb_box(i); top = self.cbc.canvasy(0); h = self.cbc.winfo_height()
-        total = float(self.cbc.cget("scrollregion").split()[3] or 1)
-        if y0 < top: self.cbc.yview_moveto(max(0, y0 - 3) / total)
-        elif y1 > top + h: self.cbc.yview_moveto((y1 + 3 - h) / total)
-        if len(refs) > 1:
-            self.say(f"{e['name']}: record {j + 1} of {len(refs)} using it (click again for the next).")
+        if len(refs) > 1: self.say(f"{it['name']}: record {j + 1} of {len(refs)} using it (click again for the next).")
 
-    def cb_step(self, d, vertical=False):
-        if not self.cb_items: return
-        cols = self.cb_layout()[0] if vertical else 1
-        cur = next((n for n, it in enumerate(self.cb_items) if it["key"] == self.cb_sel), None)
-        i = 0 if cur is None else max(0, min(len(self.cb_items) - 1, cur + d * cols))
-        self.cb_select(i)
+    def bl_pick(self, it, cycle):
+        self._br_all = False; self.br_goto(it, cycle)
+        if self.br.on: self.br_refresh()
 
-    def cb_tip(self, e):
-        i = self.cb_index_at(e)
-        if i is None: return ""
-        it = self.cb_items[i]; lines = [f"{it['name']}  ({len(it['refs'])} record{'s' if len(it['refs']) != 1 else ''})"]
+    def br_pick(self, it, cycle):
+        self.br_goto(it, cycle)
+        if self.bl.on:
+            r = self.cur(); k = self.sprite_key(r, "orig") if r else None
+            if k is not None and any(x["key"] == k for x in self.bl.items): self.bl.mark(k)
+
+    def br_show_all(self):
+        self._br_all = True; self.br_refresh()
+
+    def br_tip(self, it, kind):
+        lines = [f"{it['name']}  ({len(it['refs'])} record{'s' if len(it['refs']) != 1 else ''})"]
         for fi, ri in it["refs"][:12]:
-            r = self.files[fi].records[ri]
-            lines.append(f"{self.files[fi].name}: {ri + 1}. {r.get('Description') or N.replacement_label(r)}")
+            r = self.files[fi].records[ri]; other = self.sprite_key(r, "repl" if kind == "orig" else "orig")
+            via = f" -> {self.sprite_name(other)}" if (other and kind == "orig") else (f" (replaces {self.sprite_name(other)})" if other else "")
+            lines.append(f"{self.files[fi].name}: {ri + 1}. {r.get('Description') or N.replacement_label(r)}{via}")
         if len(it["refs"]) > 12: lines.append(f"... and {len(it['refs']) - 12} more")
         return "\n".join(lines)
+
+    def flip_left(self, on=None):
+        on = (not self.bl.on) if on is None else on
+        if on == self.bl.on: return
+        if on:
+            if getattr(self, "pm", None) is not None: self.exit_patch_mode()
+            self.bl.frame.pack(fill="both", expand=True, after=self.lists); self.lists.pack_forget()
+        else:
+            self.lists.pack(fill="both", expand=True, before=self.bl.frame); self.bl.frame.pack_forget()
+        self.bl.on = on; self.pod_btn_text(); self.br_refresh(); self.repaint()
+        if on: self.bl.cv.focus_set()
+
+    def flip_right(self, on=None):
+        on = (not self.br.on) if on is None else on
+        if on == self.br.on: return
+        if on:
+            self.br.frame.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
+        else:
+            self.rform.pack(fill="both", expand=True, before=self.br.frame); self.br.frame.pack_forget()
+        self.br.on = on; self.pod_btn_text(); self.br_refresh(); self.repaint()
+        if on: self.br.cv.focus_set()
+
+    def pod_btn_text(self):
+        for k, t in (("orig", "Show files" if self.bl.on else "Browse NPCs"), ("repl", "Edit record" if self.br.on else "Browse replacers")):
+            b = self.pod_btns[k][0]
+            try:
+                img, w, h = btn_face(t, accent=True, size=16); b.config(image=img, width=w, height=h)
+            except Exception: b.config(text=t)
+
+    # ---------- player height marker (DFU PlayerHeightChanger: standing capsule 1.8 units, eyes 0.09 below its top)
+    PLAYER_H, PLAYER_EYE = 1.8, 1.71
+
+    def draw_player_marker(self, ppu):
+        """A ruler as tall as the player left of the original sprite and right of the replacement, scaled like the
+        sprites (so it follows the zoom). Tick at eye height."""
+        g = getattr(self, "geo", None)
+        on = bool(ppu) and g is not None and self.show_player.get() and \
+            self.cv.itemcget(self.views["repl"]["flat"].item, "state") != "hidden"
+        for side in self.pmark.values():
+            for x in side["lines"]: self.cv.itemconfig(x, state="normal" if on else "hidden")
+            self.cv.itemconfig(side["label"].it, state="normal" if on else "hidden")
+        if not on: return
+        cxz = getattr(self, "_cxz", None) or g["cx"]
+        for k, side in self.pmark.items():
+            P = self.views[k]["flat"]; foot = P.box[1]
+            head = foot - self.PLAYER_H * ppu; eye = foot - self.PLAYER_EYE * ppu
+            half = (P.world[0] * ppu / 2) if P.world else 30
+            half = min(max(half, 20), (g["rx"] - g["lx"]) / 4 - 24)
+            x = cxz[k] - half - 16 if k == "orig" else cxz[k] + half + 16
+            bar, c1, c2, ey = side["lines"]
+            self.cv.coords(bar, x, foot, x, head)
+            self.cv.coords(c1, x - 7, head, x + 7, head); self.cv.coords(c2, x - 7, foot, x + 7, foot)
+            self.cv.coords(ey, x - 4, eye, x + 4, eye)
+            side["label"].place(x, head - 2, "s", 80)
+            for it in side["lines"]: self.cv.tag_raise(it)
+            self.cv.tag_raise(side["label"].it)
+
+    # ---------- enlarged portrait: an overlay over the scene (nothing opens in a new window)
+    def portrait_popup(self, k):
+        if getattr(self, "_bigk", None) == k: return self.close_big()
+        self._bigk = k; src = self.views[k]["portrait"]; P = self.bigP
+        P.frames, P.ft, P.t0, P.override, P.empty_text = src.frames, src.ft, src.t0, src.override, src.empty_text
+        g = self.geo; W = g["rx"] - g["lx"]; Hh = g["ttop"]
+        side = max(64, min(W, Hh) - 40); cx, cy = (g["lx"] + g["rx"]) / 2, Hh / 2
+        self.cv.coords(self.big_bg, g["lx"], 0, g["rx"], Hh)
+        self.big_title.config(text=("Original" if k == "orig" else "Replacement") + " portrait  -  click or Esc to close")
+        self.big_title.place(cx, 8, "n", W - 20)
+        for x in self._big_items(): self.cv.itemconfig(x, state="normal"); self.cv.tag_raise(x)
+        for b in self.pod_btns.values(): self.cv.itemconfig(b[1], state="hidden")
+        P._cache = {}; P._comp = {}; P._last = None; P.set_box(cx, cy + 10, side, side)
+
+    def _big_items(self):
+        return [self.big_bg, self.bigP.item, self.bigP.text.it, self.big_title.it]
+
+    def close_big(self):
+        self._bigk = None
+        for x in self._big_items(): self.cv.itemconfig(x, state="hidden")
+        if self.cv.itemcget(self.views["repl"]["flat"].item, "state") != "hidden":
+            for b in self.pod_btns.values(): self.cv.itemconfig(b[1], state="normal")
+
+    def big_tick(self):
+        k = getattr(self, "_bigk", None)
+        if k is None: return
+        src, P = self.views[k]["portrait"], self.bigP
+        if P.frames is not src.frames or P.override is not src.override:
+            P.frames, P.ft, P.t0, P.override, P.empty_text = src.frames, src.ft, src.t0, src.override, src.empty_text
+            P._cache = {}; P._comp = {}; P._last = None; P.draw(force=True)
+        else: P.draw()
 
     def build_patch_mode(self, parent):
         P = self.pmf = tk.Frame(parent, bg=PANEL)
@@ -2152,7 +2296,7 @@ class Editor:
         return s[5:] if s.startswith("Mod: ") else ("Vanilla" if s == self.SRC_VAN else "Mods")
 
     def enter_patch_mode(self):
-        if self.cb_shown(): self.toggle_char_browser()
+        self.flip_left(False)
         R = getattr(self, "report", None)
         if not R:
             self.flt["report"].set(True); self.toggle_report(); R = getattr(self, "report", None)
@@ -2322,7 +2466,7 @@ class Editor:
         if self.fi not in self.fmap:
             self.fi = self.fmap[0] if self.fmap else None
             if self.fi is not None: self.flb.selection_set(0)
-        self.fill_records(); self.cb_refresh()
+        self.fill_records(); self.br_refresh()
         if self.ri in self.rmap: self.rlb.selection_set(self.rmap.index(self.ri))
         elif self.rmap: self.rlb.selection_set(0); self.pick_record()
         if self.filter_active():
@@ -3126,6 +3270,7 @@ class Editor:
         self.place_podiums(ppu)
         for p in boxes:
             p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
+        self.draw_player_marker(ppu)
 
     def place_podiums(self, ppu=None):
         """Podiums scale with the sprites (same pixels per world unit), around the sprites' feet: a very tall sprite
@@ -3205,32 +3350,6 @@ class Editor:
         lab(d, "Overlays: add _Ovl before _Win/_Los/_Grt (generic: Ovl_Win / Ovl_Los).  Loop order: <name>-0.json with "
                '{"loopFrames":[...]} (loose StreamingAssets/Textures/CifRci only).  Sounds go in Sound/PortraitSounds.',
             fg=DIM, wraplength=600, justify="left").pack(anchor="w")
-
-    def portrait_popup(self, k):
-        """Pop-out window showing this side's portrait large, following the record / variant / reactions shown."""
-        old = self._big.get(k)
-        if old and old["win"].winfo_exists(): old["win"].lift(); return
-        src = self.views[k]["portrait"]
-        d = tk.Toplevel(self.cv, bg="#000000"); d.title(("Original" if k == "orig" else "Replacement") + " portrait")
-        side = int(min(640, self.cv.winfo_screenheight() * 0.7)); d.geometry(f"{side}x{side}")
-        c = tk.Canvas(d, bg="#000000", highlightthickness=0); c.pack(fill="both", expand=True)
-        P = Player(c); P.frames, P.ft, P.t0, P.override = src.frames, src.ft, src.t0, src.override; P.empty_text = src.empty_text
-        c.bind("<Configure>", lambda e: P.set_box(e.width / 2, e.height / 2, e.width - 8, e.height - 8))
-        c.bind("<Double-Button-1>", lambda e: self.edit_image(k, "portrait"))
-        d.bind("<Escape>", lambda e: d.destroy())
-        self._big[k] = dict(win=d, p=P)
-        self.say("Portrait popped out: resize the window to scale it (whole-number zoom, pixels stay sharp); Esc closes.")
-
-    def big_tick(self):
-        for k, b in list(self._big.items()):
-            try:
-                if not b["win"].winfo_exists(): del self._big[k]; continue
-            except tk.TclError: del self._big[k]; continue
-            src, P = self.views[k]["portrait"], b["p"]
-            if P.frames is not src.frames or P.override is not src.override:
-                P.frames, P.ft, P.t0, P.override, P.empty_text = src.frames, src.ft, src.t0, src.override, src.empty_text
-                P._cache = {}; P._comp = {}; P._last = None; P.draw(force=True)
-            else: P.draw()
 
     def tick(self):
         try: self.big_tick()
