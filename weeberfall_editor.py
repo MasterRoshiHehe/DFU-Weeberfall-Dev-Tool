@@ -744,12 +744,15 @@ class Editor:
                 self.cv.tag_bind(it, "<Enter>", lambda e: self.cv.config(cursor="hand2"))
                 self.cv.tag_bind(it, "<Leave>", lambda e: self.cv.config(cursor=""))
             self.big_btns[k] = (b, t)
-        # player-height rulers (left of the original, right of the replacement)
-        self.show_player = tk.BooleanVar(value=self.app.cfg.get("player_h", True)); self.pmark = {}
-        for k in ("orig", "repl"):
-            lines = [self.cv.create_line(0, 0, 1, 1, fill="#7fd3ff", width=w, tags=("edview", "pmark")) for w in (2, 2, 2, 2)]
-            lab_ = CText(self.cv, width=80, fill="#7fd3ff"); lab_.config(text="Player 1.8"); self.cv.addtag_withtag("pmark", lab_.it)
-            self.pmark[k] = dict(lines=lines, label=lab_)
+        # player-height arrows at the scene edges (hover shows the value)
+        self.show_player = tk.BooleanVar(value=self.app.cfg.get("player_h", True))
+        self.pmark = {k: self.cv.create_polygon(0, 0, 1, 1, 0, 1, fill="#d81e10", outline="#000000", width=2,
+                                                tags=("edview", "pmark")) for k in ("orig", "repl")}
+        self.ptip = CText(self.cv, width=300, fill=TEXT); self.cv.addtag_withtag("pmark", self.ptip.it)
+        for it in self.pmark.values():
+            self.cv.tag_bind(it, "<Enter>", lambda e: self.player_tip(e, True))
+            self.cv.tag_bind(it, "<Motion>", lambda e: self.player_tip(e, True))
+            self.cv.tag_bind(it, "<Leave>", lambda e: self.player_tip(e, False))
         # big buttons over the podiums: flip the left pillar to the original NPCs, the right one to the replacers
         self.pod_btns = {}
         for k, cmd, tip in (("orig", lambda: self.flip_left(), "Flip the left side between the file lists and a browser of the original NPCs"),
@@ -758,7 +761,7 @@ class Editor:
             self.pod_btns[k] = (b, self.cv.create_window(0, 0, window=b, anchor="n", tags=("edview",)))
         # enlarged portrait overlay (instead of a new window)
         self._bigk = None
-        self.big_bg = self.cv.create_rectangle(0, 0, 1, 1, fill="#000000", outline=TEXT, state="hidden", tags=("edview", "bigov"))
+        self.big_bg = self.cv.create_image(0, 0, anchor="nw", state="hidden", tags=("edview", "bigov"))
         self.bigP = Player(self.cv); self.big_title = CText(self.cv, width=400, fill=TEXT)
         for x in (self.bigP.item, self.bigP.text.it, self.big_title.it): self.cv.addtag_withtag("bigov", x)
         for x in (self.big_bg, self.bigP.item):
@@ -778,7 +781,7 @@ class Editor:
         ph_ = OCheck(r4, "Player height", self.show_player, command=lambda: (self.app.cfg.__setitem__("player_h", self.show_player.get()),
                                                                              self.save_cfg_soon(), self.fit_world()))
         ph_.pack(side="left", padx=(6, 0))
-        Tip(ph_, lambda e: "Show a ruler as tall as the player next to the sprites (DFU: 1.8 units for every race, eyes at 1.71)")
+        Tip(ph_, lambda e: "Show arrows at the player's height at the scene edges (DFU: 1.8 units for every race)")
         r5 = tk.Frame(f, bg=PANEL); r5.pack(anchor="center", pady=(4, 0))
         self.ss_on = tk.BooleanVar(value=False)
         sc = OCheck(r5, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.pack(side="left", padx=(0, 6))
@@ -1037,6 +1040,7 @@ class Editor:
             if getattr(self, "_bigk", None) is None: self.cv.itemconfig("bigov", state="hidden")
             else:
                 for b in self.pod_btns.values(): self.cv.itemconfig(b[1], state="hidden")
+            self.cv.itemconfig(self.ptip.it, state="hidden")
             if not self.show_player.get(): self.cv.itemconfig("pmark", state="hidden")
 
     # ---------- folders / loading
@@ -2217,29 +2221,33 @@ class Editor:
     PLAYER_H, PLAYER_EYE = 1.8, 1.71
 
     def draw_player_marker(self, ppu):
-        """A ruler as tall as the player left of the original sprite and right of the replacement, scaled like the
-        sprites (so it follows the zoom). Tick at eye height."""
+        """Red arrows at the left and right edge of the scene at the player's height (DFU PlayerHeightChanger:
+        1.8 units standing, same for every race). Same baseline (the sprites' feet) and the same pixels-per-unit as
+        the sprites, so it follows the zoom. Hover: the value."""
         g = getattr(self, "geo", None)
         on = bool(ppu) and g is not None and self.show_player.get() and \
             self.cv.itemcget(self.views["repl"]["flat"].item, "state") != "hidden"
-        for side in self.pmark.values():
-            for x in side["lines"]: self.cv.itemconfig(x, state="normal" if on else "hidden")
-            self.cv.itemconfig(side["label"].it, state="normal" if on else "hidden")
+        for it in self.pmark.values(): self.cv.itemconfig(it, state="normal" if on else "hidden")
         if not on: return
-        cxz = getattr(self, "_cxz", None) or g["cx"]
-        for k, side in self.pmark.items():
-            P = self.views[k]["flat"]; foot = P.box[1]
-            head = foot - self.PLAYER_H * ppu; eye = foot - self.PLAYER_EYE * ppu
-            half = (P.world[0] * ppu / 2) if P.world else 30
-            half = min(max(half, 20), (g["rx"] - g["lx"]) / 4 - 24)
-            x = cxz[k] - half - 16 if k == "orig" else cxz[k] + half + 16
-            bar, c1, c2, ey = side["lines"]
-            self.cv.coords(bar, x, foot, x, head)
-            self.cv.coords(c1, x - 7, head, x + 7, head); self.cv.coords(c2, x - 7, foot, x + 7, foot)
-            self.cv.coords(ey, x - 4, eye, x + 4, eye)
-            side["label"].place(x, head - 2, "s", 80)
-            for it in side["lines"]: self.cv.tag_raise(it)
-            self.cv.tag_raise(side["label"].it)
+        foot = self.views["orig"]["flat"].box[1]
+        y = foot - self.PLAYER_H * ppu; self._player_y = y
+        L, H = 34, 13                                       # arrow length / half height
+        for k, it in self.pmark.items():
+            if k == "orig":
+                x0 = g["lx"] + 4; pts = (x0, y - H / 2, x0 + L - H, y - H / 2, x0 + L - H, y - H, x0 + L, y,
+                                         x0 + L - H, y + H, x0 + L - H, y + H / 2, x0, y + H / 2)
+            else:
+                x1 = g["rx"] - 4; pts = (x1, y - H / 2, x1 - L + H, y - H / 2, x1 - L + H, y - H, x1 - L, y,
+                                         x1 - L + H, y + H, x1 - L + H, y + H / 2, x1, y + H / 2)
+            self.cv.coords(it, *pts); self.cv.tag_raise(it)
+
+    def player_tip(self, e, show):
+        t = self.ptip
+        if not show: self.cv.itemconfig(t.it, state="hidden"); return
+        t.config(text=f"Player Height: {self.PLAYER_H:g} Units")
+        g = self.geo; x = e.x + 14 if e.x < (g["lx"] + g["rx"]) / 2 else e.x - 14
+        t.place(x, e.y - 8, "sw" if e.x < (g["lx"] + g["rx"]) / 2 else "se", 300)
+        self.cv.itemconfig(t.it, state="normal"); self.cv.tag_raise(t.it)
 
     # ---------- enlarged portrait: an overlay over the scene (nothing opens in a new window)
     def portrait_popup(self, k):
@@ -2248,7 +2256,13 @@ class Editor:
         P.frames, P.ft, P.t0, P.override, P.empty_text = src.frames, src.ft, src.t0, src.override, src.empty_text
         g = self.geo; W = g["rx"] - g["lx"]; Hh = g["ttop"]
         side = max(64, min(W, Hh) - 40); cx, cy = (g["lx"] + g["rx"]) / 2, Hh / 2
-        self.cv.coords(self.big_bg, g["lx"], 0, g["rx"], Hh)
+        self.cv.coords(self.big_bg, g["lx"], 0); self._big_bgimg = None
+        bg = getattr(self.app, "bg_pil", None)
+        if bg is not None:                                    # the tavern behind the scene, zoomed in 1.6x
+            z = 1.6; cw_, ch_ = W / z, Hh / z
+            box = (int(cx - cw_ / 2), int(Hh / 2 - ch_ / 2), int(cx + cw_ / 2), int(Hh / 2 + ch_ / 2))
+            self._big_bgimg = ImageTk.PhotoImage(bg.crop(box).resize((int(W), int(Hh)), Image.BICUBIC))
+        self.cv.itemconfig(self.big_bg, image=self._big_bgimg or "")
         self.big_title.config(text=("Original" if k == "orig" else "Replacement") + " portrait  -  click or Esc to close")
         self.big_title.place(cx, 8, "n", W - 20)
         for x in self._big_items(): self.cv.itemconfig(x, state="normal"); self.cv.tag_raise(x)
