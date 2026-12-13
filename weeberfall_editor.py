@@ -746,8 +746,12 @@ class Editor:
             self.big_btns[k] = (b, t)
         # player-height arrows at the scene edges (hover shows the value)
         self.show_player = tk.BooleanVar(value=self.app.cfg.get("player_h", True))
-        self.pmark = {k: self.cv.create_polygon(0, 0, 1, 1, 0, 1, fill="#d81e10", outline="#000000", width=2,
-                                                tags=("edview", "pmark")) for k in ("orig", "repl")}
+        self.pmark = {k: self.cv.create_image(0, 0, tags=("edview", "pmark")) for k in ("orig", "repl")}
+        try:
+            arr = Image.open(SRC / "PlayerArrow.png").convert("RGBA"); arr = arr.resize((arr.width * 2, arr.height * 2), Image.NEAREST)
+            self._parr = {"orig": ImageTk.PhotoImage(arr), "repl": ImageTk.PhotoImage(arr.transpose(Image.FLIP_LEFT_RIGHT))}
+            for k, it in self.pmark.items(): self.cv.itemconfig(it, image=self._parr[k])
+        except Exception: self._parr = {}
         self.ptip = CText(self.cv, width=300, fill=TEXT); self.cv.addtag_withtag("pmark", self.ptip.it)
         for it in self.pmark.values():
             self.cv.tag_bind(it, "<Enter>", lambda e: self.player_tip(e, True))
@@ -2221,7 +2225,7 @@ class Editor:
     PLAYER_H, PLAYER_EYE = 1.8, 1.71
 
     def draw_player_marker(self, ppu):
-        """Red arrows at the left and right edge of the scene at the player's height (DFU PlayerHeightChanger:
+        """Arrows (src/PlayerArrow.png) at the left and right edge of the scene at the player's height (DFU PlayerHeightChanger:
         1.8 units standing, same for every race). Same baseline (the sprites' feet) and the same pixels-per-unit as
         the sprites, so it follows the zoom. Hover: the value."""
         g = getattr(self, "geo", None)
@@ -2231,15 +2235,10 @@ class Editor:
         if not on: return
         foot = self.views["orig"]["flat"].box[1]
         y = foot - self.PLAYER_H * ppu; self._player_y = y
-        L, H = 34, 13                                       # arrow length / half height
-        for k, it in self.pmark.items():
-            if k == "orig":
-                x0 = g["lx"] + 4; pts = (x0, y - H / 2, x0 + L - H, y - H / 2, x0 + L - H, y - H, x0 + L, y,
-                                         x0 + L - H, y + H, x0 + L - H, y + H / 2, x0, y + H / 2)
-            else:
-                x1 = g["rx"] - 4; pts = (x1, y - H / 2, x1 - L + H, y - H / 2, x1 - L + H, y - H, x1 - L, y,
-                                         x1 - L + H, y + H, x1 - L + H, y + H / 2, x1, y + H / 2)
-            self.cv.coords(it, *pts); self.cv.tag_raise(it)
+        for k, it in self.pmark.items():       # the arrow's tip (its pointy middle) sits exactly on the player's height
+            if k == "orig": self.cv.coords(it, g["lx"] + 4, y); self.cv.itemconfig(it, anchor="w")
+            else: self.cv.coords(it, g["rx"] - 4, y); self.cv.itemconfig(it, anchor="e")
+            self.cv.tag_raise(it)
 
     def player_tip(self, e, show):
         t = self.ptip
