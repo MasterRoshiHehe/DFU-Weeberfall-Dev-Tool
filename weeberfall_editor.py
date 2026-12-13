@@ -437,6 +437,23 @@ class SpriteBrowser:
         return self.tipfn(self.items[i]) if (i is not None and self.tipfn) else ""
 
 
+# Listbox keyboard fix: Tk's Up/Down move from the listbox's *active* item, which selection_set() does not update.
+# After a click elsewhere, a jump from the sprite browser or a list refill, Down then started from a stale spot and
+# skipped rows. Every selection_set of a single row now also makes that row active (all lists in the tool).
+_tk_selection_set = tk.Listbox.selection_set
+
+
+def _selection_set_and_activate(self, first, last=None):
+    _tk_selection_set(self, first, last)
+    if last is None:
+        try: self.activate(first)
+        except tk.TclError: pass
+
+
+tk.Listbox.selection_set = _selection_set_and_activate
+tk.Listbox.select_set = _selection_set_and_activate
+
+
 # ---------------------------------------------------------------- animation
 class Player:
     """Draws frames as one image item on the main canvas, fitted into a box, at a fixed frame time
