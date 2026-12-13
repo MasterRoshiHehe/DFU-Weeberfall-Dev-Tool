@@ -800,6 +800,9 @@ class Editor:
         OCheck(r4, "Sound", self.sound).pack(side="left", padx=(0, 6))
         btn(r4, "Portrait files…", self.coverage_dialog).pack(side="left")
         cc = OCheck(r4, "Censored", self.censored, command=self.toggle_censored); cc.pack(side="left", padx=(6, 0))
+        ff = btn(r4, "Fill frames", self.fill_frames); ff.pack(side="left", padx=(4, 0))
+        Tip(ff, lambda e: "When the censored and uncensored sprite/portrait of this record have different frame counts, "
+                          "give the one with fewer frames the missing frames as copies of its own frames (in order).")
         ph_ = OCheck(r4, "Player height", self.show_player, command=lambda: (self.app.cfg.__setitem__("player_h", self.show_player.get()),
                                                                              self.save_cfg_soon(), self.fit_world()))
         ph_.pack(side="left", padx=(6, 0))
@@ -1167,6 +1170,46 @@ class Editor:
             cs, us = self.png_size(cf[0]), self.png_size(uf[0])
             if cs and us and cs != us: out.append(("warn", key, f"censored {what}: {cs[0]}x{cs[1]}px, uncensored is {us[0]}x{us[1]}px"))
         return out
+
+    def fill_frames(self):
+        """Censored vs uncensored sprite/portrait with different frame counts: the version with fewer frames gets new
+        frames copied from its own existing ones (repeated in order), named base-N.png next to them."""
+        r = self.cur(); sfw, unc = self.sfw_index, getattr(self, "unc_index", None)
+        if r is None: return
+        if sfw is None or unc is None: return self.say("Set the censor patch folder under Folders first.")
+        ra, rr, fp = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait")
+        bases = [f"{ra:03d}_{rr}"] if isinstance(ra, int) and isinstance(rr, int) else []
+        if isinstance(fp, int) and fp > 502: bases += sorted(self.sfw_pbases.get(fp, ()))
+        done = []
+        for b in bases:
+            cf, uf = sfw.frames(b), unc.frames(b)
+            if not cf or not uf or len(cf) == len(uf): continue
+            have, want, tag = (cf, len(uf), "censored") if len(cf) < len(uf) else (uf, len(cf), "uncensored")
+            folder = Path(have[0]).parent; stem = Path(have[0]).name.rsplit("-", 1)[0]
+            new = []
+            for i in range(len(have), want):
+                shutil.copyfile(have[i % len(have)], folder / f"{stem}-{i}.png"); new.append(f"{stem}-{i}.png")
+            man = self.add_to_manifest(folder, Path(have[0]).name, new)
+            done.append(f"{tag} {b}: {len(have)} -> {want} frames" + (f" (added to {man})" if man else ""))
+        if not done: return self.say("Censored and uncensored versions of this record already have the same frame counts.")
+        self.reload_index_only(); self._iss_cache = {}; self.refresh_preview(); self.show_msgs(); self.fill_files(); self.fill_records_keep()
+        self.say("Filled: " + "; ".join(done) + " (copies of the existing frames).")
+
+    def add_to_manifest(self, folder, sibling, names):
+        """List new files in the mod's .dfmod.json (next to an existing sibling's entry) so the packer includes them."""
+        for root in (folder, folder.parent, folder.parent.parent):
+            for mf in root.glob("*.dfmod.json"):
+                try:
+                    d = json.loads(mf.read_text(encoding="utf-8-sig")); fl = d.get("Files") or []
+                    ref = next((x for x in fl if Path(str(x).replace("\\", "/")).name.lower() == sibling.lower()), None)
+                    if ref is None: continue
+                    pre = str(ref).replace("\\", "/").rsplit("/", 1)[0]; have = {str(x).lower() for x in fl}
+                    fl += [f"{pre}/{n}" for n in names if f"{pre}/{n}".lower() not in have]
+                    d["Files"] = fl; mf.write_text(json.dumps(d, indent=4, ensure_ascii=False), encoding="utf-8")
+                    return mf.name
+                except Exception as ex:
+                    self.say(f"Could not update {mf.name}: {ex}")
+        return None
 
     def file_tip(self, e):
         if not self.files: return ""

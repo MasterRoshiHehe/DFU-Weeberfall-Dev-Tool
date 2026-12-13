@@ -21,6 +21,7 @@ Ideas from Glarthon. Not built yet: wait until the current version has been test
 - [x] Keyboard shortcuts; Fix all with a pick list (2026-12-12).
 - [x] Character browser (now: podium buttons flip the left side to original NPCs and the right side to replacers): view of every NPC sprite in the current view (filters apply), as a grid or a list with the sprite on the right, replacer or original sprites; click shows the record, click again goes to the next record using it (2026-12-13).
 - [x] Player height ruler next to the sprites (2026-12-13).
+- [x] Fill frames: copy a sprite/portrait's own frames to match the censored/uncensored frame count, listed in the .dfmod.json (2026-12-13).
 - [ ] Rule: nothing opens in a new window. Done: portrait enlarger. To convert into in-window panels: Folders, Mods, Check, Fix all, Regions, New NPC, Sprite sound, Portrait files, Update, quit prompt, message boxes.
 - [ ] NPCs view per mod (no automatic replacers; show each NPC's role, the user picks the waifu): list every NPC a chosen mod places (role, building, coverage), Make replacer into that mod's JSON with the next free record in the chosen category archive (part-2 archive when full).
 - [ ] QoL ideas (proposed 2026-12-12, not chosen yet): conflict view for same-NPC records with overlapping conditions and equal Priority; bulk edit of several records; diff before save; dark/dungeon preview background.
