@@ -91,3 +91,9 @@ Windows, plus [uv](https://docs.astral.sh/uv/) (or Python 3.9+ with `UnityPy`, `
 
 ## License
 Code: MIT, see [LICENSE](LICENSE). The MIT license covers the code only. Daggerfall UI textures in `src/dfui/` and `src/portrait_bg.png` come from The Elder Scrolls II: Daggerfall (Bethesda); `src/daggerfall.otf` is a fan font; the tavern, pillar, platform and tray art belong to their author. Those files are not MIT-licensed.
+
+## Backups and saving
+
+The tool makes no automatic backups (no `.bak`, no `_replaced` folders). Files it removes or replaces (leftover XMLs, replaced sprite frames, an overwritten .dfmod, a deleted project) go to the Windows Recycle Bin. Make a backup yourself with **Backup** on the Projects page: a zip of the NPCFR JSONs, the Weeberfall mod's JSON/XML/manifests (tick "with textures" for every PNG/WAV too) and the project, written to a folder you pick once. The last saved project loads automatically at startup.
+
+Texture XMLs (scaleX/scaleY) are only read from the Weeberfall mod folder (the censor patch first when Censored is on) and StreamingAssets, never from other mods in the Mods folder, so a same-named XML in WeeberfallSFW/WeeberfallBase no longer comes back as a warning or changes the preview size.

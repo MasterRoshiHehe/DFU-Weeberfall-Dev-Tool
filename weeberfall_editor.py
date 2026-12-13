@@ -633,7 +633,7 @@ class Editor:
                                    ("<Control-Up>", lambda: self.move(-1), False), ("<Control-Down>", lambda: self.move(1), False),
                                    ("<F5>", self.reload, True)):
             top.bind(seq, lambda e, fn=fn, t=typing_ok: self._key_cmd(e, fn, t), add="+")
-        self.index = D.AssetIndex([]); self.a2 = D.Arena2(None); self.res = D.PortraitResolver(self.index, self.a2)
+        self.index = D.AssetIndex([]); self.xml_index = D.AssetIndex([]); self.a2 = D.Arena2(None); self.res = D.PortraitResolver(self.index, self.a2)
         self.low = tk.BooleanVar(value=False); self.mood = tk.StringVar(value=""); self.sound = tk.BooleanVar(value=True)
         self.orig_src = tk.StringVar(value=cfg.get("orig_src", "weeb"))
         self.style()
@@ -766,7 +766,8 @@ class Editor:
         # enlarged portrait overlay (instead of a new window)
         self._bigk = None
         self.big_bg = self.cv.create_image(0, 0, anchor="nw", state="hidden", tags=("edview", "bigov"))
-        self.bigP = Player(self.cv); self.big_title = CText(self.cv, width=400, fill=TEXT)
+        self.bigP = Player(self.cv, "s"); self.big_lip = self.cv.create_image(0, 0, anchor="nw", state="hidden", tags=("edview", "bigov"))
+        self.big_title = CText(self.cv, width=400, fill=TEXT)
         for x in (self.bigP.item, self.bigP.text.it, self.big_title.it): self.cv.addtag_withtag("bigov", x)
         for x in (self.big_bg, self.bigP.item):
             self.cv.tag_bind(x, "<Button-1>", lambda e: self.close_big())
@@ -1521,7 +1522,7 @@ class Editor:
             return
         self.fill_files(); self.fill_records()
         if self.ri is not None and self.ri in self.rmap: self.rlb.selection_set(self.rmap.index(self.ri))
-        self.status.config(text=f"Saved {f.name} (first save kept a .bak copy).")
+        self.status.config(text=f"Saved {f.name}.")
 
     def dirty_files(self):
         return [f for f in self.files if f.dirty and getattr(f, "source", None) in (None, "Patch")]
@@ -1651,8 +1652,18 @@ class Editor:
         if sa: roots += [sa / "Textures", sa / "Sound"]
         return roots + [self.app.mods.get()] + [r for _, r in getattr(self, "other_roots", [])]
 
+    def xml_roots(self):
+        """Texture XMLs (scaleX/scaleY) count only from the Weeberfall mod (the censor patch first when Censored is on)
+        and loose StreamingAssets - not from other mods in the packer's Mods folder, which may carry same-named copies."""
+        roots = list(self.sfw_roots()) if self.censored.get() else []
+        w = Path(self.weeb_dir.get()) if self.weeb_dir.get() else None
+        if w and w.is_dir(): roots.append(w / "Textures" if (w / "Textures").is_dir() else w)
+        sa = Path(self.streaming_dir.get()) if self.streaming_dir.get() else None
+        if sa: roots.append(sa / "Textures")
+        return roots
+
     def reload_index_only(self):
-        self.index = D.AssetIndex(self.index_roots())
+        self.index = D.AssetIndex(self.index_roots()); self.xml_index = D.AssetIndex(self.xml_roots())
         self._iss_cache = {}
         sr = self.sfw_roots(); self.sfw_index = D.AssetIndex(sr) if sr else None
         self.sfw_pbases = {}
@@ -2254,22 +2265,36 @@ class Editor:
         self._bigk = k; src = self.views[k]["portrait"]; P = self.bigP
         P.frames, P.ft, P.t0, P.override, P.empty_text = src.frames, src.ft, src.t0, src.override, src.empty_text
         g = self.geo; W = g["rx"] - g["lx"]; Hh = g["ttop"]
-        side = max(64, min(W, Hh) - 40); cx, cy = (g["lx"] + g["rx"]) / 2, Hh / 2
+        cx = (g["lx"] + g["rx"]) / 2
+        # the tray's top edge is drawn again in front of the portrait, so the portrait stands on the scroll without a gap
+        lip_h, sink = 22, 8; self._big_lipimg = None
+        tray = self.art().get("tray")
+        if tray is not None:
+            T = self._tray; full = self.nine(tray, int(W) + 40, T["th"], 22, 21, 21, 21)
+            lip = full.crop((20, 0, 20 + int(W), lip_h)); a = lip.getchannel("A")
+            col = [a.getpixel((int(W) // 2, y)) for y in range(lip_h)]
+            sink = next((y for y, v in enumerate(col) if v > 200), 0) + 4          # sit just below the scroll's visible edge
+            self._big_lipimg = ImageTk.PhotoImage(lip)
+        self.cv.coords(self.big_lip, g["lx"], Hh); self.cv.itemconfig(self.big_lip, image=self._big_lipimg or "")
+        side = max(64, min(W, Hh + sink) - 40)
         self.cv.coords(self.big_bg, g["lx"], 0); self._big_bgimg = None
         bg = getattr(self.app, "bg_pil", None)
-        if bg is not None:                                    # the tavern behind the scene, zoomed in 1.6x
+        if bg is not None:          # the tavern, zoomed in 1.6x towards the side of the NPC whose portrait this is
             z = 1.6; cw_, ch_ = W / z, Hh / z
-            box = (int(cx - cw_ / 2), int(Hh / 2 - ch_ / 2), int(cx + cw_ / 2), int(Hh / 2 + ch_ / 2))
+            fx = (getattr(self, "_cxz", None) or g["cx"])[k]; fy = self.views[k]["flat"].box[1] - self.views[k]["flat"].box[3] / 2
+            x0 = min(max(fx - cw_ / 2, g["lx"]), g["rx"] - cw_); y0 = min(max(fy - ch_ / 2, 0), Hh - ch_)
+            box = (int(x0), int(y0), int(x0 + cw_), int(y0 + ch_))
             self._big_bgimg = ImageTk.PhotoImage(bg.crop(box).resize((int(W), int(Hh)), Image.BICUBIC))
         self.cv.itemconfig(self.big_bg, image=self._big_bgimg or "")
         self.big_title.config(text=("Original" if k == "orig" else "Replacement") + " portrait  -  click or Esc to close")
         self.big_title.place(cx, 8, "n", W - 20)
         for x in self._big_items(): self.cv.itemconfig(x, state="normal"); self.cv.tag_raise(x)
         for b in self.pod_btns.values(): self.cv.itemconfig(b[1], state="hidden")
-        P._cache = {}; P._comp = {}; P._last = None; P.set_box(cx, cy + 10, side, side)
+        P._cache = {}; P._comp = {}; P._last = None; P.set_box(cx, Hh + sink, side, side)
+        self.cv.tag_raise(self.big_lip)
 
     def _big_items(self):
-        return [self.big_bg, self.bigP.item, self.bigP.text.it, self.big_title.it]
+        return [self.big_bg, self.bigP.item, self.bigP.text.it, self.big_title.it, self.big_lip]
 
     def close_big(self):
         self._bigk = None
@@ -2504,7 +2529,7 @@ class Editor:
 
     # ---------- leftover texture XMLs (scaleX/scaleY from before NPCFR had Width/Height) -> Width/Height
     def repl_xmls(self, r, index=None):
-        index = index or self.index
+        index = index or self.xml_index
         ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
         if not (isinstance(ra, int) and isinstance(rr, int)) or index is None: return []
         out = []
@@ -2525,7 +2550,7 @@ class Editor:
         r = self.cur(); xs = self.repl_xmls(r) if r else []
         if not xs: return "Import a leftover texture XML (scaleX/scaleY) into Width/Height. This record's replacement has no XML."
         return (f"Move the size from {', '.join(p.name for p in xs)} into Width/Height (same in-game size as now), "
-                "then optionally move the XML(s) out of the mod (backup in _replaced, removed from the .dfmod.json manifest).")
+                "then optionally move the XML(s) out of the mod (to the Recycle Bin, removed from the .dfmod.json manifest).")
 
     def import_xml(self):
         r = self.cur()
@@ -2543,7 +2568,7 @@ class Editor:
         move = messagebox.askyesnocancel("XML", (
             f"In game now: {w:.3f} x {h:.3f} (XML scale {sx:g}/{sy:g}).\n\n"
             f"Yes = write Width/Height for that size and move the XML file(s) out of the mod ({len(xs)}"
-            + (f" + {len(sfw)} in the censor patch" if sfw else "") + ", backup in _replaced, removed from the .dfmod.json manifest). "
+            + (f" + {len(sfw)} in the censor patch" if sfw else "") + ", to the Recycle Bin, removed from the .dfmod.json manifest). "
             "Recommended: NPCFR multiplies the XML scale on top of Width/Height.\n\n"
             "No = write Width/Height but keep the XML (values are divided by its scale so the size stays the same).\n\n"
             + (f"Note: {len(others)} other record(s) use the same PNG ({', '.join(others[:3])}); moving the XML changes them too.\n\n" if others else "")
@@ -2552,7 +2577,7 @@ class Editor:
         if move:
             nsc = None
             if (ta, tr) != (ra, rr) and isinstance(ta, int) and isinstance(tr, int):    # without its own XML the original's scale stays
-                xp = self.index.get(f"{ta}_{tr}-0", ".xml") or self.index.get(f"{ta:03d}_{tr}-0", ".xml")
+                xp = self.xml_index.get(f"{ta}_{tr}-0", ".xml") or self.xml_index.get(f"{ta:03d}_{tr}-0", ".xml")
                 nsc = D.read_xml_scale(xp) if xp else None
             nsx, nsy = nsc or (1.0, 1.0)
         else:
@@ -2566,19 +2591,17 @@ class Editor:
         msg = f"Width/Height set to {W:g} x {H:g} from the XML"
         if move:
             moved, mani = self.move_xmls(xs + sfw)
-            msg += f"; moved {moved} XML file(s) to _replaced" + (f", removed from {', '.join(mani)}" if mani else "")
+            msg += f"; {moved} XML file(s) to the Recycle Bin" + (f", removed from {', '.join(mani)}" if mani else "")
             self._iss_cache = {}; self.refresh_preview(); self.fill_files(); self.fill_records()
         self.say(msg + " (not saved yet).")
 
     def move_xmls(self, paths):
-        bak = Path(self.weeb_dir.get() or Path(paths[0]).parent) / "_replaced" / time.strftime("%Y%m%d-%H%M%S")
-        bak.mkdir(parents=True, exist_ok=True)
         names = {Path(p).name.lower() for p in paths}; moved = 0
         for p in paths:
             p = Path(p)
             try:
-                shutil.move(str(p), str(bak / p.name)); moved += 1
-                for idx in (self.index, self.sfw_index):
+                D.trash(p); moved += 1
+                for idx in (self.index, self.sfw_index, getattr(self, "xml_index", None)):
                     if idx is not None and idx.files.get((p.stem.lower(), ".xml")) == p: idx.files.pop((p.stem.lower(), ".xml"), None)
             except Exception as ex:
                 self.say(f"Could not move {p}: {ex}")
@@ -2592,7 +2615,7 @@ class Editor:
                     d = json.loads(mf.read_text(encoding="utf-8-sig")); fl = d.get("Files") or []
                     keep = [x for x in fl if Path(str(x).replace("\\", "/")).name.lower() not in names]
                     if len(keep) != len(fl):
-                        shutil.copy2(mf, bak / mf.name); d["Files"] = keep
+                        d["Files"] = keep
                         mf.write_text(json.dumps(d, indent=4, ensure_ascii=False), encoding="utf-8"); mani.append(mf.name)
                 except Exception as ex:
                     self.say(f"Could not update {mf.name}: {ex}")
@@ -2737,9 +2760,7 @@ class Editor:
         dest.mkdir(parents=True, exist_ok=True)
         for w, n in zip(wavs, names):
             t = dest / n
-            if t.exists():
-                bak = Path(self.weeb_dir.get() or dest) / "_replaced" / time.strftime("%Y%m%d-%H%M%S"); bak.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(t), str(bak / n))
+            if t.exists(): D.trash(t)
             shutil.copyfile(w, t)
         self._ss_cache = None; self._iss_cache = {}; self.show_msgs()
         self.say(f"Added {', '.join(names)} to {dest}.")
@@ -2827,9 +2848,6 @@ class Editor:
         dest = (i["cfg_path"].parent if i["cfg_path"] else self.ss_write_dir())
         if dest is None: return messagebox.showinfo("Sprite sound", "Set the StreamingAssets folder under Folders… first.")
         dest.mkdir(parents=True, exist_ok=True); p = i["cfg_path"] or dest / f"{key}.json"
-        if p.exists():
-            bak = Path(self.weeb_dir.get() or dest) / "_replaced" / time.strftime("%Y%m%d-%H%M%S"); bak.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(p, bak / p.name)
         p.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
         self._ss_cache = None; self._iss_cache = {}; self.show_msgs(); self._ss_dlg_fill()
         self.say(f"Saved {p}.")
@@ -3024,16 +3042,15 @@ class Editor:
         t.mkdir(parents=True, exist_ok=True); return t
 
     def write_frames(self, dest, base, pngs, what):
-        """Copy pngs as base-0.png, base-1.png ... into dest. Existing frames of base move to <Weeberfall folder>/_replaced/<time>/."""
+        """Copy pngs as base-0.png, base-1.png ... into dest. Existing frames of base go to the Recycle Bin."""
         for p in pngs: Image.open(p).verify()
         old = sorted((q for q in dest.iterdir() if q.is_file() and re.fullmatch(re.escape(base.lower()) + r"-\d+\.png", q.name.lower())),
                      key=self._natural)
         if old and not messagebox.askyesno("Replace frames", f"{what} already has {len(old)} frame(s) ({base}-0.png ...).\n\n"
-                                           f"Replace them with the {len(pngs)} dropped PNG(s)? The old files move to _replaced\\ in the Weeberfall folder."):
+                                           f"Replace them with the {len(pngs)} dropped PNG(s)? The old files go to the Recycle Bin."):
             return False
         if old:
-            bak = Path(self.weeb_dir.get()) / "_replaced" / time.strftime("%Y%m%d-%H%M%S"); bak.mkdir(parents=True, exist_ok=True)
-            for q in old: shutil.move(str(q), str(bak / q.name))
+            for q in old: D.trash(q)
         for i, p in enumerate(pngs): shutil.copyfile(p, dest / f"{base}-{i}.png")
         self.reload_index_only(); self.refresh_preview(); self.show_msgs(); self.fill_files(); self.fill_records_keep()
         self.say(f"{what}: copied {len(pngs)} PNG(s) as {base}-0..{len(pngs) - 1}.png into {dest}")
@@ -3238,7 +3255,7 @@ class Editor:
         pw, ph = frames[0].size
         def xml(a_, r_):
             if a_ is None or r_ is None: return None
-            xp = self.index.get(f"{a_}_{r_}-0", ".xml") or self.index.get(f"{a_:03d}_{r_}-0", ".xml")
+            xp = self.xml_index.get(f"{a_}_{r_}-0", ".xml") or self.xml_index.get(f"{a_:03d}_{r_}-0", ".xml")
             return D.read_xml_scale(xp) if xp else None
         sc, note = xml(a, rec), ""
         if k == "repl" and not sc and (ta, tr) != (a, rec):

@@ -6,6 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk
 
 import dfmod_pack
+import dfdata as D
 import weeberfall_editor
 
 APP = "DFMod Packer + Weeberfall Editor"
@@ -116,6 +117,10 @@ class App(tk.Tk):
         btns = tk.Frame(rf, bg=P_); btns.pack(fill="x", pady=(6, 0))
         self.btn = E.btn(btns, "Build selected", self.build, accent=True); self.btn.pack(side="right")
         E.btn(btns, "Open output", self.open_out).pack(side="left")
+        bb = E.btn(btns, "Backup", self.backup); bb.pack(side="left", padx=(3, 0))
+        E.Tip(bb, lambda e: "Zip your NPCFR JSONs, the project and the Weeberfall mod's manifests/XMLs/JSONs into the backup folder "
+                            "(asked once). Tick 'with textures' to include every PNG/WAV of the mod too (big). The tool makes no other backups.")
+        self.bk_tex = tk.BooleanVar(value=False); E.OCheck(btns, "with textures", self.bk_tex).pack(side="left", padx=(4, 0))
         self.right = right
 
         # tab strip (Daggerfall buttons, red = current tab) + version / update button
@@ -139,7 +144,10 @@ class App(tk.Tk):
             except Exception: pass
         if self.proj.get(): self.after(200, lambda: self.show_project_info(self.read_project(self.proj.get())))
         self.bind("<Control-s>", lambda e: self.save_project() if self.mode == "pack" else None, add="+")
-        if self.editor.npcfr_dir.get(): self.after(300, self.editor.reload)
+        last = self.cfg.get("project")
+        if last and self.read_project(last) is not None:
+            self.after(300, lambda: self.load_project(last))            # start where you left off
+        elif self.editor.npcfr_dir.get(): self.after(300, self.editor.reload)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def show(self, mode):
@@ -261,9 +269,6 @@ class App(tk.Tk):
 
     def write_project(self, path, d):
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            try: (path.parent / (path.name + ".bak")).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-            except Exception: pass
         path.write_text(json.dumps(d, indent=2), encoding="utf-8")
 
     def save_project(self):
@@ -289,6 +294,34 @@ class App(tk.Tk):
         if not name or (self.project_path(name).exists() and not messagebox.askyesno(APP, f"Overwrite project {name}?")): return
         self.proj.set(name); self.notes.delete("1.0", "end"); self.lb.selection_clear(0, "end")
         self.save_project(); self.proj_cb.config(values=self.project_names())
+
+    def backup(self):
+        import zipfile
+        ed = self.editor; ed.save_cfg()
+        dest = self.cfg.get("backup_dir")
+        if not dest or not Path(dest).is_dir():
+            dest = filedialog.askdirectory(title="Where should backups go?")
+            if not dest: return
+            self.cfg["backup_dir"] = dest; self.store_cfg()
+        name = (self.proj.get() or "Weeberfall").replace(" ", "_")
+        out = Path(dest) / f"{name}-backup-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+        srcs = [("NPCFR", Path(ed.npcfr_dir.get()), None)] if ed.npcfr_dir.get() else []
+        if ed.weeb_dir.get():
+            srcs.append(("Weeberfall", Path(ed.weeb_dir.get()), None if self.bk_tex.get() else {".json", ".xml", ".txt", ".cs", ".bytes"}))
+        n = 0
+        try:
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+                for tag, root, exts in srcs:
+                    if not root.is_dir(): continue
+                    for f in root.rglob("*"):
+                        if not f.is_file() or any(x.lower() in ("_replaced", ".git") for x in f.relative_to(root).parts): continue
+                        if f.suffix.lower() in (".meta", ".bak") or (exts is not None and f.suffix.lower() not in exts): continue
+                        z.write(f, f"{tag}/{f.relative_to(root).as_posix()}"); n += 1
+                if self.proj.get():
+                    z.writestr("project.dfproj.json", json.dumps(self.current_state(), indent=2)); n += 1
+        except Exception as ex:
+            return messagebox.showerror(APP, f"Backup failed:\n{ex}")
+        self.say(f"Backup: {n} files -> {out}\n")
 
     def load_project_file(self):
         p = filedialog.askopenfilename(title="Load project", filetypes=[("DfmodPacker project", "*.dfproj.json"), ("JSON", "*.json")],
@@ -333,8 +366,8 @@ class App(tk.Tk):
     def delete_project(self):
         n = self.proj.get(); p = self.project_path(n) if n else None
         if not p or not p.exists(): return
-        if not messagebox.askyesno(APP, f"Delete project {n}? (Only the project file; no mod files are touched. A .bak stays.)"): return
-        try: p.replace(p.parent / (p.name + ".bak"))
+        if not messagebox.askyesno(APP, f"Delete project {n}? (Only the project file goes to the Recycle Bin; no mod files are touched.)"): return
+        try: D.trash(p)
         except Exception as ex: return messagebox.showerror(APP, str(ex))
         self.proj.set(""); self.cfg["project"] = ""; self.store_cfg(); self.proj_cb.config(values=self.project_names())
         self.show_project_info(None)
@@ -496,11 +529,12 @@ class App(tk.Tk):
             src = origins.get(str(Path(j).resolve()))
             if not src or not Path(src).is_file(): continue
             new = next((o for o in outs if Path(o).name.lower() == Path(src).name.lower()), outs[0] if outs else None)
-            if new and messagebox.askyesno(APP, f"Save back into the original .dfmod?\n\n{src}\n\nThe old file is kept as .bak."):
-                bak = Path(str(src) + ".bak")
-                if bak.exists(): bak.unlink()
-                Path(src).replace(bak); import shutil; shutil.copyfile(new, src)
-                self.say(f"Saved back into {src} (old one: {bak.name})\n")
+            if new and messagebox.askyesno(APP, f"Save back into the original .dfmod?\n\n{src}\n\nThe old file goes to the Recycle Bin."):
+                import shutil
+                try: D.trash(src)
+                except Exception as ex: self.say(f"{ex}\n"); continue
+                shutil.copyfile(new, src)
+                self.say(f"Saved back into {src} (old one in the Recycle Bin)\n")
 
     # ---------- open a .dfmod: unpack it into a workspace so it can be edited and packed again
     def open_dfmod(self):

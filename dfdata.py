@@ -1,6 +1,7 @@
 # dfdata.py - Daggerfall data for the Weeberfall editor: dropdown lists (from DFU source),
 # game animation rates, vanilla file readers (TEXTURE.###, FACES.CIF/TFAC00I0.RCI, FLATS.CFG),
 # a loose-file index, and the DynamicPortraits lookup rules.
+import os
 import re, struct
 from pathlib import Path
 from PIL import Image
@@ -584,6 +585,27 @@ class AssetIndex:
 
     def flat_frames(self, archive, record):
         return self.frames(f"{archive:03d}_{record}")
+
+
+def trash(path):
+    """Send a file or folder to the Windows Recycle Bin (undo with Restore there); elsewhere delete it.
+    The tool makes no backup copies of its own."""
+    path = Path(path)
+    if not path.exists(): return
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class SHFILEOPSTRUCTW(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                        ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
+                        ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+        op = SHFILEOPSTRUCTW(None, 3, str(path.resolve()) + "\0\0", None, 0x0040 | 0x0010 | 0x0004 | 0x0400, False, None, None)
+        r = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))   # FO_DELETE, ALLOWUNDO|NOCONFIRMATION|SILENT|NOERRORUI
+        if r != 0 or path.exists(): raise OSError(f"Could not move {path.name} to the Recycle Bin (code {r})")
+        return
+    import shutil
+    shutil.rmtree(path) if path.is_dir() else path.unlink()
 
 
 def open_rgba(p):

@@ -67,8 +67,6 @@ class NpcFile:
         problems = [p for p in validate_record_list(self.records, self.archive) if p[0] == "error"]
         if problems: return problems
         text = self.to_text(); json.loads(text)          # strict round-trip check
-        bak = self.path.with_suffix(self.path.suffix + ".bak")
-        if not bak.exists(): bak.write_bytes(self.path.read_bytes())
         tmp = self.path.with_suffix(".tmp"); tmp.write_bytes(text.encode("utf-8")); tmp.replace(self.path)
         self.error = None; self.fixes = []; self.dirty = False
         return []
