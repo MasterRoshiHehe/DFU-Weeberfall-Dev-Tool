@@ -428,7 +428,10 @@ class App(tk.Tk):
 
     def refresh(self):
         self.lb.delete(0, "end"); root = Path(self.mods.get())
-        self.found = sorted(root.rglob("*.dfmod.json")) if root.is_dir() else []
+        # skip backup copies of manifests (the editor's _replaced\<time>\ backups, backup folders)
+        skip = lambda j: any(part.lower() in ("_replaced", "backups") or part.lower().startswith("backup-")
+                             for part in j.relative_to(root).parts[:-1])
+        self.found = sorted(j for j in root.rglob("*.dfmod.json") if not skip(j)) if root.is_dir() else []
         titles = []
         for j in self.found:
             try: titles.append(dfmod_pack.load_manifest(j).get("ModTitle") or "?")
