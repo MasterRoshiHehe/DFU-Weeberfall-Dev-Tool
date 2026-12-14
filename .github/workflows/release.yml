@@ -1,0 +1,87 @@
+name: Release
+
+# Push a tag like v0.3.0 (must equal VERSION in dfmod_pack_gui.py) to build and publish.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check tag matches VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v=$(grep -m1 -oP '^VERSION = "\K[^"]+' dfmod_pack_gui.py)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME != VERSION v$v"; exit 1; }
+
+      - name: Install dependencies
+        run: python -m pip install pyinstaller UnityPy numpy pillow tkinterdnd2
+
+      - name: Build exe
+        shell: bash
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name DfmodPacker \
+            --add-data "template.unity3d;." --add-data "png.meta.template;." \
+            --add-data "src/Background image.png;src" --add-data "src/Editor background NEW.png;src" \
+            --add-data "src/PillarL.png;src" --add-data "src/PillarR.png;src" --add-data "src/Platform.png;src" \
+            --add-data "src/daggerfall.otf;src" --add-data "src/portrait_bg.png;src" --add-data "src/tray.png;src" \
+            --add-data "src/PlayerArrow.png;src" --add-data "src/dfui;src/dfui" \
+            --add-data "src/icon.ico;src" --add-data "src/Icon.png;src" \
+            --icon "src/icon.ico" --collect-data UnityPy --collect-all tkinterdnd2 dfmod_pack_gui.py
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}"
+          if ($v -notmatch '^v\d') { $v = "dev" }
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item dist/DfmodPacker.exe release/DfmodPacker.exe
+          $zipDir = "zip"
+          New-Item -ItemType Directory -Force $zipDir | Out-Null
+          Copy-Item dist/DfmodPacker.exe, README.md, LICENSE $zipDir
+          Compress-Archive -Path "$zipDir/*" -DestinationPath "release/DfmodPacker-$v.zip"
+          Set-Location release
+          Get-ChildItem DfmodPacker.exe, "DfmodPacker-$v.zip" | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="$GITHUB_REF_NAME"
+          cat > notes.md <<NOTES
+          Built by GitHub Actions from the tagged source: anyone can check that the exe comes from the code in this repo.
+
+          **Windows may warn.** The exe is not code-signed, so SmartScreen can show "Windows protected your PC / unknown publisher" (More info > Run anyway), and a few antivirus engines may flag it with a generic heuristic. It is a PyInstaller bundle that checks GitHub for updates, which is what those heuristics tend to react to. Check the file against \`SHA256SUMS.txt\` if you want to be sure it is untouched.
+
+          Files: \`DfmodPacker.exe\` (the app; the in-app updater uses this one), \`DfmodPacker-$v.zip\` (same exe + README + LICENSE), \`SHA256SUMS.txt\`.
+
+          See "Is this safe?" in the README for what the app does and where it writes.
+          NOTES
+          sed -i 's/^          //' notes.md
+          if gh release view "$v" >/dev/null 2>&1; then
+            gh release upload "$v" release/* --clobber
+          else
+            gh release create "$v" release/* --title "$v" --notes-file notes.md
+          fi
