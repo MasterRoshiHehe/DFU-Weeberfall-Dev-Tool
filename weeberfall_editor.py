@@ -831,7 +831,7 @@ class Editor:
         ph_.grid(row=0, column=1, sticky="w", padx=(10, 0))
         Tip(ph_, lambda e: "Show arrows at the player's height at the scene edges (DFU: 1.8 units for every race)")
         self.pf_on = tk.BooleanVar(value=False)
-        pf_ = OCheck(tg, "Portrait spots", self.pf_on, command=self.draw_pfocus); pf_.grid(row=1, column=1, sticky="w", padx=(10, 0))
+        pf_ = OCheck(tg, "Portrait spots", self.pf_on, command=self.pf_toggle); pf_.grid(row=1, column=1, sticky="w", padx=(10, 0))
         Tip(pf_, lambda e: "Show the portrait picked in the Up/Down selector on the replacement sprite (Up = upper, Down = lower). "
                            "Drag it to move it, drag a corner handle to resize it (stays square); after a click, arrow keys nudge it (Shift = 10 px) and + / - resize it. Saved as PortraitFocus in "
                            "the record and in every record with the same sprite + portrait; the dialogue mod zooms to that spot (spec: docs/portrait-focus.md).")
@@ -852,7 +852,14 @@ class Editor:
         self._radio(r3, "arena2", self.orig_src, "vanilla")
 
     def pick_variant(self, low, mood):
+        if low and self.pf_on.get() and not self.has_low():
+            return self.say("This NPC has no lower portrait, so it has no lower portrait spot.")
         self.low.set(low); self.mood.set(mood); self.refresh_preview()
+
+    def pf_toggle(self):
+        if self.pf_on.get() and self.low.get() and not self.has_low():
+            self.low.set(False); self.refresh_preview()
+        self.draw_pfocus(); self.draw_variants()
 
     def draw_variants(self):
         """Fill the variant boxes: first idle frame of each Up/Down x mood state. A state without its own files
@@ -862,6 +869,8 @@ class Editor:
             rec = self.views[k]["rec"]
             for v in self.variants[k]:
                 sel = (v["low"], v["mood"]) == cur
+                off = v["low"] and self.pf_on.get() and not self.has_low(rec)
+                for it_ in (v["bg"], v["im"]): self.cv.itemconfig(it_, state="hidden" if off else "normal")
                 self.cv.itemconfig(v["bg"], outline=TEXT if sel else "#000000", width=2 if sel else 1)
                 img = None
                 if rec is not None:
@@ -1101,6 +1110,9 @@ class Editor:
             self.cv.itemconfig(self.ptip.it, state="hidden")
             if not self.show_player.get(): self.cv.itemconfig("pmark", state="hidden")
             if not self.pf_on.get(): self.cv.itemconfig("pfocus", state="hidden")
+            else: self.draw_pfocus()
+            try: self.draw_variants()
+            except Exception: pass
 
     # ---------- folders / loading
     def folders_dialog(self):
@@ -1359,7 +1371,18 @@ class Editor:
         if getattr(self, "ss_on", None) is not None and self.ss_on.get() and self.rmap[row] != self.ri:
             self.ss_on.set(False); play_wav(None)
         if self.rmap[row] == self.ri and len(self.rlb.curselection()) > 1: return    # only the selection grew
+        if self.rmap[row] != self.ri:                   # a new NPC always starts on the upper neutral portrait
+            self.low.set(False); self.mood.set("")
         self.ri = self.rmap[row]; self.load_fields(self.cur())
+
+    def has_low(self, rec=None):
+        """True when this portrait ID has its own lower (_Low) portrait files (any mood)."""
+        if rec is None:
+            r = self.cur(); rec = r.get("FlatPortrait") if r else None
+        if not isinstance(rec, int): return False
+        try:
+            return any(self.res.ix.frames(f"{cif}_{rec}_Low{m}") for cif in D.CIF_CANDIDATES for m in ("", "_Hap", "_Ang"))
+        except Exception: return False
 
     def load_fields(self, r):
         """Fill the right-hand form from record r and refresh the preview."""
@@ -3613,6 +3636,8 @@ class Editor:
         if not self.pf_on.get() or r is None or R is None:
             self.cv.itemconfig("pfocus", state="hidden"); return
         x0, y0, W, H = R; fp = r.get("FlatPortrait"); part = self.pf_part()
+        if part == "Lower" and not self.has_low(fp):
+            self.cv.itemconfig("pfocus", state="hidden"); return
         col = dict((p, c) for p, c, _ in self.PF_PARTS)[part]
         X, Y, S = self.pf_get(r, part)
         side = max(8, int(S * H)); px, py = x0 + X * W, y0 + Y * H
@@ -3682,7 +3707,8 @@ class Editor:
         (ReplaceTextureArchive/Record) and FlatPortrait, in own files and the patch (not other mods)."""
         r = self.cur()
         if r is None: self._pf_tmp = {}; return
-        new = {p: dict(zip(("X", "Y", "Size"), (round(v, 4) for v in self.pf_get(r, p)))) for p, _, _ in self.PF_PARTS}
+        parts = [p for p, _, _ in self.PF_PARTS if p == "Upper" or self.has_low(r.get("FlatPortrait"))]
+        new = {p: dict(zip(("X", "Y", "Size"), (round(v, 4) for v in self.pf_get(r, p)))) for p in parts}
         self._pf_tmp = {}
         if r.get("PortraitFocus") == new: return
         sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait"))
