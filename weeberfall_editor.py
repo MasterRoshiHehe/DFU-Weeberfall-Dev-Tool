@@ -3315,7 +3315,7 @@ class Editor:
         self.cv.tag_bind(it, "<ButtonPress-1>", self.drag_start)
         self.cv.tag_bind(it, "<B1-Motion>", self.drag_move)
         self.cv.tag_bind(it, "<ButtonRelease-1>", self.drag_end)
-        self.cv.tag_bind(it, "<Enter>", lambda e: self.cv.config(cursor="sb_v_double_arrow"))
+        self.cv.tag_bind(it, "<Enter>", lambda e: self.cv.config(cursor="fleur" if self.pf_on.get() else "sb_v_double_arrow"))
         self.cv.tag_bind(it, "<Leave>", lambda e: self.cv.config(cursor=""))
         self._watch = {}; self._watch_until = 0
 
@@ -3384,7 +3384,7 @@ class Editor:
             if getattr(self, "_bigk", None) is not None: return
             if not any_item:
                 cur = c.find_withtag("current"); tags = c.gettags(cur[0]) if cur else ()
-                if cur and (cur[0] == self.views["repl"]["flat"].item or "pfocus" in tags or "bigbtn" in tags
+                if cur and ((cur[0] == self.views["repl"]["flat"].item and not self.pf_on.get()) or "pfocus" in tags or "bigbtn" in tags
                             or "var" in tags or "pmark" in tags): return
             self._pan = dict(x=e.x, y=e.y, dx=getattr(self, "zoom_dx", 0.0), dy=getattr(self, "zoom_dy", 0.0), moved=False)
         def move(e):
@@ -3425,6 +3425,7 @@ class Editor:
                  + ". Wheel over a sprite to zoom, right-click a sprite to fit.")
 
     def drag_start(self, e):
+        if self.pf_on.get(): self._drag = None; return      # portrait spots mode: the sprite's size is locked
         P = self.views["repl"]["flat"]
         self._drag = dict(y=e.y, world=P.world, moved=False) if P.world and P.ppu and self.cur() is not None else None
 
