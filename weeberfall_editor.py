@@ -3308,7 +3308,7 @@ class Editor:
         self.cv.bind("<Button-4>", lambda e: self.wheel_zoom(e, 1), add="+")
         self.cv.bind("<Button-5>", lambda e: self.wheel_zoom(e, -1), add="+")
         for k in ("orig", "repl"):
-            self.cv.tag_bind(self.views[k]["flat"].item, "<Button-3>", lambda e: (setattr(self, "zoom_dy", 0.0), self.set_zoom(1.0)))
+            self.cv.tag_bind(self.views[k]["flat"].item, "<Button-3>", lambda e: (setattr(self, "zoom_dy", 0.0), setattr(self, "zoom_dx", 0.0), self.set_zoom(1.0)))
         self.pan_bind()
         # drag the replacement sprite up/down to resize it (keeps its width:height); writes Width/Height on release
         it = self.views["repl"]["flat"].item
@@ -3375,7 +3375,7 @@ class Editor:
         return False
 
     def pan_bind(self):
-        """Drag the scene up/down (left button on the background or the original NPC, middle button anywhere):
+        """Drag the scene in any direction (left button on the background or the original NPC, middle button anywhere):
         moves both NPCs and their podiums, so a deep zoom can show any height. Right-click a sprite = fit again."""
         c = self.cv
         def press(e, any_item):
@@ -3386,14 +3386,16 @@ class Editor:
                 cur = c.find_withtag("current"); tags = c.gettags(cur[0]) if cur else ()
                 if cur and (cur[0] == self.views["repl"]["flat"].item or "pfocus" in tags or "bigbtn" in tags
                             or "var" in tags or "pmark" in tags): return
-            self._pan = dict(y=e.y, dy=getattr(self, "zoom_dy", 0.0), moved=False)
+            self._pan = dict(x=e.x, y=e.y, dx=getattr(self, "zoom_dx", 0.0), dy=getattr(self, "zoom_dy", 0.0), moved=False)
         def move(e):
             p = getattr(self, "_pan", None)
             if not p: return
-            if not p["moved"] and abs(e.y - p["y"]) < 3: return
-            p["moved"] = True; c.config(cursor="sb_v_double_arrow")
+            if not p["moved"] and abs(e.y - p["y"]) < 3 and abs(e.x - p["x"]) < 3: return
+            p["moved"] = True; c.config(cursor="fleur")
             P = self.views["orig"]["flat"]; hmax = max(P.world[1] if P.world else 2.0, 2.0) * (P.ppu or 100)
-            self.zoom_dy = min(max(p["dy"] + (e.y - p["y"]), -hmax * 0.5), hmax * 1.2); self.fit_world()
+            g = getattr(self, "geo", None); wmax = ((g["rx"] - g["lx"]) if g else 800) + hmax
+            self.zoom_dy = min(max(p["dy"] + (e.y - p["y"]), -hmax * 0.5), hmax * 1.2)
+            self.zoom_dx = min(max(p["dx"] + (e.x - p["x"]), -wmax), wmax); self.fit_world()
         def release(e):
             if getattr(self, "_pan", None) and self._pan["moved"]: c.config(cursor="")
             self._pan = None
@@ -3416,7 +3418,7 @@ class Editor:
 
     def set_zoom(self, z, keep=None):
         self.zoom = z
-        if z <= 1.0 + 1e-6: self.zoom_dy = 0.0
+        if z <= 1.0 + 1e-6: self.zoom_dy = 0.0; self.zoom_dx = 0.0
         self.fit_world()
         zm = getattr(self, "_zmax", 1.0)
         self.say(f"Zoom {self.zoom:.2f}x" + (" (original NPC fills the box)" if self.zoom >= zm - 1e-6 and zm > 1 else "")
@@ -3738,7 +3740,8 @@ class Editor:
         top = foot - (g["foot0"] - g["ptop"]) * s               # the feet stay where they are, the podium grows around them
         cut = int(min(h, g["ttop"] + 6 - top))
         mid = (g["lx"] + g["rx"]) / 2; half = mw / 4
-        cxz = {"orig": mid - half, "repl": mid + half}; self._cxz = cxz
+        dx = getattr(self, "zoom_dx", 0.0)                       # sideways pan (drag the scene)
+        cxz = {"orig": mid - half + dx, "repl": mid + half + dx}; self._cxz = cxz
         for k in ("orig", "repl"):
             P = self.views[k]["flat"]
             if abs(P.box[0] - cxz[k]) > 0.5:
