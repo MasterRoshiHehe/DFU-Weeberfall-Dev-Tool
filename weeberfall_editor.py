@@ -833,7 +833,7 @@ class Editor:
         self.pf_on = tk.BooleanVar(value=False)
         pf_ = OCheck(tg, "Portrait spots", self.pf_on, command=self.draw_pfocus); pf_.grid(row=1, column=1, sticky="w", padx=(10, 0))
         Tip(pf_, lambda e: "Show the portrait picked in the Up/Down selector on the replacement sprite (Up = upper, Down = lower). "
-                           "Drag it to move it, drag a corner handle to resize it (stays square). Saved as PortraitFocus in "
+                           "Drag it to move it, drag a corner handle to resize it (stays square); after a click, arrow keys nudge it (Shift = 10 px) and + / - resize it. Saved as PortraitFocus in "
                            "the record and in every record with the same sprite + portrait; the dialogue mod zooms to that spot (spec: docs/portrait-focus.md).")
         self.ss_on = tk.BooleanVar(value=False)
         sc = OCheck(tg, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.grid(row=1, column=0, sticky="w")
@@ -3600,13 +3600,18 @@ class Editor:
         hs = 6; self.cv.coords(I["img"], px, py)
         for (cx_, cy_), h in I["handles"].items():
             hx, hy = px + cx_ * side / 2, py + cy_ * side / 2
-            self.cv.coords(h, hx - hs, hy - hs, hx + hs, hy + hs); self.cv.itemconfig(h, fill=col)
-        self.cv.coords(I["text"], px - side / 2 + 3, py - side / 2 - 2); self.cv.itemconfig(I["text"], text=part, fill=col)
+            self.cv.coords(h, hx - hs, hy - hs, hx + hs, hy + hs)
+            self.cv.itemconfig(h, fill=col, outline="white" if getattr(self, "_pf_sel", False) else "black",
+                               width=2 if getattr(self, "_pf_sel", False) else 1)
+        self.cv.coords(I["text"], px - side / 2 + 3, py - side / 2 - 2)
+        self.cv.itemconfig(I["text"], text=part + ("  (arrows / + -)" if getattr(self, "_pf_sel", False) else ""), fill=col)
         self.cv.itemconfig("pfocus", state="normal"); self.cv.tag_raise("pfocus")
 
     def pf_press(self, e, part, mode):
         r = self.cur(); R = self.pf_rect()
         if r is None or R is None: return
+        self._pf_click = True; self._pf_sel = True; self.cv.focus_set()
+        if not getattr(self, "_pf_keys", False): self._pf_keys = True; self.pf_bind_keys()
         self._pf_drag = dict(part=part, mode=mode, x=e.x, y=e.y, v=self.pf_get(r, part), R=R)
 
     def pf_motion(self, e):
@@ -3624,18 +3629,22 @@ class Editor:
 
     def pf_release(self, e):
         d = getattr(self, "_pf_drag", None); self._pf_drag = None
-        tmp = getattr(self, "_pf_tmp", {}); r = self.cur()
-        if not d or not tmp or r is None: self._pf_tmp = {}; return
+        if not d or not getattr(self, "_pf_tmp", {}): self._pf_tmp = {}; return
+        self.pf_commit(d["part"])
+
+    def pf_commit(self, part, tag=None):
+        """Write the shown spots (incl. a pending drag/nudge) into the record and into every record with the same sprite
+        (ReplaceTextureArchive/Record) and FlatPortrait, in own files and the patch (not other mods)."""
+        r = self.cur()
+        if r is None: self._pf_tmp = {}; return
         new = {p: dict(zip(("X", "Y", "Size"), (round(v, 4) for v in self.pf_get(r, p)))) for p, _, _ in self.PF_PARTS}
         self._pf_tmp = {}
         if r.get("PortraitFocus") == new: return
-        # same sprite + same portrait = same spots: every record with this ReplaceTextureArchive/Record and FlatPortrait
-        # (own files and the patch, not other mods) gets them too; values are relative, so other sizes still line up
         sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait"))
         hits = [(i, x) for i, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch") for x in f.records
                 if (x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord"), x.get("FlatPortrait")) == sig]
         if not any(x is r for _, x in hits): hits.append((self.fi, r))
-        fis = sorted({i for i, _ in hits}); self.snap(fi=fis)
+        fis = sorted({i for i, _ in hits}); self.snap(tag=tag, fi=fis)
         for i, x in hits:
             N.set_field(x, "PortraitFocus", dict((k, dict(v)) for k, v in new.items())); self.files[i].dirty = True
         self.fill_files(); others = len(hits) - 1
@@ -3644,8 +3653,35 @@ class Editor:
             self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
         except Exception: pass
         self.draw_pfocus()
-        self.say(f"PortraitFocus set ({d['part']})" + (f", also on {others} other record(s) with the same sprite + portrait" if others else "")
-                 + ". Save to keep it.")
+        X, Y, S = (new[part][k] for k in ("X", "Y", "Size"))
+        self.say(f"{part} spot X {X:.3f}, Y {Y:.3f}, Size {S:.3f}" + (f" (also on {others} other record(s) with the same sprite + portrait)" if others else "")
+                 + ". Arrow keys nudge it (Shift = 10 px), +/- resize. Save to keep it.")
+
+    def pf_key(self, e, dx=0, dy=0, ds=0):
+        """Arrow keys / + - on the selected spot (click it first). Returns "break" so record stepping does not also run."""
+        if not (getattr(self, "_pf_sel", False) and self.pf_on.get()): return None
+        r = self.cur(); R = self.pf_rect()
+        if r is None or R is None: return None
+        step = 10 if (e.state & 0x1) else 1; part = self.pf_part()
+        X, Y, S = self.pf_get(r, part); _, _, W, H = R
+        X += dx * step / W; Y += dy * step / H; S += ds * step * 2 / H
+        X, Y, S = min(max(X, 0.0), 1.0), min(max(Y, 0.0), 1.0), min(max(S, 0.02), 2.0)
+        self._pf_tmp = {part: (X, Y, S)}; self.pf_commit(part, tag="pfnudge")
+        return "break"
+
+    def pf_bind_keys(self):
+        c = self.cv
+        for k, dx, dy in (("Left", -1, 0), ("Right", 1, 0), ("Up", 0, -1), ("Down", 0, 1)):
+            for mod in ("", "Shift-"):
+                c.bind(f"<{mod}{k}>", lambda e, dx=dx, dy=dy: self.pf_key(e, dx, dy), add="+")
+        for k, ds in (("plus", 1), ("KP_Add", 1), ("equal", 1), ("minus", -1), ("KP_Subtract", -1)):
+            for mod in ("", "Shift-"):
+                c.bind(f"<{mod}{k}>", lambda e, ds=ds: self.pf_key(e, ds=ds), add="+")
+        # a click anywhere else on the scene deselects the spot (item bindings run first and mark their own click)
+        def click(e):
+            if getattr(self, "_pf_click", False): self._pf_click = False; return
+            if getattr(self, "_pf_sel", False): self._pf_sel = False; self.draw_pfocus()
+        c.bind("<Button-1>", click, add="+")
 
     def place_podiums(self, ppu=None):
         """Podiums scale with the sprites (same pixels per world unit), around the sprites' feet: a very tall sprite
