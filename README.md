@@ -116,3 +116,6 @@ The **Build** button under the file list swaps the right menu for the Build pane
 - **Sounds**: the mod's Sound/PortraitSounds and Sound/SpriteSounds WAV/JSON files go into those subfolders of the sound folder (empty = StreamingAssets/Sound).
 
 **Save & build** saves all changed files, adds new / drops missing files in the `.dfmod.json` file list, builds, then copies (only changed files).
+
+### Portrait spots (PortraitFocus)
+Tick **Portrait spots** under the portrait preview to overlay the upper and lower portrait on the replacement sprite; drag to move, drag the corner handle to resize (square). Saved as `PortraitFocus` in the record, read by the Oblivion-style dialogue mod to aim its zoom. Spec: [docs/portrait-focus.md](docs/portrait-focus.md).

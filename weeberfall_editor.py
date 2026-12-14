@@ -4,7 +4,7 @@ import json, os, re, shutil, sys, tempfile, time, wave
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont
-from PIL import Image, ImageTk
+from PIL import Image, ImageTk, ImageDraw
 
 import dfdata as D
 
@@ -810,6 +810,11 @@ class Editor:
                                                                              self.save_cfg_soon(), self.fit_world()))
         ph_.pack(side="left", padx=(6, 0))
         Tip(ph_, lambda e: "Show arrows at the player's height at the scene edges (DFU: 1.8 units for every race)")
+        self.pf_on = tk.BooleanVar(value=False)
+        pf_ = OCheck(r4, "Portrait spots", self.pf_on, command=self.draw_pfocus); pf_.pack(side="left", padx=(6, 0))
+        Tip(pf_, lambda e: "Show the upper and lower portrait on the replacement sprite. Drag a portrait to move it, drag its "
+                           "corner handle to resize it (stays square). Saved as PortraitFocus in the record; the dialogue mod "
+                           "zooms to that spot (spec: docs/portrait-focus.md).")
         r5 = tk.Frame(f, bg=PANEL); r5.pack(anchor="center", pady=(4, 0))
         self.ss_on = tk.BooleanVar(value=False)
         sc = OCheck(r5, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.pack(side="left", padx=(0, 6))
@@ -3485,6 +3490,89 @@ class Editor:
         for p in boxes:
             p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
         self.draw_player_marker(ppu)
+        self.draw_pfocus()
+
+    # ---------- portrait spots (PortraitFocus): where the upper / lower portrait sits on the replacement sprite
+    PF_PARTS = (("Upper", "#f1e52d", (0.5, 0.18, 0.30)), ("Lower", "#40d0ff", (0.5, 0.55, 0.30)))
+
+    def pf_rect(self):
+        """Canvas rect (x0, y0, W, H) of the replacement billboard as drawn (bottom-centre anchored, world x ppu)."""
+        P = self.views["repl"]["flat"]
+        if not (P.world and P.ppu): return None
+        W, H = max(1, int(P.world[0] * P.ppu)), max(1, int(P.world[1] * P.ppu))
+        return P.box[0] - W / 2, P.box[1] - H, W, H
+
+    def pf_get(self, r, part):
+        tmp = getattr(self, "_pf_tmp", {}).get(part)
+        if tmp: return tmp
+        d = (r.get("PortraitFocus") or {}) if isinstance(r.get("PortraitFocus"), dict) else {}
+        v = d.get(part)
+        num = lambda q: isinstance(q, (int, float)) and not isinstance(q, bool)
+        if isinstance(v, dict) and all(num(v.get(k)) for k in ("X", "Y", "Size")): return v["X"], v["Y"], v["Size"]
+        return dict((p, dv) for p, _, dv in self.PF_PARTS)[part]
+
+    def draw_pfocus(self):
+        self.cv.delete("pfocus"); self._pf_imgs = {}
+        r = self.cur(); R = self.pf_rect()
+        if not self.pf_on.get() or r is None or R is None: return
+        x0, y0, W, H = R; fp = r.get("FlatPortrait")
+        for part, col, _ in self.PF_PARTS:
+            X, Y, S = self.pf_get(r, part)
+            side = max(8, int(S * H)); px, py = x0 + X * W, y0 + Y * H
+            im = None
+            if isinstance(fp, int):
+                try:
+                    fr = self.res.idle(fp, part == "Lower", self.mood.get())[0]
+                    if fr: im = fr[0].convert("RGBA").resize((side, side), Image.NEAREST)
+                except Exception: im = None
+            if im is None: im = Image.new("RGBA", (side, side), (60, 60, 60, 255))
+            a = im.getchannel("A").point(lambda v: int(v * 0.55)); im.putalpha(a)
+            ImageDraw.Draw(im).rectangle((0, 0, side - 1, side - 1), outline=col, width=2)
+            ph = ImageTk.PhotoImage(im); self._pf_imgs[part] = ph
+            it = self.cv.create_image(px, py, image=ph, anchor="center", tags=("pfocus", "edview"))
+            hs = 6; hx, hy = px + side / 2, py + side / 2
+            h = self.cv.create_rectangle(hx - hs, hy - hs, hx + hs, hy + hs, fill=col, outline="black", tags=("pfocus", "edview"))
+            t = self.cv.create_text(px - side / 2 + 3, py - side / 2 - 2, text=part, anchor="sw", fill=col,
+                                    font=("TkDefaultFont", 9, "bold"), tags=("pfocus", "edview"))
+            for item, mode in ((it, "move"), (t, "move"), (h, "size")):
+                self.cv.tag_bind(item, "<ButtonPress-1>", lambda e, p=part, m=mode: self.pf_press(e, p, m))
+                self.cv.tag_bind(item, "<B1-Motion>", self.pf_motion)
+                self.cv.tag_bind(item, "<ButtonRelease-1>", self.pf_release)
+                self.cv.tag_bind(item, "<Enter>", lambda e, m=mode: self.cv.config(cursor="fleur" if m == "move" else "bottom_right_corner"))
+                self.cv.tag_bind(item, "<Leave>", lambda e: self.cv.config(cursor=""))
+        self.cv.tag_raise("pfocus")
+
+    def pf_press(self, e, part, mode):
+        r = self.cur(); R = self.pf_rect()
+        if r is None or R is None: return
+        self._pf_drag = dict(part=part, mode=mode, x=e.x, y=e.y, v=self.pf_get(r, part), R=R)
+
+    def pf_motion(self, e):
+        d = getattr(self, "_pf_drag", None)
+        if not d: return
+        X, Y, S = d["v"]; x0, y0, W, H = d["R"]; dx, dy = e.x - d["x"], e.y - d["y"]
+        if d["mode"] == "move":
+            X, Y = X + dx / W, Y + dy / H
+        else:                                   # top-left corner stays, the square grows/shrinks with the handle
+            side0 = S * H; side = max(8.0, side0 + max(dx, dy))
+            X, Y, S = X + (side - side0) / 2 / W, Y + (side - side0) / 2 / H, side / H
+        X, Y, S = min(max(X, 0.0), 1.0), min(max(Y, 0.0), 1.0), min(max(S, 0.02), 2.0)
+        self._pf_tmp = {d["part"]: (X, Y, S)}; self.draw_pfocus()
+        self.say(f"{d['part']} portrait: X {X:.3f}, Y {Y:.3f}, Size {S:.3f} (release to set)")
+
+    def pf_release(self, e):
+        d = getattr(self, "_pf_drag", None); self._pf_drag = None
+        tmp = getattr(self, "_pf_tmp", {}); r = self.cur()
+        if not d or not tmp or r is None: self._pf_tmp = {}; return
+        new = {p: dict(zip(("X", "Y", "Size"), (round(v, 4) for v in self.pf_get(r, p)))) for p, _, _ in self.PF_PARTS}
+        self._pf_tmp = {}
+        if r.get("PortraitFocus") == new: return
+        self.snap(); N.set_field(r, "PortraitFocus", new); self.files[self.fi].dirty = True; self.fill_files()
+        try:
+            extra = {k: v for k, v in r.items() if k not in SPEC_KEYS}
+            self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
+        except Exception: pass
+        self.draw_pfocus(); self.say(f"PortraitFocus set ({d['part']}). Save to keep it.")
 
     def place_podiums(self, ppu=None):
         """Podiums scale with the sprites (same pixels per world unit), around the sprites' feet: a very tall sprite
