@@ -168,7 +168,8 @@ def sync_manifest(json_path: Path, write=True):
     return added, removed
 
 
-def build(json_path: Path, out_dir: Path, targets, name_override=None):
+def build(json_path: Path, out_dir: Path, targets, name_override=None, progress=None):
+    """progress(done, total, text) is called while packing (optional)."""
     json_path = json_path.resolve()
     root = project_root_of(json_path)
     info = load_manifest(json_path)
@@ -203,10 +204,8 @@ def build(json_path: Path, out_dir: Path, targets, name_override=None):
 
     entries = []  # (container path, path_id)
     problems = []
-    for asset in files:
-        src = root / asset
-        if not src.is_file():
-            problems.append(f"missing: {asset}"); continue
+    def _pack_one(asset, src):
+        nonlocal resource
         ext = src.suffix.lower()
         cpath = asset.lower()
         if ext == ".png":
@@ -241,11 +240,25 @@ def build(json_path: Path, out_dir: Path, targets, name_override=None):
             pid = path_id(cpath + "|txt")
             new_obj("TextAsset", pid, t)
         else:
-            problems.append(f"unsupported type (build this mod in Unity): {asset}"); continue
+            problems.append(f"unsupported type (build this mod in Unity): {asset}"); return False
         entries.append((cpath, pid))
+        return True
+
+    n_files = len(files)
+    for i_, asset in enumerate(files):
+        if progress and (i_ % 25 == 0 or i_ == n_files - 1): progress(i_, n_files, f"packing {i_}/{n_files}: {Path(asset).name}")
+        src = root / asset
+        if not src.is_file():
+            problems.append(f"missing: {asset}"); print("  ERROR missing:", asset); continue
+        try:
+            ok_ = _pack_one(asset, src)
+        except Exception as ex:
+            problems.append(f"{asset}: {ex}"); print(f"  ERROR {asset}: {ex}"); continue
+        if not ok_: print("  ERROR unsupported type:", asset)
+
 
     if problems:
-        for p in problems: print("  ERROR", p)
+        print(f"  {len(problems)} problem(s) above, so nothing was written.")
         return False
 
     entries.sort()
@@ -266,6 +279,7 @@ def build(json_path: Path, out_dir: Path, targets, name_override=None):
 
     for key in targets:
         folder, plat = TARGETS[key]
+        if progress: progress(n_files, n_files, f"writing the {folder} bundle ({len(entries)} assets)...")
         sf._m_target_platform = plat
         d = out_dir / folder
         d.mkdir(parents=True, exist_ok=True)

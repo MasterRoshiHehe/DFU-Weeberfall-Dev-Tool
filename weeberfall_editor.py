@@ -2347,7 +2347,39 @@ class Editor:
         Tip(bb, lambda e: "Save all changed files, update the .dfmod.json file list (new/removed files), build what is ticked")
         btn(r, "Close", lambda: self.toggle_build(False)).pack(side="right")
         self.bstatus = olab(P, "", fg=DIM, wraplength=300, justify="left"); self.bstatus.pack(anchor="w", fill="x", pady=(8, 0))
+        st = ttk.Style(P)
+        st.configure("Build.Horizontal.TProgressbar", background="#b02020", troughcolor=BG, bordercolor="#000000",
+                     lightcolor="#d04040", darkcolor="#701010", thickness=14)
+        self.bprog = ttk.Progressbar(P, orient="horizontal", mode="determinate", maximum=100, style="Build.Horizontal.TProgressbar")
+        self.bprog.pack(fill="x", pady=(6, 0))
+        self.bprog_lab = olab(P, "", fg=DIM, wraplength=300, justify="left"); self.bprog_lab.pack(anchor="w", fill="x", pady=(2, 0))
+        olab(P, "Log", fg=DIM).pack(anchor="w", pady=(6, 0))
+        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="both", expand=True, pady=(2, 0))
+        self.blog = tk.Text(lf, height=8, bg=BG, fg=FG, relief="sunken", bd=2, wrap="word", font=("Consolas", 9),
+                            state="disabled", highlightthickness=0)
+        sb = ttk.Scrollbar(lf, command=self.blog.yview, style="Stone.Vertical.TScrollbar"); self.blog.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y"); self.blog.pack(side="left", fill="both", expand=True)
+        self.blog.tag_configure("err", foreground="#ff6060")
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(4, 0))
+        btn(r, "Clear log", lambda: (self.blog.config(state="normal"), self.blog.delete("1.0", "end"),
+                                     self.blog.config(state="disabled"))).pack(side="left")
+        btn(r, "Copy log", lambda: (self.cv.clipboard_clear(), self.cv.clipboard_append(self.blog.get("1.0", "end")))).pack(side="left", padx=(3, 0))
         return P
+
+    def build_log(self, s):
+        try:
+            self.blog.config(state="normal")
+            for line in s.splitlines(True):
+                bad = any(k in line for k in ("ERROR", "FAILED", "Traceback", "Error", "problem"))
+                self.blog.insert("end", line, ("err",) if bad else ())
+            self.blog.see("end"); self.blog.config(state="disabled")
+        except Exception: pass
+
+    def build_progress(self, frac, text, secs=0):
+        try:
+            self.bprog["value"] = max(0, min(100, frac * 100))
+            self.bprog_lab.config(text=f"{frac * 100:.0f}%  {text}  ({int(secs) // 60}:{int(secs) % 60:02d})")
+        except Exception: pass
 
     def json_dest(self):
         if self.json_out.get().strip(): return Path(self.json_out.get().strip())

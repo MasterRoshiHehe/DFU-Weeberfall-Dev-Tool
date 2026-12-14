@@ -477,11 +477,18 @@ class App(tk.Tk):
 
     def say(self, s):
         self.log.config(state="normal"); self.log.insert("end", s); self.log.see("end"); self.log.config(state="disabled")
+        ed = getattr(self, "editor", None)
+        if ed is not None and hasattr(ed, "build_log"): ed.build_log(s)
 
     def pump(self):
         try:
             while True: self.say(self.q.get_nowait())
         except queue.Empty: pass
+        p = getattr(self, "_prog", None)
+        if p is not None and p != getattr(self, "_prog_shown", None):
+            self._prog_shown = p
+            try: self.editor.build_progress(*p, time.time() - getattr(self, "_t0", time.time()))
+            except Exception: pass
         self.after(100, self.pump)
 
     def out_dir_for(self, j):
@@ -527,6 +534,7 @@ class App(tk.Tk):
         self.cfg.update(mods=self.mods.get(), out=self.out.get(), targets=targets); save_cfg(self.cfg)
         self.busy = True; self.btn.config(state="disabled")
         ed.build_say(f"Building {', '.join(j.name.split('.')[0] for j in jsons)}... (about 2 minutes for the full mod)")
+        self._t0 = time.time(); self._prog = (0.0, "starting...")
         threading.Thread(target=self.worker, args=(jsons, targets), daemon=True).start()
 
     def install_outputs(self):
@@ -569,7 +577,11 @@ class App(tk.Tk):
             for j in jsons:
                 t = time.time(); print(f"{j.name}:")
                 try:
-                    r = dfmod_pack.build(j, self.out_dir_for(j), targets)
+                    ji = jsons.index(j)
+                    def prog(i, n, text, ji=ji, name=j.name.split(".")[0]):
+                        self._prog = ((ji + (i / n if n else 1) * 0.9) / len(jsons), f"{name}: {text}")
+                    r = dfmod_pack.build(j, self.out_dir_for(j), targets, progress=prog)
+                    self._prog = ((ji + 1) / len(jsons), f"{j.name.split('.')[0]}: " + ("done" if r else "FAILED"))
                     if r:
                         ok += 1; print(f"  done in {time.time() - t:.0f}s\n")
                         outs = sorted(self.out_dir_for(j).glob("StandaloneWindows/*.dfmod")) or sorted(self.out_dir_for(j).rglob("*.dfmod"))
