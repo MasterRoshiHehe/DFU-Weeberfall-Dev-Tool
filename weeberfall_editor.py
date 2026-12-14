@@ -482,12 +482,28 @@ class Player:
 
     world = None    # (w, h) in-game size; with ppu set, frames are drawn at that size (stretched like a billboard)
     ppu = None
+    clip_y = None   # with world: nothing is drawn below this canvas y (the tray) or outside the canvas
+
+    def _world_view(self):
+        """(w, h) of the full billboard and the visible part (x0, y0, x1, y1) in its pixels, for the clip."""
+        w, h = max(1, int(self.world[0] * self.ppu)), max(1, int(self.world[1] * self.ppu))
+        x, foot = self.box[0], self.box[1]; left, top = x - w / 2, foot - h
+        cw = max(1, self.cv.winfo_width()); bottom = self.clip_y if self.clip_y is not None else foot
+        x0, y0 = max(0, int(-left)), max(0, int(-top))
+        x1, y1 = min(w, int(cw - left) + 1), min(h, int(bottom - top))
+        return w, h, left, top, (x0, y0, x1, y1)
 
     def _photo(self, img, key):
         _, _, bw, bh = self.box
         if key not in self._cache and self.world and self.ppu:
-            w, h = max(1, int(self.world[0] * self.ppu)), max(1, int(self.world[1] * self.ppu))
-            self._cache[key] = ImageTk.PhotoImage(img.resize((w, h), Image.NEAREST))
+            w, h, left, top, (x0, y0, x1, y1) = self._world_view()
+            if x1 <= x0 or y1 <= y0:
+                ph = ImageTk.PhotoImage(Image.new("RGBA", (1, 1), (0, 0, 0, 0)))
+            else:                               # only the visible part is scaled (deep zoom stays cheap)
+                fx, fy = img.width / w, img.height / h
+                ph = ImageTk.PhotoImage(img.resize((x1 - x0, y1 - y0), Image.NEAREST, box=(x0 * fx, y0 * fy, x1 * fx, y1 * fy)))
+            ph._at = (left + x0, top + y0)
+            self._cache[key] = ph
         if key not in self._cache:
             s = min(bw / img.width, bh / img.height)
             if s >= 1: s = max(1, int(s))
@@ -526,7 +542,14 @@ class Player:
             self.cv.itemconfig(self.item, image=""); self.text.config(text=self.empty_text)
         else:
             self._cur = self._photo(img, key)      # keep a reference: caches get cleared while it is shown
-            self.text.config(text=""); self.cv.itemconfig(self.item, image=self._cur)
+            at = getattr(self._cur, "_at", None)
+            if at is not None:
+                self.cv.itemconfig(self.item, image=self._cur, anchor="nw"); self.cv.coords(self.item, *at)
+            else:
+                self.cv.itemconfig(self.item, image=self._cur, anchor=self.anchor)
+                if at is None and getattr(self, "_was_at", False): self.cv.coords(self.item, self.box[0], self.box[1])
+            self._was_at = at is not None
+            self.text.config(text="")
 
 
 class CText:
@@ -3509,6 +3532,7 @@ class Editor:
                     p.box = (p.box[0], g["foot"] + dy) + tuple(p.box[2:]); self.cv.coords(p.item, p.box[0], p.box[1])
         self.place_podiums(ppu)
         for p in boxes:
+            p.clip_y = (g["ttop"] + 6) if g else None
             p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
         self.draw_player_marker(ppu)
         self.draw_pfocus()
@@ -3633,7 +3657,7 @@ class Editor:
         s = (ppu / norm) if (ppu and norm) else 1.0
         s = max(0.15, min(s, mw / 2 * 0.98 / g["pwid"]))
         w, h = int(g["pwid"] * s), int(g["ph"] * s); foot = g["foot0"] + getattr(self, "zoom_dy", 0.0)
-        top = foot - (foot - g["ptop"]) * s                     # the feet stay where they are, the podium grows around them
+        top = foot - (g["foot0"] - g["ptop"]) * s               # the feet stay where they are, the podium grows around them
         cut = int(min(h, g["ttop"] + 6 - top))
         mid = (g["lx"] + g["rx"]) / 2; half = mw / 4
         cxz = {"orig": mid - half, "repl": mid + half}; self._cxz = cxz
