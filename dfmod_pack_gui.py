@@ -512,7 +512,7 @@ class App(tk.Tk):
         bad = ed.save_all() if ed.dirty_files() else []
         if bad: return messagebox.showerror(APP, "Not built: these files have problems that would make bad JSON:\n\n" + "\n".join(bad[:20]))
         jsons = []
-        for d in (ed.weeb_dir.get(), ed.sfw_dir.get()):
+        for d in (ed.weeb_dir.get(), ed.sfw_dir.get() if ed.build_sfw.get() else ""):
             if d and Path(d).is_dir(): jsons += sorted(Path(d).glob("*.dfmod.json"))
         if not jsons: return messagebox.showinfo(APP, "Set the Weeberfall mod folder (the one with its .dfmod.json) under Folders first.")
         targets = [k for k, v in self.tw.items() if v.get()] or ["win"]
