@@ -503,6 +503,43 @@ class App(tk.Tk):
         self.busy = True; self.btn.config(state="disabled")
         threading.Thread(target=self.worker, args=(sel, targets), daemon=True).start()
 
+    def save_and_build(self):
+        """Weeberfall Editor -> game: save every changed JSON, bring the Weeberfall mod's (and the censor patch's)
+        .dfmod.json Files list up to date with its folder, build those .dfmods into the output folder, and copy the
+        NPCFR JSONs into StreamingAssets/FlatReplacements when that folder is set (NPCFR only reads loose JSONs)."""
+        if self.busy: return self.editor.say("A build is already running (see the log on the Projects page).")
+        ed = self.editor
+        bad = ed.save_all() if ed.dirty_files() else []
+        if bad: return messagebox.showerror(APP, "Not built: these files have problems that would make bad JSON:\n\n" + "\n".join(bad[:20]))
+        jsons = []
+        for d in (ed.weeb_dir.get(), ed.sfw_dir.get()):
+            if d and Path(d).is_dir(): jsons += sorted(Path(d).glob("*.dfmod.json"))
+        if not jsons: return messagebox.showinfo(APP, "Set the Weeberfall mod folder (the one with its .dfmod.json) under Folders first.")
+        targets = [k for k, v in self.tw.items() if v.get()] or ["win"]
+        for j in jsons:
+            try:
+                add, rem = dfmod_pack.sync_manifest(j)
+                self.say(f"{j.name}: manifest +{len(add)} new file(s), -{len(rem)} missing" + (f" (e.g. {Path(add[0]).name})" if add else "") + "\n")
+            except SystemExit as e: self.say(f"{j.name}: {e}\n")
+            except Exception as ex: self.say(f"{j.name}: could not update the manifest: {ex}\n")
+        self._install_json = True
+        self.cfg.update(mods=self.mods.get(), out=self.out.get(), targets=targets); save_cfg(self.cfg)
+        self.busy = True; self.btn.config(state="disabled")
+        ed.say(f"Building {', '.join(j.name.split('.')[0] for j in jsons)}... (about 2 minutes for the full mod; log on the Projects page)")
+        threading.Thread(target=self.worker, args=(jsons, targets), daemon=True).start()
+
+    def install_jsons(self):
+        """Copy the NPCFR JSONs to <StreamingAssets>/FlatReplacements (only changed files are rewritten)."""
+        ed = self.editor; sa = ed.streaming_dir.get(); src = ed.npcfr_dir.get()
+        if not sa or not src: return "StreamingAssets folder not set (Folders), so the JSONs were not copied into the game."
+        src = Path(src); src = src / "FlatReplacements" if (src / "FlatReplacements").is_dir() else src
+        dst = Path(sa) / "FlatReplacements"; dst.mkdir(parents=True, exist_ok=True); n = 0
+        import shutil
+        for f in src.glob("*.json"):
+            t = dst / f.name
+            if not t.exists() or t.read_bytes() != f.read_bytes(): shutil.copyfile(f, t); n += 1
+        return f"{n} changed JSON(s) copied to {dst}."
+
     def worker(self, jsons, targets):
         old = sys.stdout; sys.stdout = QueueWriter(self.q); ok = 0
         try:
@@ -523,6 +560,14 @@ class App(tk.Tk):
 
     def done(self):
         self.busy = False; self.btn.config(state="normal")
+        if getattr(self, "_install_json", False):
+            self._install_json = False
+            try: msg = self.install_jsons()
+            except Exception as ex: msg = f"Could not copy the JSONs: {ex}"
+            outs = [o for _, os_ in getattr(self, "_built", []) for o in os_]
+            self.say(msg + "\n")
+            self.editor.say(("Built: " + ", ".join(Path(o).name for o in outs) + f" in {Path(outs[0]).parent}. " if outs
+                             else "Build FAILED, see the log on the Projects page. ") + msg)
         built, self._built = getattr(self, "_built", []), []
         origins = self.cfg.get("unpacked", {})
         for j, outs in built:

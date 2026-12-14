@@ -711,6 +711,10 @@ class Editor:
         bi = btn(row2, "Import", self.import_pngs); bi.pack(side="left")
         be = btn(row2, "Export", self.export_zip); be.pack(side="left", padx=(3, 0))
         Tip(bi, lambda e: "Import a folder of PNGs as new records"); Tip(be, lambda e: "Export a zip: FlatReplacements + .dfmod + portrait sounds")
+        sb2 = btn(row2, "Save & build", lambda: self.app.save_and_build(), accent=True); sb2.pack(side="right", padx=(3, 0))
+        Tip(sb2, lambda e: "Save all changed files, add new/removed files to the Weeberfall mod's .dfmod.json (and the censor "
+                           "patch's), build the .dfmod(s) into the output folder set on the Projects page, and copy the NPCFR JSONs "
+                           "into StreamingAssets/FlatReplacements if that folder is set.")
         self.save_btn = btn(row2, "Save", self.save_file, accent=True); self.save_btn.pack(side="right")
         Tip(self.save_btn, lambda e: f"Save this file (Ctrl+S). Ctrl+Shift+S saves all changed files ({len(self.dirty_files())} now).")
         self.status = olab(f, "", fg=DIM, wraplength=310)

@@ -145,6 +145,29 @@ def project_root_of(json_path: Path) -> Path:
     return Path(*parts[:i])
 
 
+SYNC_EXTS = {".png", ".xml", ".json", ".txt", ".wav", ".bytes", ".cs"}
+SYNC_SKIP = ("_replaced", "backups", "modbuilds")
+
+
+def sync_manifest(json_path: Path, write=True):
+    """Make the manifest's Files list match the mod folder: add every asset file under the folder of the
+    .dfmod.json that isn't listed (png/xml/json/txt/wav/bytes/cs; not .meta, backups or build output) and drop entries
+    whose file no longer exists. -> (added, removed) lists of asset paths."""
+    json_path = Path(json_path).resolve(); root = project_root_of(json_path); mod = json_path.parent
+    info = load_manifest(json_path); files = [str(x).replace("\\", "/") for x in (info.get("Files") or [])]
+    have = {x.lower() for x in files}; added = []
+    for f in sorted(mod.rglob("*")):
+        if not f.is_file() or f.suffix.lower() not in SYNC_EXTS or f == json_path or f.name.lower().endswith(".dfmod.json"): continue
+        if any(x.lower() in SYNC_SKIP or x.lower().startswith("backup-") for x in f.relative_to(mod).parts[:-1]): continue
+        a = f.relative_to(root).as_posix()
+        if a.lower() not in have: added.append(a); have.add(a.lower())
+    removed = [x for x in files if not (root / x).is_file()]
+    if write and (added or removed):
+        info["Files"] = [x for x in files if x not in removed] + added
+        json_path.write_text(json.dumps(info, indent=4, ensure_ascii=False), encoding="utf-8")
+    return added, removed
+
+
 def build(json_path: Path, out_dir: Path, targets, name_override=None):
     json_path = json_path.resolve()
     root = project_root_of(json_path)

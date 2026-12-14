@@ -107,3 +107,6 @@ Code: MIT, see [LICENSE](LICENSE). The MIT license covers the code only. Daggerf
 The tool makes no automatic backups (no `.bak`, no `_replaced` folders). Files it removes or replaces (leftover XMLs, replaced sprite frames, an overwritten .dfmod, a deleted project) go to the Windows Recycle Bin. Make a backup yourself with **Backup** on the Projects page: a zip of the NPCFR JSONs, the Weeberfall mod's JSON/XML/manifests (tick "with textures" for every PNG/WAV too) and the project, written to a folder you pick once. The last saved project loads automatically at startup.
 
 Texture XMLs (scaleX/scaleY) are only read from the Weeberfall mod folder (the censor patch first when Censored is on) and StreamingAssets, never from other mods in the Mods folder, so a same-named XML in WeeberfallSFW/WeeberfallBase no longer comes back as a warning or changes the preview size.
+
+### Save & build (Weeberfall Editor)
+Saves all changed files, adds new / drops missing files in the Weeberfall mod's `.dfmod.json` (and the censor patch's), builds the `.dfmod`(s) into the Projects page output folder, and copies the NPCFR JSONs into `StreamingAssets/FlatReplacements` when that folder is set. NPCFR JSONs are never inside a `.dfmod`: Flat Replacer only reads them loose.
