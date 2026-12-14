@@ -12,7 +12,7 @@ The start page, in the same style as the editor (menus on the pillars, Daggerfal
 patch folder, other mods, game report), the platforms, which mods are selected to build, and notes, as
 `%APPDATA%\DfmodPacker\projects\<name>.dfproj.json`. Pick one from the list to switch everything at once; New starts one from
 the current folders, Save (or Ctrl+S on this tab) / Save as… / Load… (any .dfproj.json, e.g. shared by someone) / Delete (keeps a .bak). A project holds settings only; the NPCFR JSON files are saved in the editor. Quitting with unsaved JSON files lists them: Save all and quit / Quit without saving / Cancel.
-Updates: at start the app asks GitHub for the latest release. If it's newer than the app (version button next to the tabs), the button turns red; click it for the release notes, Open on GitHub, Skip this version, or Download and install (needs `DfmodPacker.exe` attached to the release: it downloads next to the running exe, swaps it in after the app closes and restarts it). Releasing: bump `VERSION` in dfmod_pack_gui.py, build, create release `v<VERSION>` and attach `dist\DfmodPacker.exe`.
+Updates: at start the app asks GitHub for the latest release. If it's newer than the app (version button next to the tabs), the button turns red; click it for the release notes, Open on GitHub, Skip this version, or Download and install (needs `DfmodPacker.exe` attached to the release: it downloads next to the running exe, swaps it in after the app closes and restarts it). Releasing: bump `VERSION` in dfmod_pack_gui.py, commit, then push tag `v<VERSION>`; the Release workflow builds the exe and publishes it with `SHA256SUMS.txt`.
 
 Below it is the packer:
 
@@ -85,6 +85,16 @@ Second tab of the same exe. Edits NPC Flat Replacer JSON (`Weeberfall-NPCFR-json
 - Portraits sit in the bottom tray corners (gold frame on the dialogue marble). The replacement's variants show in a labelled 3x2 grid (Neutral/Happy/Angry x Up/Down; click one to preview it; dimmed = no own files, falls back like the game).
 - Look: portrait controls sit on a parchment tray (`src\tray.png`, 9-sliced) under the platforms. The scene is built at runtime from `src\Editor background NEW.png` (tavern), `PillarL/PillarR.png` (only the brick shaft, scaled to fill each menu; the menus are written on it) and two `Platform.png`. Text uses `src\daggerfall.otf`; buttons and frames come from `src\dfui`; portraits sit in a gold frame on `portrait_bg.png`.
 - Previews: the original and replacement sprites stand on the two platforms (portraits and controls in the tray below), animated at the game rates (static flats 5 fps; mobile NPCs 4 fps walking, 1 fps idle; DynamicPortraits 0.2 s per frame). Up/Down (`_Low`), Neutral/Happy/Angry, and Greeting/Win/Lose follow DynamicPortraits' lookup and fallback order, overlays and sounds included. "Portrait files…" lists which DynamicPortraits files exist for the portrait.
+
+## Is this safe?
+
+- **What runs:** `DfmodPacker.exe` is a Python app (PyInstaller bundle). It reads and writes only the folders you set in it (your mods, NPCFR JSON, output folder) and its own settings and projects in `%APPDATA%\DfmodPacker`. Files it replaces or removes go to the Recycle Bin.
+- **Network:** the only connection is the update check against the GitHub releases API of this repo (`api.github.com`), and the download if you click Update. No telemetry, no accounts.
+- **Permissions:** no admin rights, no installer, no registry changes, nothing runs in the background after you close it. The updater swaps the exe in the same folder using a small temporary .bat.
+- **Built in public:** releases are built by the workflow in `.github/workflows/release.yml` from the tagged source on a GitHub Windows runner and come with `SHA256SUMS.txt`. Compare it with `Get-FileHash DfmodPacker.exe`.
+- **Warnings:** the exe is unsigned, so SmartScreen may show "unknown publisher", and a few antivirus engines may give a generic heuristic hit (PyInstaller + self-update). If in doubt, run from source: `pip install UnityPy numpy pillow tkinterdnd2` then `python dfmod_pack_gui.py`.
+- **Source and license:** this repo, MIT (code only, see License below).
+- **AI-assisted:** much of the code was written with Claude (Anthropic) under the author's direction and testing.
 
 ## Requirements
 Windows, plus [uv](https://docs.astral.sh/uv/) (or Python 3.9+ with `UnityPy`, `numpy`, `pillow`). `build-exe.bat` builds the exe with PyInstaller; `pack-dfmod.bat` runs the packer from the command line. Python files: `dfmod_pack.py` (bundle writer), `dfmod_pack_gui.py` (window + packer tab), `weeberfall_editor.py` (editor tab), `npcfr.py` (NPCFR JSON load/check/save), `dfdata.py` (Daggerfall data, readers, DynamicPortraits rules), `dfui.py` (Daggerfall UI textures).
