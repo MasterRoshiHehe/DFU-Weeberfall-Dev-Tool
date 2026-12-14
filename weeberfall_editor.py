@@ -796,35 +796,36 @@ class Editor:
         self.var_labels = {t: CText(self.cv, width=120, fill=TEXT) for t in ("Neutral", "Happy", "Angry", "Up", "Down")}
         for t, c in self.var_labels.items(): c.config(text=t)
         self.mid = tk.Frame(self.cv, bg=PANEL); f = skin(self.mid, inner_pad=2)
-        r2 = tk.Frame(f, bg=PANEL); r2.pack(anchor="center")
+        # compact controls (right of the Up/Down x mood grid): sounds, toggles, tools, original source
+        r1 = tk.Frame(f, bg=PANEL); r1.pack(anchor="w")
         for t, res in (("Greeting", "_Grt"), ("Win", "_Win"), ("Lose", "_Los")):
-            btn(r2, t, lambda r=res: self.trigger(r)).pack(side="left", padx=2)
-        r4 = tk.Frame(f, bg=PANEL); r4.pack(anchor="center", pady=(4, 0))
-        OCheck(r4, "Sound", self.sound).pack(side="left", padx=(0, 6))
-        btn(r4, "Portrait files…", self.coverage_dialog).pack(side="left")
-        cc = OCheck(r4, "Censored", self.censored, command=self.toggle_censored); cc.pack(side="left", padx=(6, 0))
-        ff = btn(r4, "Fill frames", self.fill_frames); ff.pack(side="left", padx=(4, 0))
-        Tip(ff, lambda e: "When the censored and uncensored sprite/portrait of this record have different frame counts, "
-                          "give the one with fewer frames the missing frames as copies of its own frames (in order).")
-        ph_ = OCheck(r4, "Player height", self.show_player, command=lambda: (self.app.cfg.__setitem__("player_h", self.show_player.get()),
+            btn(r1, t, lambda r=res: self.trigger(r)).pack(side="left", padx=(0, 3))
+        OCheck(r1, "Sound", self.sound).pack(side="left", padx=(6, 0))
+        tg = tk.Frame(f, bg=PANEL); tg.pack(anchor="w", pady=(4, 0))
+        cc = OCheck(tg, "Censored", self.censored, command=self.toggle_censored); cc.grid(row=0, column=0, sticky="w")
+        ph_ = OCheck(tg, "Player height", self.show_player, command=lambda: (self.app.cfg.__setitem__("player_h", self.show_player.get()),
                                                                              self.save_cfg_soon(), self.fit_world()))
-        ph_.pack(side="left", padx=(6, 0))
+        ph_.grid(row=0, column=1, sticky="w", padx=(10, 0))
         Tip(ph_, lambda e: "Show arrows at the player's height at the scene edges (DFU: 1.8 units for every race)")
         self.pf_on = tk.BooleanVar(value=False)
-        pf_ = OCheck(r4, "Portrait spots", self.pf_on, command=self.draw_pfocus); pf_.pack(side="left", padx=(6, 0))
-        Tip(pf_, lambda e: "Show the upper and lower portrait on the replacement sprite. Drag a portrait to move it, drag its "
-                           "corner handle to resize it (stays square). Saved as PortraitFocus in the record; the dialogue mod "
-                           "zooms to that spot (spec: docs/portrait-focus.md).")
-        r5 = tk.Frame(f, bg=PANEL); r5.pack(anchor="center", pady=(4, 0))
+        pf_ = OCheck(tg, "Portrait spots", self.pf_on, command=self.draw_pfocus); pf_.grid(row=1, column=1, sticky="w", padx=(10, 0))
+        Tip(pf_, lambda e: "Show the portrait picked in the Up/Down selector on the replacement sprite (Up = upper, Down = lower). "
+                           "Drag it to move it, drag its corner handle to resize it (stays square). Saved as PortraitFocus in "
+                           "the record and in every record with the same sprite + portrait; the dialogue mod zooms to that spot (spec: docs/portrait-focus.md).")
         self.ss_on = tk.BooleanVar(value=False)
-        sc = OCheck(r5, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.pack(side="left", padx=(0, 6))
-        sb_ = btn(r5, "Sprite sound…", self.ss_dialog); sb_.pack(side="left")
+        sc = OCheck(tg, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.grid(row=1, column=0, sticky="w")
+        r3b = tk.Frame(f, bg=PANEL); r3b.pack(anchor="w", pady=(4, 0))
+        btn(r3b, "Portrait files…", self.coverage_dialog).pack(side="left")
+        ff = btn(r3b, "Fill frames", self.fill_frames); ff.pack(side="left", padx=(3, 0))
+        Tip(ff, lambda e: "When the censored and uncensored sprite/portrait of this record have different frame counts, "
+                          "give the one with fewer frames the missing frames as copies of its own frames (in order).")
+        sb_ = btn(r3b, "Sprite sound…", self.ss_dialog); sb_.pack(side="left", padx=(3, 0))
         for w_ in (sc, sb_): Tip(w_, lambda e: self.ss_tip())
         Tip(cc, lambda e: "Show the censor patch's version of sprites/portraits where it has one (set its folder under Folders…). "
                           "Differences in frame count or PNG size between the two versions are flagged as problems.")
-        olab(f, "Original NPC from:").pack(anchor="center", pady=(6, 0))
-        r3 = tk.Frame(f, bg=PANEL); r3.pack(anchor="center")
-        self._radio(r3, "Weeberfall mod", self.orig_src, "weeb")
+        r3 = tk.Frame(f, bg=PANEL); r3.pack(anchor="w", pady=(4, 0))
+        olab(r3, "Original from:").pack(side="left")
+        self._radio(r3, "Weeberfall", self.orig_src, "weeb")
         self._radio(r3, "arena2", self.orig_src, "vanilla")
 
     def pick_variant(self, low, mood):
@@ -949,10 +950,10 @@ class Editor:
         self.mid.update_idletasks(); ch, cw = self.mid.winfo_reqheight(), self.mid.winfo_reqwidth()
         mw = rx - lx; plat = art.get("Platform")
         # bottom tray: [original portrait]  variant grid + controls  [replacement portrait]
-        vt = int(max(30, min(52, H * 0.055)))                           # variant box size
+        vt = int(max(36, min(64, H * 0.065)))                           # variant box size
         gw, gh = 44 + 3 * (vt + 22), 18 + 2 * (vt + 4)                  # grid incl. labels
-        center_w, center_h = max(cw, gw), gh + 6 + ch
-        ps = int(max(80, min(170, H * 0.19, (mw - center_w - 40) / 2 - 40)))   # portrait size; frame = ps + 36
+        center_w, center_h = max(cw, gw), gh + 6 + ch                   # grid above the compact controls
+        ps = int(max(90, min(220, H * 0.2, (mw - center_w - 40) / 2 - 40)))    # portrait size; frame = ps + 36
         fs = ps + 36
         th_ = int(max(fs + 30, center_h + 8) + 40); ttop = H - th_
         tray = art.get("tray")
@@ -1041,8 +1042,8 @@ class Editor:
             V["finfo"].place(x, max(g["foot"] + 8, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.55), "n", int(g["pwid"] * 1.05))
             bx, by = px_ + fs / 2 - 13, cy - fs / 2 + 13                # enlarge button in the frame's top-right corner
             self.cv.coords(self.big_btns[k][0], bx - 9, by - 9, bx + 9, by + 9); self.cv.coords(self.big_btns[k][1], bx, by)
-        # replacement's Up/Down x mood grid, labelled, centred above the controls
-        gx0 = mx - gw / 2 + 44; gy0 = top_in + 16
+        # replacement's Up/Down x mood grid, labelled, centred above the controls; the pair is centred in the tray
+        gx0 = mx - gw / 2 + 22; gy0 = max(top_in + 18, cy - (gh + 6 + ch) / 2 + 16)
         cwid = vt + 22
         for i, t in enumerate(("Neutral", "Happy", "Angry")):
             self.var_labels[t].place(gx0 + i * cwid + cwid / 2, gy0 - 16, "n", cwid + 10)
@@ -1052,7 +1053,7 @@ class Editor:
             row, col = divmod(i, 3)
             x0 = gx0 + col * cwid + 11; y0 = gy0 + row * (vt + 4)
             self.cv.coords(v["bg"], x0, y0, x0 + vt, y0 + vt); self.cv.coords(v["im"], x0 + vt / 2, y0 + vt / 2)
-        self.cv.coords(self.wins[self.mid], mx, gy0 + gh - 16 + 4); self.cv.itemconfig(self.wins[self.mid], anchor="n")
+        self.cv.coords(self.wins[self.mid], mx, gy0 + gh - 16 + 6); self.cv.itemconfig(self.wins[self.mid], anchor="n")
         self.fit_world()
         self.draw_variants()
         self.repaint()
@@ -1076,6 +1077,7 @@ class Editor:
                 for b in self.pod_btns.values(): self.cv.itemconfig(b[1], state="hidden")
             self.cv.itemconfig(self.ptip.it, state="hidden")
             if not self.show_player.get(): self.cv.itemconfig("pmark", state="hidden")
+            if not self.pf_on.get(): self.cv.itemconfig("pfocus", state="hidden")
 
     # ---------- folders / loading
     def folders_dialog(self):
@@ -3511,36 +3513,49 @@ class Editor:
         if isinstance(v, dict) and all(num(v.get(k)) for k in ("X", "Y", "Size")): return v["X"], v["Y"], v["Size"]
         return dict((p, dv) for p, _, dv in self.PF_PARTS)[part]
 
+    def pf_items(self):
+        """One portrait image + corner handle + label, created once and moved in place (a drag keeps its item)."""
+        if getattr(self, "_pf_it", None): return self._pf_it
+        it = self.cv.create_image(0, 0, anchor="center", tags=("pfocus", "edview"))
+        h = self.cv.create_rectangle(0, 0, 1, 1, outline="black", tags=("pfocus", "edview"))
+        t = self.cv.create_text(0, 0, text="", anchor="sw", font=("TkDefaultFont", 9, "bold"), tags=("pfocus", "edview"))
+        for item, mode in ((it, "move"), (t, "move"), (h, "size")):
+            self.cv.tag_bind(item, "<ButtonPress-1>", lambda e, m=mode: self.pf_press(e, self.pf_part(), m))
+            self.cv.tag_bind(item, "<B1-Motion>", self.pf_motion)
+            self.cv.tag_bind(item, "<ButtonRelease-1>", self.pf_release)
+            self.cv.tag_bind(item, "<Enter>", lambda e, m=mode: self.cv.config(cursor="fleur" if m == "move" else "bottom_right_corner"))
+            self.cv.tag_bind(item, "<Leave>", lambda e: self.cv.config(cursor=""))
+        self._pf_it = dict(img=it, handle=h, text=t); return self._pf_it
+
+    def pf_part(self):
+        """Only the portrait picked in the Up/Down selector is shown: Up = Upper, Down = Lower (DynamicPortraits _Low)."""
+        return "Lower" if self.low.get() else "Upper"
+
     def draw_pfocus(self):
-        self.cv.delete("pfocus"); self._pf_imgs = {}
-        r = self.cur(); R = self.pf_rect()
-        if not self.pf_on.get() or r is None or R is None: return
-        x0, y0, W, H = R; fp = r.get("FlatPortrait")
-        for part, col, _ in self.PF_PARTS:
-            X, Y, S = self.pf_get(r, part)
-            side = max(8, int(S * H)); px, py = x0 + X * W, y0 + Y * H
-            im = None
+        I = self.pf_items(); r = self.cur(); R = self.pf_rect()
+        if not self.pf_on.get() or r is None or R is None:
+            self.cv.itemconfig("pfocus", state="hidden"); return
+        x0, y0, W, H = R; fp = r.get("FlatPortrait"); part = self.pf_part()
+        col = dict((p, c) for p, c, _ in self.PF_PARTS)[part]
+        X, Y, S = self.pf_get(r, part)
+        side = max(8, int(S * H)); px, py = x0 + X * W, y0 + Y * H
+        key = (fp, part, side, self.mood.get(), self.censored.get())
+        if key != getattr(self, "_pf_key", None):
+            self._pf_key = key; im = None
             if isinstance(fp, int):
                 try:
                     fr = self.res.idle(fp, part == "Lower", self.mood.get())[0]
                     if fr: im = fr[0].convert("RGBA").resize((side, side), Image.NEAREST)
                 except Exception: im = None
             if im is None: im = Image.new("RGBA", (side, side), (60, 60, 60, 255))
-            a = im.getchannel("A").point(lambda v: int(v * 0.55)); im.putalpha(a)
+            im.putalpha(im.getchannel("A").point(lambda v: int(v * 0.55)))
             ImageDraw.Draw(im).rectangle((0, 0, side - 1, side - 1), outline=col, width=2)
-            ph = ImageTk.PhotoImage(im); self._pf_imgs[part] = ph
-            it = self.cv.create_image(px, py, image=ph, anchor="center", tags=("pfocus", "edview"))
-            hs = 6; hx, hy = px + side / 2, py + side / 2
-            h = self.cv.create_rectangle(hx - hs, hy - hs, hx + hs, hy + hs, fill=col, outline="black", tags=("pfocus", "edview"))
-            t = self.cv.create_text(px - side / 2 + 3, py - side / 2 - 2, text=part, anchor="sw", fill=col,
-                                    font=("TkDefaultFont", 9, "bold"), tags=("pfocus", "edview"))
-            for item, mode in ((it, "move"), (t, "move"), (h, "size")):
-                self.cv.tag_bind(item, "<ButtonPress-1>", lambda e, p=part, m=mode: self.pf_press(e, p, m))
-                self.cv.tag_bind(item, "<B1-Motion>", self.pf_motion)
-                self.cv.tag_bind(item, "<ButtonRelease-1>", self.pf_release)
-                self.cv.tag_bind(item, "<Enter>", lambda e, m=mode: self.cv.config(cursor="fleur" if m == "move" else "bottom_right_corner"))
-                self.cv.tag_bind(item, "<Leave>", lambda e: self.cv.config(cursor=""))
-        self.cv.tag_raise("pfocus")
+            self._pf_img = ImageTk.PhotoImage(im); self.cv.itemconfig(I["img"], image=self._pf_img)
+        hs = 6; hx, hy = px + side / 2, py + side / 2
+        self.cv.coords(I["img"], px, py)
+        self.cv.coords(I["handle"], hx - hs, hy - hs, hx + hs, hy + hs); self.cv.itemconfig(I["handle"], fill=col)
+        self.cv.coords(I["text"], px - side / 2 + 3, py - side / 2 - 2); self.cv.itemconfig(I["text"], text=part, fill=col)
+        self.cv.itemconfig("pfocus", state="normal"); self.cv.tag_raise("pfocus")
 
     def pf_press(self, e, part, mode):
         r = self.cur(); R = self.pf_rect()
@@ -3567,12 +3582,23 @@ class Editor:
         new = {p: dict(zip(("X", "Y", "Size"), (round(v, 4) for v in self.pf_get(r, p)))) for p, _, _ in self.PF_PARTS}
         self._pf_tmp = {}
         if r.get("PortraitFocus") == new: return
-        self.snap(); N.set_field(r, "PortraitFocus", new); self.files[self.fi].dirty = True; self.fill_files()
+        # same sprite + same portrait = same spots: every record with this ReplaceTextureArchive/Record and FlatPortrait
+        # (own files and the patch, not other mods) gets them too; values are relative, so other sizes still line up
+        sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait"))
+        hits = [(i, x) for i, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch") for x in f.records
+                if (x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord"), x.get("FlatPortrait")) == sig]
+        if not any(x is r for _, x in hits): hits.append((self.fi, r))
+        fis = sorted({i for i, _ in hits}); self.snap(fi=fis)
+        for i, x in hits:
+            N.set_field(x, "PortraitFocus", dict((k, dict(v)) for k, v in new.items())); self.files[i].dirty = True
+        self.fill_files(); others = len(hits) - 1
         try:
             extra = {k: v for k, v in r.items() if k not in SPEC_KEYS}
             self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
         except Exception: pass
-        self.draw_pfocus(); self.say(f"PortraitFocus set ({d['part']}). Save to keep it.")
+        self.draw_pfocus()
+        self.say(f"PortraitFocus set ({d['part']})" + (f", also on {others} other record(s) with the same sprite + portrait" if others else "")
+                 + ". Save to keep it.")
 
     def place_podiums(self, ppu=None):
         """Podiums scale with the sprites (same pixels per world unit), around the sprites' feet: a very tall sprite

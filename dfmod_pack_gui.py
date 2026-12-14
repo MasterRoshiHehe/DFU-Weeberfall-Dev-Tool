@@ -381,31 +381,33 @@ class App(tk.Tk):
 
     def on_close(self):
         dirty = self.editor.dirty_files()
-        if dirty and not self.confirm_quit(dirty): return
+        if dirty: return self.confirm_quit(dirty)
         self.editor.save_cfg(); self.destroy()
 
     def confirm_quit(self, dirty):
-        """Unsaved NPCFR JSON files: Save all / Quit without saving / Cancel. -> True to quit."""
-        d = tk.Toplevel(self, bg=PANEL, padx=12, pady=10); d.title(APP); d.transient(self); d.resizable(False, False)
+        """Unsaved NPCFR JSON files: an in-window box (no new window) with Save all / Quit without saving / Cancel."""
+        E = weeberfall_editor
+        if getattr(self, "_quitbox", None) is not None: return
+        dark = "#1a1612"
+        box = tk.Frame(self, bg=dark, highlightthickness=2, highlightbackground=E.TEXT, padx=16, pady=12)
+        self._quitbox = box
         names = [f.name for f in dirty]
+        E.lab(box, "Unsaved changes", bg=dark).pack(anchor="w")
         txt = (f"{len(names)} NPCFR file(s) have unsaved changes (saving the project does not save them):\n\n"
                + "\n".join(names[:15]) + (f"\n... and {len(names) - 15} more" if len(names) > 15 else ""))
-        tk.Label(d, text=txt, bg=PANEL, fg=FG, justify="left", anchor="w", wraplength=460).pack(anchor="w")
-        res = {"quit": False}
+        E.lab(box, txt, bg=dark, fg=E.FG, justify="left", anchor="w", wraplength=480).pack(anchor="w", pady=(6, 0))
+        msg = E.lab(box, "", bg=dark, fg="#ff6060", justify="left", wraplength=480); msg.pack(anchor="w")
+        def close(): self._quitbox = None; box.destroy()
         def save_all():
             bad = self.editor.save_all()
-            if bad:
-                messagebox.showerror(APP, "Not saved (they would be bad JSON):\n\n" + "\n".join(bad[:20]), parent=d); return
-            res["quit"] = True; d.destroy()
-        def discard(): res["quit"] = True; d.destroy()
-        row = tk.Frame(d, bg=PANEL); row.pack(anchor="e", pady=(12, 0))
-        for t, c, acc in (("Save all and quit", save_all, True), ("Quit without saving", discard, False), ("Cancel", d.destroy, False)):
-            self.btn_(row, t, c, accent=acc).pack(side="left", padx=(6, 0))
-        d.bind("<Escape>", lambda e: d.destroy())
-        d.update_idletasks()
-        x = self.winfo_rootx() + (self.winfo_width() - d.winfo_reqwidth()) // 2; y = self.winfo_rooty() + (self.winfo_height() - d.winfo_reqheight()) // 3
-        d.geometry(f"+{max(0, x)}+{max(0, y)}"); d.grab_set(); d.focus_set(); self.wait_window(d)
-        return res["quit"]
+            if bad: return msg.config(text="Not saved (they would be bad JSON):\n" + "\n".join(bad[:10]))
+            self.editor.save_cfg(); self.destroy()
+        def discard(): self.editor.save_cfg(); self.destroy()
+        row = tk.Frame(box, bg=dark); row.pack(anchor="e", pady=(12, 0))
+        for t, c, acc in (("Save all and quit", save_all, True), ("Quit without saving", discard, False), ("Cancel", close, False)):
+            E.btn(row, t, c, accent=acc).pack(side="left", padx=(6, 0))
+        box.place(relx=0.5, rely=0.4, anchor="center"); box.lift()
+        self.bind("<Escape>", lambda e: close() if getattr(self, "_quitbox", None) else None, add="+")
 
     def style(self):
         st = ttk.Style(self)
