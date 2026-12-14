@@ -108,5 +108,10 @@ The tool makes no automatic backups (no `.bak`, no `_replaced` folders). Files i
 
 Texture XMLs (scaleX/scaleY) are only read from the Weeberfall mod folder (the censor patch first when Censored is on) and StreamingAssets, never from other mods in the Mods folder, so a same-named XML in WeeberfallSFW/WeeberfallBase no longer comes back as a warning or changes the preview size.
 
-### Save & build (Weeberfall Editor)
-Saves all changed files, adds new / drops missing files in the Weeberfall mod's `.dfmod.json` (and the censor patch's only when "+censor" is ticked; off by default), builds the `.dfmod`(s) into the "Build to" folder under the buttons (same setting as the Projects page Output folder; empty = ModBuilds), and copies the NPCFR JSONs into `StreamingAssets/FlatReplacements` when that folder is set. NPCFR JSONs are never inside a `.dfmod`: Flat Replacer only reads them loose.
+### Build panel (Weeberfall Editor)
+The **Build** button under the file list swaps the right menu for the Build panel (Close swaps it back). It holds the sources (Weeberfall mod, NPCFR JSONs, censor patch; changing one reloads the editor) and every output, each with a tick box:
+- **.dfmod**: folder (same as the Projects page Output folder; empty = ModBuilds), platforms, and "Also build the censor patch" (off at every start).
+- **NPCFR JSONs**: copied to the JSON folder (empty = StreamingAssets/FlatReplacements). NPCFR only reads loose JSONs, never from a .dfmod.
+- **Sounds**: the mod's Sound/PortraitSounds and Sound/SpriteSounds WAV/JSON files go into those subfolders of the sound folder (empty = StreamingAssets/Sound).
+
+**Save & build** saves all changed files, adds new / drops missing files in the `.dfmod.json` file list, builds, then copies (only changed files).

@@ -711,32 +711,18 @@ class Editor:
         bi = btn(row2, "Import", self.import_pngs); bi.pack(side="left")
         be = btn(row2, "Export", self.export_zip); be.pack(side="left", padx=(3, 0))
         Tip(bi, lambda e: "Import a folder of PNGs as new records"); Tip(be, lambda e: "Export a zip: FlatReplacements + .dfmod + portrait sounds")
-        sb2 = btn(row2, "Save & build", lambda: self.app.save_and_build(), accent=True); sb2.pack(side="right", padx=(3, 0))
-        Tip(sb2, lambda e: "Save all changed files, add new/removed files to the Weeberfall mod's .dfmod.json (and the censor "
-                           "patch's when +censor is ticked), build the .dfmod(s) into the output folder set on the Projects page, and copy the NPCFR JSONs "
-                           "into StreamingAssets/FlatReplacements if that folder is set.")
+        sb2 = btn(row2, "Build", self.toggle_build, accent=True); sb2.pack(side="right", padx=(3, 0))
+        Tip(sb2, lambda e: "Open the Build panel on the right: pick every output folder (.dfmod, JSONs, sounds) and build")
         self.build_sfw = tk.BooleanVar(value=False)   # never remembered: the censor patch is opt-in per session
-        cs_ = OCheck(row2, "+censor", self.build_sfw)
-        cs_.pack(side="right", padx=(3, 0))
-        Tip(cs_, lambda e: "Also sync and build the censor patch on Save & build (off = Weeberfall mod only)")
         self.save_btn = btn(row2, "Save", self.save_file, accent=True); self.save_btn.pack(side="right")
         Tip(self.save_btn, lambda e: f"Save this file (Ctrl+S). Ctrl+Shift+S saves all changed files ({len(self.dirty_files())} now).")
-        row3 = tk.Frame(f, bg=PANEL)
-        olab(row3, "Build to").pack(side="left")
-        bo = btn(row3, "…", self.app.pick_out); bo.pack(side="right", padx=(3, 0))
-        eo = tk.Entry(row3, textvariable=self.app.out, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
-        eo.pack(side="left", fill="x", expand=True, padx=(4, 0), ipady=2)
-        for w_ in (eo, bo):
-            Tip(w_, lambda e: "Where Save & build writes the .dfmod (same setting as the Projects page's Output folder). "
-                              "Empty = ModBuilds next to the Unity project.\nNow: " + str(self.app.out.get() or "ModBuilds"))
         self.status = olab(f, "", fg=DIM, wraplength=310)
         # buttons + status keep their room at the bottom; the two lists shrink instead
         top.pack_configure(side="top")
         self.status.pack(side="bottom", fill="x", pady=(4, 0), before=top)
-        row3.pack(side="bottom", fill="x", pady=(4, 0), after=self.status)
-        row2.pack(side="bottom", fill="x", pady=(4, 0), after=row3)
+        row2.pack(side="bottom", fill="x", pady=(4, 0), after=self.status)
         row.pack(side="bottom", fill="x", pady=(4, 0), after=row2)
-        self._rows = (row, row2, row3)
+        self._rows = (row, row2)
 
     def _listbox(self, parent, h):
         fr = tk.Frame(parent, bg=PANEL); fr.pack(fill="both", expand=True, pady=(2, 0))
@@ -871,6 +857,7 @@ class Editor:
         self.rform = RF = tk.Frame(outer, bg=PANEL); RF.pack(fill="both", expand=True)
         self.br = SpriteBrowser(self, outer, "br_right_mode", self.br_pick, lambda k: self.br_frame0(k, "repl"),
                                 tip=lambda it: self.br_tip(it, "repl"), on_double=lambda it: self.flip_right(False))
+        self.bpanel = self.build_panel(outer); self.build_on = False
         self.br_all_btn = btn(self.br.bar, "Show all", self.br_show_all)
         Tip(self.br_all_btn, lambda e: "Show every replacer in the view, not only the ones for the NPC picked on the left")
         olab(RF, "Record", size=16).pack(anchor="w")
@@ -2294,6 +2281,7 @@ class Editor:
 
     def flip_right(self, on=None):
         on = (not self.br.on) if on is None else on
+        if on and self.build_on: self.toggle_build(False)
         if on == self.br.on: return
         if on:
             self.br.frame.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
@@ -2301,6 +2289,88 @@ class Editor:
             self.rform.pack(fill="both", expand=True, before=self.br.frame); self.br.frame.pack_forget()
         self.br.on = on; self.pod_btn_text(); self.br_refresh(); self.repaint()
         if on: self.br.cv.focus_set()
+
+    # ---------- Build panel (replaces the right menu): every source / output folder + Save & build
+    def build_panel(self, parent):
+        cfg = self.app.cfg
+        P = tk.Frame(parent, bg=PANEL)
+        self.b_dfmod = tk.BooleanVar(value=cfg.get("b_dfmod", True))
+        self.b_json = tk.BooleanVar(value=cfg.get("b_json", True))
+        self.b_snd = tk.BooleanVar(value=cfg.get("b_snd", True))
+        self.json_out = tk.StringVar(value=cfg.get("json_out", ""))
+        self.sound_out = tk.StringVar(value=cfg.get("sound_out", ""))
+        def keep(*a):
+            cfg.update(b_dfmod=self.b_dfmod.get(), b_json=self.b_json.get(), b_snd=self.b_snd.get(),
+                       json_out=self.json_out.get(), sound_out=self.sound_out.get(), out=self.app.out.get(),
+                       targets=[k for k, v in self.app.tw.items() if v.get()] or ["win"])
+            self.save_cfg_soon()
+        for v in (self.b_dfmod, self.b_json, self.b_snd, self.json_out, self.sound_out, self.app.out, *self.app.tw.values()):
+            v.trace_add("write", keep)
+
+        def folder(parent_, text, var, tip, on_pick=None):
+            olab(parent_, text).pack(anchor="w", pady=(6, 0))
+            r = tk.Frame(parent_, bg=PANEL); r.pack(fill="x", pady=(2, 0))
+            def pick():
+                d = filedialog.askdirectory(initialdir=var.get() or None)
+                if d: var.set(d); on_pick and on_pick()
+            b = btn(r, "…", pick); b.pack(side="right", padx=(3, 0))
+            e = tk.Entry(r, textvariable=var, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
+            e.pack(side="left", fill="x", expand=True, ipady=2)
+            if on_pick: e.bind("<Return>", lambda ev: on_pick())
+            Tip(e, lambda ev: tip() if callable(tip) else tip); Tip(b, lambda ev: tip() if callable(tip) else tip)
+
+        olab(P, "Build", size=16).pack(anchor="w")
+        olab(P, "Sources", fg=DIM).pack(anchor="w", pady=(6, 0))
+        src_tip = "Changing a source reloads the editor (Enter or …). Same as Folders."
+        folder(P, "Weeberfall mod folder", self.weeb_dir, src_tip, self.reload)
+        folder(P, "NPCFR JSON folder", self.npcfr_dir, src_tip, self.reload)
+        folder(P, "Censor patch folder", self.sfw_dir, src_tip, self.reload)
+
+        olab(P, "Outputs", fg=DIM).pack(anchor="w", pady=(12, 0))
+        OCheck(P, "Build .dfmod", self.b_dfmod).pack(anchor="w", pady=(4, 0))
+        folder(P, ".dfmod folder", self.app.out,
+               lambda: "Where the .dfmod is written (same as the Projects page Output folder). Empty = ModBuilds next to the Unity project.")
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(4, 0))
+        for k, t in (("win", "Windows"), ("osx", "macOS"), ("linux", "Linux")):
+            OCheck(r, t, self.app.tw[k]).pack(side="left", padx=(0, 8))
+        cs = OCheck(P, "Also build the censor patch", self.build_sfw); cs.pack(anchor="w", pady=(4, 0))
+        Tip(cs, lambda e: "Off by default every time the app starts")
+        OCheck(P, "Copy NPCFR JSONs", self.b_json).pack(anchor="w", pady=(10, 0))
+        folder(P, "JSON folder (FlatReplacements)", self.json_out,
+               lambda: "Where the JSONs are copied (only changed ones). Empty = " + str(self.json_dest() or "StreamingAssets not set"))
+        OCheck(P, "Copy sounds", self.b_snd).pack(anchor="w", pady=(10, 0))
+        folder(P, "Sound folder", self.sound_out,
+               lambda: "Copies the WAV/JSON files from the mod's Sound/PortraitSounds and Sound/SpriteSounds into this folder's "
+                       "subfolders (only changed ones). Empty = " + str(self.sound_dest() or "StreamingAssets not set"))
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(14, 0))
+        bb = btn(r, "Save & build", lambda: self.app.save_and_build(), accent=True); bb.pack(side="left")
+        Tip(bb, lambda e: "Save all changed files, update the .dfmod.json file list (new/removed files), build what is ticked")
+        btn(r, "Close", lambda: self.toggle_build(False)).pack(side="right")
+        self.bstatus = olab(P, "", fg=DIM, wraplength=300, justify="left"); self.bstatus.pack(anchor="w", fill="x", pady=(8, 0))
+        return P
+
+    def json_dest(self):
+        if self.json_out.get().strip(): return Path(self.json_out.get().strip())
+        return Path(self.streaming_dir.get()) / "FlatReplacements" if self.streaming_dir.get() else None
+
+    def sound_dest(self):
+        if self.sound_out.get().strip(): return Path(self.sound_out.get().strip())
+        return Path(self.streaming_dir.get()) / "Sound" if self.streaming_dir.get() else None
+
+    def toggle_build(self, on=None):
+        on = (not self.build_on) if on is None else on
+        if on == self.build_on: return
+        if on:
+            if self.br.on: self.flip_right(False)
+            self.bpanel.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
+        else:
+            self.rform.pack(fill="both", expand=True, before=self.bpanel); self.bpanel.pack_forget()
+        self.build_on = on; self.repaint()
+
+    def build_say(self, text):
+        self.say(text)
+        try: self.bstatus.config(text=text)
+        except Exception: pass
 
     def pod_btn_text(self):
         for k, t in (("orig", "Show files" if self.bl.on else "Browse NPCs"), ("repl", "Edit record" if self.br.on else "Browse replacers")):
@@ -2451,9 +2521,8 @@ class Editor:
     def exit_patch_mode(self):
         self.pm = None
         self.lists.pack(fill="both", expand=True, before=self.pmf); self.pmf.pack_forget()
-        row, row2, row3 = self._rows
-        row3.pack(side="bottom", fill="x", pady=(4, 0), after=self.status)
-        row2.pack(side="bottom", fill="x", pady=(4, 0), after=row3); row.pack(side="bottom", fill="x", pady=(4, 0), after=row2)
+        row, row2 = self._rows
+        row2.pack(side="bottom", fill="x", pady=(4, 0), after=self.status); row.pack(side="bottom", fill="x", pady=(4, 0), after=row2)
         self.apply_filter()
         if self.cur() is not None: self.load_fields(self.cur())
         self.repaint()

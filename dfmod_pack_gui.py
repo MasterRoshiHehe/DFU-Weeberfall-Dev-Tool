@@ -504,17 +504,18 @@ class App(tk.Tk):
         threading.Thread(target=self.worker, args=(sel, targets), daemon=True).start()
 
     def save_and_build(self):
-        """Weeberfall Editor -> game: save every changed JSON, bring the Weeberfall mod's (and the censor patch's)
-        .dfmod.json Files list up to date with its folder, build those .dfmods into the output folder, and copy the
-        NPCFR JSONs into StreamingAssets/FlatReplacements when that folder is set (NPCFR only reads loose JSONs)."""
-        if self.busy: return self.editor.say("A build is already running (see the log on the Projects page).")
+        """Weeberfall Editor Build panel: save every changed JSON, then (as ticked) sync the .dfmod.json file lists and build
+        the .dfmod(s), copy the NPCFR JSONs and the mod's sounds to their folders."""
         ed = self.editor
+        if self.busy: return ed.build_say("A build is already running (log on the Projects page).")
         bad = ed.save_all() if ed.dirty_files() else []
         if bad: return messagebox.showerror(APP, "Not built: these files have problems that would make bad JSON:\n\n" + "\n".join(bad[:20]))
+        if not ed.b_dfmod.get():
+            return ed.build_say(" ".join(self.install_outputs()) or "Nothing ticked to build.")
         jsons = []
         for d in (ed.weeb_dir.get(), ed.sfw_dir.get() if ed.build_sfw.get() else ""):
             if d and Path(d).is_dir(): jsons += sorted(Path(d).glob("*.dfmod.json"))
-        if not jsons: return messagebox.showinfo(APP, "Set the Weeberfall mod folder (the one with its .dfmod.json) under Folders first.")
+        if not jsons: return ed.build_say("Set the Weeberfall mod folder (the one with its .dfmod.json) first.")
         targets = [k for k, v in self.tw.items() if v.get()] or ["win"]
         for j in jsons:
             try:
@@ -525,20 +526,42 @@ class App(tk.Tk):
         self._install_json = True
         self.cfg.update(mods=self.mods.get(), out=self.out.get(), targets=targets); save_cfg(self.cfg)
         self.busy = True; self.btn.config(state="disabled")
-        ed.say(f"Building {', '.join(j.name.split('.')[0] for j in jsons)}... (about 2 minutes for the full mod; log on the Projects page)")
+        ed.build_say(f"Building {', '.join(j.name.split('.')[0] for j in jsons)}... (about 2 minutes for the full mod)")
         threading.Thread(target=self.worker, args=(jsons, targets), daemon=True).start()
 
-    def install_jsons(self):
-        """Copy the NPCFR JSONs to <StreamingAssets>/FlatReplacements (only changed files are rewritten)."""
-        ed = self.editor; sa = ed.streaming_dir.get(); src = ed.npcfr_dir.get()
-        if not sa or not src: return "StreamingAssets folder not set (Folders), so the JSONs were not copied into the game."
-        src = Path(src); src = src / "FlatReplacements" if (src / "FlatReplacements").is_dir() else src
-        dst = Path(sa) / "FlatReplacements"; dst.mkdir(parents=True, exist_ok=True); n = 0
+    def install_outputs(self):
+        """Copy the NPCFR JSONs and the mod's sounds (as ticked in the Build panel). Only changed files are rewritten."""
         import shutil
-        for f in src.glob("*.json"):
-            t = dst / f.name
-            if not t.exists() or t.read_bytes() != f.read_bytes(): shutil.copyfile(f, t); n += 1
-        return f"{n} changed JSON(s) copied to {dst}."
+        ed = self.editor; msgs = []
+        def copy(files, dst):
+            dst.mkdir(parents=True, exist_ok=True); n = 0
+            for f in files:
+                t = dst / f.name
+                if t.resolve() == f.resolve(): continue
+                if not t.exists() or t.read_bytes() != f.read_bytes(): shutil.copyfile(f, t); n += 1
+            return n
+        def sub(d, name):
+            return next((q for q in d.iterdir() if q.is_dir() and q.name.lower() == name.lower()), None) if d and d.is_dir() else None
+        if ed.b_json.get():
+            src = ed.npcfr_dir.get(); dst = ed.json_dest()
+            if not src or not dst: msgs.append("JSONs not copied: no JSON folder set.")
+            else:
+                src = Path(src); src = sub(src, "FlatReplacements") or src
+                try: msgs.append(f"{copy(sorted(src.glob('*.json')), dst)} changed JSON(s) copied to {dst}.")
+                except Exception as ex: msgs.append(f"Could not copy the JSONs: {ex}")
+        if ed.b_snd.get():
+            snd = sub(Path(ed.weeb_dir.get()), "Sound") if ed.weeb_dir.get() else None; dst = ed.sound_dest()
+            if not dst: msgs.append("Sounds not copied: no sound folder set.")
+            elif not snd: msgs.append("No Sound folder in the Weeberfall mod folder.")
+            else:
+                n = 0
+                try:
+                    for name in ("PortraitSounds", "SpriteSounds"):
+                        s_ = sub(snd, name)
+                        if s_: n += copy(sorted(q for q in s_.iterdir() if q.suffix.lower() in (".wav", ".json")), dst / name)
+                    msgs.append(f"{n} changed sound file(s) copied to {dst}.")
+                except Exception as ex: msgs.append(f"Could not copy the sounds: {ex}")
+        return msgs
 
     def worker(self, jsons, targets):
         old = sys.stdout; sys.stdout = QueueWriter(self.q); ok = 0
@@ -562,11 +585,11 @@ class App(tk.Tk):
         self.busy = False; self.btn.config(state="normal")
         if getattr(self, "_install_json", False):
             self._install_json = False
-            try: msg = self.install_jsons()
-            except Exception as ex: msg = f"Could not copy the JSONs: {ex}"
+            try: msg = " ".join(self.install_outputs())
+            except Exception as ex: msg = f"Could not copy: {ex}"
             outs = [o for _, os_ in getattr(self, "_built", []) for o in os_]
             self.say(msg + "\n")
-            self.editor.say(("Built: " + ", ".join(Path(o).name for o in outs) + f" in {Path(outs[0]).parent}. " if outs
+            self.editor.build_say(("Built: " + ", ".join(Path(o).name for o in outs) + f" in {Path(outs[0]).parent}. " if outs
                              else "Build FAILED, see the log on the Projects page. ") + msg)
         built, self._built = getattr(self, "_built", []), []
         origins = self.cfg.get("unpacked", {})
