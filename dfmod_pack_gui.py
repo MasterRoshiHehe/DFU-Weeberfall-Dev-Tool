@@ -457,7 +457,7 @@ class App(tk.Tk):
 
     def pick_out(self):
         d = filedialog.askdirectory(initialdir=self.out.get() or None)
-        if d: self.out.set(d)
+        if d: self.out.set(d); self.cfg["out"] = d; save_cfg(self.cfg)
 
     def refresh(self):
         self.lb.delete(0, "end"); root = Path(self.mods.get())

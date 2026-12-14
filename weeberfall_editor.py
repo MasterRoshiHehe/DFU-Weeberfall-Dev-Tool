@@ -721,13 +721,22 @@ class Editor:
         Tip(cs_, lambda e: "Also sync and build the censor patch on Save & build (off = Weeberfall mod only)")
         self.save_btn = btn(row2, "Save", self.save_file, accent=True); self.save_btn.pack(side="right")
         Tip(self.save_btn, lambda e: f"Save this file (Ctrl+S). Ctrl+Shift+S saves all changed files ({len(self.dirty_files())} now).")
+        row3 = tk.Frame(f, bg=PANEL)
+        olab(row3, "Build to").pack(side="left")
+        bo = btn(row3, "…", self.app.pick_out); bo.pack(side="right", padx=(3, 0))
+        eo = tk.Entry(row3, textvariable=self.app.out, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
+        eo.pack(side="left", fill="x", expand=True, padx=(4, 0), ipady=2)
+        for w_ in (eo, bo):
+            Tip(w_, lambda e: "Where Save & build writes the .dfmod (same setting as the Projects page's Output folder). "
+                              "Empty = ModBuilds next to the Unity project.\nNow: " + str(self.app.out.get() or "ModBuilds"))
         self.status = olab(f, "", fg=DIM, wraplength=310)
         # buttons + status keep their room at the bottom; the two lists shrink instead
         top.pack_configure(side="top")
         self.status.pack(side="bottom", fill="x", pady=(4, 0), before=top)
-        row2.pack(side="bottom", fill="x", pady=(4, 0), after=self.status)
+        row3.pack(side="bottom", fill="x", pady=(4, 0), after=self.status)
+        row2.pack(side="bottom", fill="x", pady=(4, 0), after=row3)
         row.pack(side="bottom", fill="x", pady=(4, 0), after=row2)
-        self._rows = (row, row2)
+        self._rows = (row, row2, row3)
 
     def _listbox(self, parent, h):
         fr = tk.Frame(parent, bg=PANEL); fr.pack(fill="both", expand=True, pady=(2, 0))
@@ -2442,8 +2451,9 @@ class Editor:
     def exit_patch_mode(self):
         self.pm = None
         self.lists.pack(fill="both", expand=True, before=self.pmf); self.pmf.pack_forget()
-        row, row2 = self._rows
-        row2.pack(side="bottom", fill="x", pady=(4, 0), after=self.status); row.pack(side="bottom", fill="x", pady=(4, 0), after=row2)
+        row, row2, row3 = self._rows
+        row3.pack(side="bottom", fill="x", pady=(4, 0), after=self.status)
+        row2.pack(side="bottom", fill="x", pady=(4, 0), after=row3); row.pack(side="bottom", fill="x", pady=(4, 0), after=row2)
         self.apply_filter()
         if self.cur() is not None: self.load_fields(self.cur())
         self.repaint()
