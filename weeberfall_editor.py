@@ -3309,6 +3309,7 @@ class Editor:
         self.cv.bind("<Button-5>", lambda e: self.wheel_zoom(e, -1), add="+")
         for k in ("orig", "repl"):
             self.cv.tag_bind(self.views[k]["flat"].item, "<Button-3>", lambda e: (setattr(self, "zoom_dy", 0.0), self.set_zoom(1.0)))
+        self.pan_bind()
         # drag the replacement sprite up/down to resize it (keeps its width:height); writes Width/Height on release
         it = self.views["repl"]["flat"].item
         self.cv.tag_bind(it, "<ButtonPress-1>", self.drag_start)
@@ -3372,6 +3373,34 @@ class Editor:
             fx, foot, fw, fh = self.views[k]["flat"].box
             if abs(x - fx) <= fw / 2 and 0 <= y <= foot + 30: return True
         return False
+
+    def pan_bind(self):
+        """Drag the scene up/down (left button on the background or the original NPC, middle button anywhere):
+        moves both NPCs and their podiums, so a deep zoom can show any height. Right-click a sprite = fit again."""
+        c = self.cv
+        def press(e, any_item):
+            x, y = c.canvasx(e.x), c.canvasy(e.y)
+            if not self.over_sprites(x, y) or c.itemcget(self.views["repl"]["flat"].item, "state") == "hidden": return
+            if getattr(self, "_bigk", None) is not None: return
+            if not any_item:
+                cur = c.find_withtag("current"); tags = c.gettags(cur[0]) if cur else ()
+                if cur and (cur[0] == self.views["repl"]["flat"].item or "pfocus" in tags or "bigbtn" in tags
+                            or "var" in tags or "pmark" in tags): return
+            self._pan = dict(y=e.y, dy=getattr(self, "zoom_dy", 0.0), moved=False)
+        def move(e):
+            p = getattr(self, "_pan", None)
+            if not p: return
+            if not p["moved"] and abs(e.y - p["y"]) < 3: return
+            p["moved"] = True; c.config(cursor="sb_v_double_arrow")
+            P = self.views["orig"]["flat"]; hmax = max(P.world[1] if P.world else 2.0, 2.0) * (P.ppu or 100)
+            self.zoom_dy = min(max(p["dy"] + (e.y - p["y"]), -hmax * 0.5), hmax * 1.2); self.fit_world()
+        def release(e):
+            if getattr(self, "_pan", None) and self._pan["moved"]: c.config(cursor="")
+            self._pan = None
+        c.bind("<ButtonPress-1>", lambda e: press(e, False), add="+"); c.bind("<B1-Motion>", move, add="+")
+        c.bind("<ButtonRelease-1>", release, add="+")
+        c.bind("<ButtonPress-2>", lambda e: press(e, True), add="+"); c.bind("<B2-Motion>", move, add="+")
+        c.bind("<ButtonRelease-2>", release, add="+")
 
     def wheel_zoom(self, e, d):
         if self.cv.itemcget(self.views["repl"]["flat"].item, "state") == "hidden": return
@@ -3522,7 +3551,6 @@ class Editor:
         o = self.views["orig"]["flat"]
         zmax = max(1.0, (o.box[3] / o.world[1]) / ppu) if (o.world and ppu) else 1.0
         self.zoom = min(max(1.0, getattr(self, "zoom", 1.0)), zmax * self.ZOOM_PAST); self._zmax = zmax
-        if self.zoom <= 1.0 + 1e-6: self.zoom_dy = 0.0
         ppu *= self.zoom
         # past "fills the box" the feet move down (zoom_dy, set by the wheel) so the part under the mouse stays put
         g = getattr(self, "geo", None); dy = getattr(self, "zoom_dy", 0.0)
@@ -3559,7 +3587,7 @@ class Editor:
     def pf_items(self):
         """One portrait image + corner handle + label, created once and moved in place (a drag keeps its item)."""
         if getattr(self, "_pf_it", None): return self._pf_it
-        it = self.cv.create_image(0, 0, anchor="center", tags=("pfocus", "edview"))
+        it = self.cv.create_image(0, 0, anchor="nw", tags=("pfocus", "edview"))
         hs = {c: self.cv.create_rectangle(0, 0, 1, 1, outline="black", tags=("pfocus", "edview")) for c in self.PF_CORNERS}
         t = self.cv.create_text(0, 0, text="", anchor="sw", font=("TkDefaultFont", 9, "bold"), tags=("pfocus", "edview"))
         curs = {(-1, -1): "top_left_corner", (1, -1): "top_right_corner", (-1, 1): "bottom_left_corner", (1, 1): "bottom_right_corner"}
@@ -3596,8 +3624,16 @@ class Editor:
             if im is None: im = Image.new("RGBA", (side, side), (60, 60, 60, 255))
             im.putalpha(im.getchannel("A").point(lambda v: int(v * 0.55)))
             ImageDraw.Draw(im).rectangle((0, 0, side - 1, side - 1), outline=col, width=2)
-            self._pf_img = ImageTk.PhotoImage(im); self.cv.itemconfig(I["img"], image=self._pf_img)
-        hs = 6; self.cv.coords(I["img"], px, py)
+            self._pf_full = im
+        # nothing below the tray line (like the sprites): crop the overlay and hide handles that fall under it
+        g = getattr(self, "geo", None); clip = (g["ttop"] + 6) if g else None
+        im = self._pf_full; top = py - side / 2
+        ck = (key, None if clip is None else int(clip - top))
+        if ck != getattr(self, "_pf_ck", None):
+            self._pf_ck = ck; vis = im if clip is None else im.crop((0, 0, side, max(1, min(side, int(clip - top)))))
+            self._pf_img = ImageTk.PhotoImage(vis); self.cv.itemconfig(I["img"], image=self._pf_img, anchor="nw")
+        hidden_img = clip is not None and top >= clip
+        hs = 6; self.cv.coords(I["img"], px - side / 2, top)
         for (cx_, cy_), h in I["handles"].items():
             hx, hy = px + cx_ * side / 2, py + cy_ * side / 2
             self.cv.coords(h, hx - hs, hy - hs, hx + hs, hy + hs)
@@ -3606,6 +3642,12 @@ class Editor:
         self.cv.coords(I["text"], px - side / 2 + 3, py - side / 2 - 2)
         self.cv.itemconfig(I["text"], text=part + ("  (arrows / + -)" if getattr(self, "_pf_sel", False) else ""), fill=col)
         self.cv.itemconfig("pfocus", state="normal"); self.cv.tag_raise("pfocus")
+        if clip is not None:
+            for it_ in [I["img"], I["text"]] + list(I["handles"].values()):
+                bb = self.cv.bbox(it_)
+                if bb and bb[1] >= clip or (it_ == I["img"] and hidden_img): self.cv.itemconfig(it_, state="hidden")
+            for (cx_, cy_), h in I["handles"].items():
+                if py + cy_ * side / 2 > clip: self.cv.itemconfig(h, state="hidden")
 
     def pf_press(self, e, part, mode):
         r = self.cur(); R = self.pf_rect()
