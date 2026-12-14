@@ -3285,7 +3285,7 @@ class Editor:
         self.cv.bind("<Button-4>", lambda e: self.wheel_zoom(e, 1), add="+")
         self.cv.bind("<Button-5>", lambda e: self.wheel_zoom(e, -1), add="+")
         for k in ("orig", "repl"):
-            self.cv.tag_bind(self.views[k]["flat"].item, "<Button-3>", lambda e: self.set_zoom(1.0))
+            self.cv.tag_bind(self.views[k]["flat"].item, "<Button-3>", lambda e: (setattr(self, "zoom_dy", 0.0), self.set_zoom(1.0)))
         # drag the replacement sprite up/down to resize it (keeps its width:height); writes Width/Height on release
         it = self.views["repl"]["flat"].item
         self.cv.tag_bind(it, "<ButtonPress-1>", self.drag_start)
@@ -3353,10 +3353,19 @@ class Editor:
     def wheel_zoom(self, e, d):
         if self.cv.itemcget(self.views["repl"]["flat"].item, "state") == "hidden": return
         if not self.over_sprites(self.cv.canvasx(e.x), self.cv.canvasy(e.y)): return
-        self.set_zoom(getattr(self, "zoom", 1.0) * (1.15 if d > 0 else 1 / 1.15))
+        P = self.views["orig"]["flat"]; g = getattr(self, "geo", None); my = self.cv.canvasy(e.y)
+        old_ppu = P.ppu; foot = P.box[1]
+        z = getattr(self, "zoom", 1.0) * (1.15 if d > 0 else 1 / 1.15)
+        self.set_zoom(z, keep=None)
+        if g and old_ppu and P.ppu and self.zoom > 1.0 + 1e-6:
+            wy = (foot - my) / old_ppu                       # world height under the mouse before the zoom
+            self.zoom_dy = max(0.0, my + wy * P.ppu - g["foot"])
+            self.fit_world()
 
-    def set_zoom(self, z):
-        self.zoom = z; self.fit_world()
+    def set_zoom(self, z, keep=None):
+        self.zoom = z
+        if z <= 1.0 + 1e-6: self.zoom_dy = 0.0
+        self.fit_world()
         zm = getattr(self, "_zmax", 1.0)
         self.say(f"Zoom {self.zoom:.2f}x" + (" (original NPC fills the box)" if self.zoom >= zm - 1e-6 and zm > 1 else "")
                  + ". Wheel over a sprite to zoom, right-click a sprite to fit.")
@@ -3472,6 +3481,7 @@ class Editor:
         h = 1.9 * sy; w = 1.9 * pw / ph * sx       # no arena2: vanilla size unknown, a typical human is ~1.9 units tall
         return (w, h), f"{w:.2f}x{h:.2f} (guess, set arena2 for the vanilla size{xs})"
 
+    ZOOM_PAST = 5.0      # wheel zoom goes this far past "the original NPC fills its box"
     VIEW_UNITS = 2.6     # world units shown in the sprite box height (a vanilla human is about 1.9)
 
     def fit_world(self):
@@ -3479,15 +3489,24 @@ class Editor:
         fit under the window top (very tall ones) does the scale shrink."""
         boxes = [(self.views[k]["flat"]) for k in ("orig", "repl")]
         ppu = None; self._ppu_norm = min(p.box[3] / self.VIEW_UNITS for p in boxes)
+        g0 = getattr(self, "geo", None)
         for p in boxes:
             _, foot, bw, bh = p.box; q = bh / self.VIEW_UNITS
+            if g0: foot = g0["foot"]
             if p.world: q = min(q, (foot - 4) / p.world[1], bw / p.world[0])
             ppu = q if ppu is None else min(ppu, q)
         # zoom (mouse wheel over a sprite): 1 = fit everything; the most zoom makes the original NPC fill its box
         o = self.views["orig"]["flat"]
         zmax = max(1.0, (o.box[3] / o.world[1]) / ppu) if (o.world and ppu) else 1.0
-        self.zoom = min(max(1.0, getattr(self, "zoom", 1.0)), zmax); self._zmax = zmax
+        self.zoom = min(max(1.0, getattr(self, "zoom", 1.0)), zmax * self.ZOOM_PAST); self._zmax = zmax
+        if self.zoom <= 1.0 + 1e-6: self.zoom_dy = 0.0
         ppu *= self.zoom
+        # past "fills the box" the feet move down (zoom_dy, set by the wheel) so the part under the mouse stays put
+        g = getattr(self, "geo", None); dy = getattr(self, "zoom_dy", 0.0)
+        if g:
+            for p in boxes:
+                if abs(p.box[1] - (g["foot"] + dy)) > 0.5:
+                    p.box = (p.box[0], g["foot"] + dy) + tuple(p.box[2:]); self.cv.coords(p.item, p.box[0], p.box[1])
         self.place_podiums(ppu)
         for p in boxes:
             p.ppu = ppu; p._cache = {}; p._last = None; p.draw(force=True)
@@ -3609,7 +3628,7 @@ class Editor:
         mw = g["rx"] - g["lx"]; norm = getattr(self, "_ppu_norm", None)
         s = (ppu / norm) if (ppu and norm) else 1.0
         s = max(0.15, min(s, mw / 2 * 0.98 / g["pwid"]))
-        w, h = int(g["pwid"] * s), int(g["ph"] * s); foot = g["foot0"]
+        w, h = int(g["pwid"] * s), int(g["ph"] * s); foot = g["foot0"] + getattr(self, "zoom_dy", 0.0)
         top = foot - (foot - g["ptop"]) * s                     # the feet stay where they are, the podium grows around them
         cut = int(min(h, g["ttop"] + 6 - top))
         mid = (g["lx"] + g["rx"]) / 2; half = mw / 4
