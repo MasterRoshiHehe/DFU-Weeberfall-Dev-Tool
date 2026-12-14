@@ -508,7 +508,7 @@ class App(tk.Tk):
         if not targets: return messagebox.showinfo(APP, "Tick at least one platform.")
         self.cfg.update(mods=self.mods.get(), out=self.out.get(), targets=targets); save_cfg(self.cfg)
         self.busy = True; self.btn.config(state="disabled")
-        threading.Thread(target=self.worker, args=(sel, targets), daemon=True).start()
+        self._split = False; threading.Thread(target=self.worker, args=(sel, targets), daemon=True).start()
 
     def save_and_build(self):
         """Weeberfall Editor Build panel: save every changed JSON, then (as ticked) sync the .dfmod.json file lists and build
@@ -535,6 +535,7 @@ class App(tk.Tk):
         self.busy = True; self.btn.config(state="disabled")
         ed.build_say(f"Building {', '.join(j.name.split('.')[0] for j in jsons)}... (about 2 minutes for the full mod)")
         self._t0 = time.time(); self._prog = (0.0, "starting...")
+        self._split = ed.b_split.get()
         threading.Thread(target=self.worker, args=(jsons, targets), daemon=True).start()
 
     def install_outputs(self):
@@ -580,7 +581,8 @@ class App(tk.Tk):
                     ji = jsons.index(j)
                     def prog(i, n, text, ji=ji, name=j.name.split(".")[0]):
                         self._prog = ((ji + (i / n if n else 1) * 0.9) / len(jsons), f"{name}: {text}")
-                    r = dfmod_pack.build(j, self.out_dir_for(j), targets, progress=prog)
+                    if getattr(self, "_split", False): r = dfmod_pack.build_split(j, self.out_dir_for(j), targets, progress=prog)
+                    else: r = dfmod_pack.build(j, self.out_dir_for(j), targets, progress=prog)
                     self._prog = ((ji + 1) / len(jsons), f"{j.name.split('.')[0]}: " + ("done" if r else "FAILED"))
                     if r:
                         ok += 1; print(f"  done in {time.time() - t:.0f}s\n")

@@ -168,15 +168,51 @@ def sync_manifest(json_path: Path, write=True):
     return added, removed
 
 
-def build(json_path: Path, out_dir: Path, targets, name_override=None, progress=None):
-    """progress(done, total, text) is called while packing (optional)."""
+def is_portrait(asset):
+    """Files that go into the Portraits .dfmod when a mod is split: everything under a CifRci folder."""
+    return "/cifrci/" in ("/" + asset.replace("\\", "/").lower())
+
+
+def build_split(json_path: Path, out_dir: Path, targets, progress=None):
+    """Build a mod as two .dfmods, '<title> Sprites' and '<title> Portraits' (CifRci files), each with its own manifest
+    (own title + GUID), so a mod over Unity 2019's 4 GB bundle limit can still be built. DFU loads replacement
+    textures from every installed mod, so both just have to be installed."""
     json_path = json_path.resolve()
     root = project_root_of(json_path)
     info = load_manifest(json_path)
-    title = info.get("ModTitle") or json_path.name
-    manifest_asset = json_path.relative_to(root).as_posix()
+    title = info.get("ModTitle") or json_path.name.split(".")[0]
+    me = json_path.relative_to(root).as_posix()
+    files = [f for f in (info.get("Files") or []) if f != me]
+    ok = True
+    for i, (part, pick) in enumerate((("Sprites", lambda f: not is_portrait(f)), ("Portraits", is_portrait))):
+        sub = [f for f in files if pick(f)]
+        t2 = f"{title} {part}"
+        inf = dict(info, ModTitle=t2, Files=None)
+        base = info.get("GUID") or title
+        inf["GUID"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"dfmod_pack:{base}:{part}"))
+        if part == "Portraits": inf["Dependencies"] = []
+        mpath = f"{Path(me).parent.as_posix()}/{t2}.dfmod.json"
+        inf["Files"] = sub + [mpath]
+        print(f"  {t2}: {len(sub)} files")
+        pr = (lambda d, n, t, i=i: progress((i * n + d) / 2, n, f"{part}: {t}")) if progress else None
+        ok = build(json_path, out_dir, targets, name_override=t2, progress=pr,
+                   files_override=sub, virtual={mpath: json.dumps(inf, indent=4)}, title_override=t2) and ok
+    return ok
 
-    files = list(dict.fromkeys((info.get("Files") or []) + [manifest_asset]))
+
+def build(json_path: Path, out_dir: Path, targets, name_override=None, progress=None, files_override=None, virtual=None,
+          title_override=None):
+    """progress(done, total, text) is called while packing (optional). files_override/virtual ({asset path: text},
+    packed as TextAssets) are used by build_split."""
+    json_path = json_path.resolve()
+    root = project_root_of(json_path)
+    info = load_manifest(json_path)
+    title = title_override or info.get("ModTitle") or json_path.name
+    manifest_asset = json_path.relative_to(root).as_posix()
+    virtual = virtual or {}
+
+    if files_override is not None: files = list(dict.fromkeys(list(files_override) + list(virtual)))
+    else: files = list(dict.fromkeys((info.get("Files") or []) + [manifest_asset]))
     # Mod Builder's save dialog defaults to "<ModTitle>.dfmod"; DFU dependencies refer to mods by this name
     bundle_name = (name_override or title).lower()
     if not bundle_name.endswith(".dfmod"): bundle_name += ".dfmod"
@@ -248,6 +284,9 @@ def build(json_path: Path, out_dir: Path, targets, name_override=None, progress=
     for i_, asset in enumerate(files):
         if progress and (i_ % 25 == 0 or i_ == n_files - 1): progress(i_, n_files, f"packing {i_}/{n_files}: {Path(asset).name}")
         src = root / asset
+        if asset in virtual:
+            t = copy.deepcopy(txt_tpl); t.update(m_Name=Path(asset).stem, m_Script=virtual[asset])
+            pid = path_id(asset.lower() + "|txt"); new_obj("TextAsset", pid, t); entries.append((asset.lower(), pid)); continue
         if not src.is_file():
             problems.append(f"missing: {asset}"); print("  ERROR missing:", asset); continue
         try:

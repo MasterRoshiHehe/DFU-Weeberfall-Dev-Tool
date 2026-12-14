@@ -111,6 +111,7 @@ Texture XMLs (scaleX/scaleY) are only read from the Weeberfall mod folder (the c
 ### Build panel (Weeberfall Editor)
 The **Build** button under the file list swaps the right menu for the Build panel (Close swaps it back). It holds the sources (Weeberfall mod, NPCFR JSONs, censor patch; changing one reloads the editor) and every output, each with a tick box:
 - **.dfmod**: folder (same as the Projects page Output folder; empty = ModBuilds), platforms, and "Also build the censor patch" (off at every start).
+- **Split into Sprites + Portraits** (remembered): builds `<mod> Sprites.dfmod` (everything except CifRci) and `<mod> Portraits.dfmod` (CifRci files), each with its own manifest (title + GUID derived from the mod's). Unity 2019 bundles can't pass 4 GB of texture data, which Weeberfall DE does (~4.1 GB raw RGBA). Players install both.
 - **NPCFR JSONs**: copied to the JSON folder (empty = StreamingAssets/FlatReplacements). NPCFR only reads loose JSONs, never from a .dfmod.
 - **Sounds**: the mod's Sound/PortraitSounds and Sound/SpriteSounds WAV/JSON files go into those subfolders of the sound folder (empty = StreamingAssets/Sound).
 

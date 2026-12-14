@@ -2297,14 +2297,15 @@ class Editor:
         self.b_dfmod = tk.BooleanVar(value=cfg.get("b_dfmod", True))
         self.b_json = tk.BooleanVar(value=cfg.get("b_json", True))
         self.b_snd = tk.BooleanVar(value=cfg.get("b_snd", True))
+        self.b_split = tk.BooleanVar(value=cfg.get("b_split", False))
         self.json_out = tk.StringVar(value=cfg.get("json_out", ""))
         self.sound_out = tk.StringVar(value=cfg.get("sound_out", ""))
         def keep(*a):
-            cfg.update(b_dfmod=self.b_dfmod.get(), b_json=self.b_json.get(), b_snd=self.b_snd.get(),
+            cfg.update(b_split=self.b_split.get(), b_dfmod=self.b_dfmod.get(), b_json=self.b_json.get(), b_snd=self.b_snd.get(),
                        json_out=self.json_out.get(), sound_out=self.sound_out.get(), out=self.app.out.get(),
                        targets=[k for k, v in self.app.tw.items() if v.get()] or ["win"])
             self.save_cfg_soon()
-        for v in (self.b_dfmod, self.b_json, self.b_snd, self.json_out, self.sound_out, self.app.out, *self.app.tw.values()):
+        for v in (self.b_split, self.b_dfmod, self.b_json, self.b_snd, self.json_out, self.sound_out, self.app.out, *self.app.tw.values()):
             v.trace_add("write", keep)
 
         def folder(parent_, text, var, tip, on_pick=None):
@@ -2333,6 +2334,10 @@ class Editor:
         r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(4, 0))
         for k, t in (("win", "Windows"), ("osx", "macOS"), ("linux", "Linux")):
             OCheck(r, t, self.app.tw[k]).pack(side="left", padx=(0, 8))
+        sp = OCheck(P, "Split into Sprites + Portraits", self.b_split); sp.pack(anchor="w", pady=(4, 0))
+        Tip(sp, lambda e: "Build '<mod> Sprites.dfmod' (everything except CifRci) and '<mod> Portraits.dfmod' (CifRci), each "
+                          "with its own title + GUID. Needed when the textures pass Unity 2019's 4 GB per-.dfmod limit. "
+                          "Players install both.")
         cs = OCheck(P, "Also build the censor patch", self.build_sfw); cs.pack(anchor="w", pady=(4, 0))
         Tip(cs, lambda e: "Off by default every time the app starts")
         OCheck(P, "Copy NPCFR JSONs", self.b_json).pack(anchor="w", pady=(10, 0))
