@@ -810,7 +810,7 @@ class Editor:
         self.pf_on = tk.BooleanVar(value=False)
         pf_ = OCheck(tg, "Portrait spots", self.pf_on, command=self.draw_pfocus); pf_.grid(row=1, column=1, sticky="w", padx=(10, 0))
         Tip(pf_, lambda e: "Show the portrait picked in the Up/Down selector on the replacement sprite (Up = upper, Down = lower). "
-                           "Drag it to move it, drag its corner handle to resize it (stays square). Saved as PortraitFocus in "
+                           "Drag it to move it, drag a corner handle to resize it (stays square). Saved as PortraitFocus in "
                            "the record and in every record with the same sprite + portrait; the dialogue mod zooms to that spot (spec: docs/portrait-focus.md).")
         self.ss_on = tk.BooleanVar(value=False)
         sc = OCheck(tg, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.grid(row=1, column=0, sticky="w")
@@ -3536,15 +3536,18 @@ class Editor:
         """One portrait image + corner handle + label, created once and moved in place (a drag keeps its item)."""
         if getattr(self, "_pf_it", None): return self._pf_it
         it = self.cv.create_image(0, 0, anchor="center", tags=("pfocus", "edview"))
-        h = self.cv.create_rectangle(0, 0, 1, 1, outline="black", tags=("pfocus", "edview"))
+        hs = {c: self.cv.create_rectangle(0, 0, 1, 1, outline="black", tags=("pfocus", "edview")) for c in self.PF_CORNERS}
         t = self.cv.create_text(0, 0, text="", anchor="sw", font=("TkDefaultFont", 9, "bold"), tags=("pfocus", "edview"))
-        for item, mode in ((it, "move"), (t, "move"), (h, "size")):
+        curs = {(-1, -1): "top_left_corner", (1, -1): "top_right_corner", (-1, 1): "bottom_left_corner", (1, 1): "bottom_right_corner"}
+        for item, mode in [(it, "move"), (t, "move")] + [(h, c) for c, h in hs.items()]:
             self.cv.tag_bind(item, "<ButtonPress-1>", lambda e, m=mode: self.pf_press(e, self.pf_part(), m))
             self.cv.tag_bind(item, "<B1-Motion>", self.pf_motion)
             self.cv.tag_bind(item, "<ButtonRelease-1>", self.pf_release)
-            self.cv.tag_bind(item, "<Enter>", lambda e, m=mode: self.cv.config(cursor="fleur" if m == "move" else "bottom_right_corner"))
+            self.cv.tag_bind(item, "<Enter>", lambda e, m=mode: self.cv.config(cursor="fleur" if m == "move" else curs[m]))
             self.cv.tag_bind(item, "<Leave>", lambda e: self.cv.config(cursor=""))
-        self._pf_it = dict(img=it, handle=h, text=t); return self._pf_it
+        self._pf_it = dict(img=it, handles=hs, text=t); return self._pf_it
+
+    PF_CORNERS = ((-1, -1), (1, -1), (-1, 1), (1, 1))
 
     def pf_part(self):
         """Only the portrait picked in the Up/Down selector is shown: Up = Upper, Down = Lower (DynamicPortraits _Low)."""
@@ -3570,9 +3573,10 @@ class Editor:
             im.putalpha(im.getchannel("A").point(lambda v: int(v * 0.55)))
             ImageDraw.Draw(im).rectangle((0, 0, side - 1, side - 1), outline=col, width=2)
             self._pf_img = ImageTk.PhotoImage(im); self.cv.itemconfig(I["img"], image=self._pf_img)
-        hs = 6; hx, hy = px + side / 2, py + side / 2
-        self.cv.coords(I["img"], px, py)
-        self.cv.coords(I["handle"], hx - hs, hy - hs, hx + hs, hy + hs); self.cv.itemconfig(I["handle"], fill=col)
+        hs = 6; self.cv.coords(I["img"], px, py)
+        for (cx_, cy_), h in I["handles"].items():
+            hx, hy = px + cx_ * side / 2, py + cy_ * side / 2
+            self.cv.coords(h, hx - hs, hy - hs, hx + hs, hy + hs); self.cv.itemconfig(h, fill=col)
         self.cv.coords(I["text"], px - side / 2 + 3, py - side / 2 - 2); self.cv.itemconfig(I["text"], text=part, fill=col)
         self.cv.itemconfig("pfocus", state="normal"); self.cv.tag_raise("pfocus")
 
@@ -3587,9 +3591,9 @@ class Editor:
         X, Y, S = d["v"]; x0, y0, W, H = d["R"]; dx, dy = e.x - d["x"], e.y - d["y"]
         if d["mode"] == "move":
             X, Y = X + dx / W, Y + dy / H
-        else:                                   # top-left corner stays, the square grows/shrinks with the handle
-            side0 = S * H; side = max(8.0, side0 + max(dx, dy))
-            X, Y, S = X + (side - side0) / 2 / W, Y + (side - side0) / 2 / H, side / H
+        else:                                   # the opposite corner stays, the square grows/shrinks with the handle
+            sx, sy = d["mode"]; side0 = S * H; side = max(8.0, side0 + max(sx * dx, sy * dy))
+            X, Y, S = X + sx * (side - side0) / 2 / W, Y + sy * (side - side0) / 2 / H, side / H
         X, Y, S = min(max(X, 0.0), 1.0), min(max(Y, 0.0), 1.0), min(max(S, 0.02), 2.0)
         self._pf_tmp = {d["part"]: (X, Y, S)}; self.draw_pfocus()
         self.say(f"{d['part']} portrait: X {X:.3f}, Y {Y:.3f}, Size {S:.3f} (release to set)")
