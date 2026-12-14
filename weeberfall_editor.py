@@ -715,9 +715,8 @@ class Editor:
         Tip(sb2, lambda e: "Save all changed files, add new/removed files to the Weeberfall mod's .dfmod.json (and the censor "
                            "patch's when +censor is ticked), build the .dfmod(s) into the output folder set on the Projects page, and copy the NPCFR JSONs "
                            "into StreamingAssets/FlatReplacements if that folder is set.")
-        self.build_sfw = tk.BooleanVar(value=bool(self.app.cfg.get("build_sfw", False)))
-        cs_ = OCheck(row2, "+censor", self.build_sfw, command=lambda: (self.app.cfg.__setitem__("build_sfw", self.build_sfw.get()),
-                                                                      self.save_cfg_soon()))
+        self.build_sfw = tk.BooleanVar(value=False)   # never remembered: the censor patch is opt-in per session
+        cs_ = OCheck(row2, "+censor", self.build_sfw)
         cs_.pack(side="right", padx=(3, 0))
         Tip(cs_, lambda e: "Also sync and build the censor patch on Save & build (off = Weeberfall mod only)")
         self.save_btn = btn(row2, "Save", self.save_file, accent=True); self.save_btn.pack(side="right")
