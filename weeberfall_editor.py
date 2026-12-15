@@ -841,10 +841,10 @@ class Editor:
                                          "the sprite's foreshortening; Level = move the camera to the spot's height and look "
                                          "straight at it during the zoom. Click to cycle.")
         self.pf_anchor_btn = btn(tg, "Anchor: None", self.pf_anchor_cycle); self.pf_anchor_btn.grid(row=3, column=0, sticky="w")
-        Tip(self.pf_anchor_btn, lambda e: "Portrait spots, per portrait (Up and Down separately), only for portraits with solid "
-                                          "(non-transparent) sides: Left/Right = the dialogue mod pins the portrait to that screen "
-                                          "edge instead of stretching or fitting it, and moves the zoom to match "
-                                          "(PortraitFocus.<part>.Anchor). n/a = this portrait's sides are transparent. Click to cycle.")
+        Tip(self.pf_anchor_btn, lambda e: "Portrait spots, per portrait (Up and Down separately), where the dialogue mod pins the "
+                                          "portrait on screen (PortraitFocus.<part>.Anchor). Left/Right (only for portraits with "
+                                          "solid sides): pinned to that screen edge instead of stretched or fitted. Top/Bottom: still "
+                                          "stretched or fitted, but pinned to the top or bottom of the screen. Click to cycle.")
         sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
@@ -907,7 +907,7 @@ class Editor:
                 img, w, h = btn_face(t, False, 12); self.pf_angle_btn.config(image=img, width=w, height=h)
             except Exception: self.pf_angle_btn.config(text=t)
 
-    PF_ANCHORS = ("None", "Left", "Right")
+    PF_ANCHORS = ("None", "Left", "Right", "Top", "Bottom")   # Left/Right only for solid-sided portraits
 
     def pf_solid(self, fp, part):
         """True when the portrait's frame 0 has a solid side: opaque pixels (alpha >= 128) in the outermost pixel column
@@ -940,25 +940,21 @@ class Editor:
         r = self.cur()
         if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
         part = self.pf_part()
-        if not self.pf_solid(r.get("FlatPortrait"), part):
-            return self.say(f"This {part.lower()} portrait has transparent sides, so it needs no screen anchor.")
-        a = self.pf_anchor(r, part)
-        self._pf_anchor_tmp = {part: self.PF_ANCHORS[(self.PF_ANCHORS.index(a) + 1) % 3]}
+        opts = self.PF_ANCHORS if self.pf_solid(r.get("FlatPortrait"), part) else ("None", "Top", "Bottom")
+        a = self.pf_anchor(r, part); i = opts.index(a) if a in opts else 0
+        self._pf_anchor_tmp = {part: opts[(i + 1) % len(opts)]}
         try: self.pf_commit(part)
         finally: self._pf_anchor_tmp = {}
         self.pf_anchor_show()
 
     def pf_anchor_show(self):
         r = self.cur(); part = self.pf_part()
-        if r is None: t = "Anchor: None"
-        elif not self.pf_solid(r.get("FlatPortrait"), part): t = "Anchor: n/a"
-        else: t = f"Anchor: {self.pf_anchor(r, part)}"
+        t = f"Anchor: {self.pf_anchor(r, part)}" if r is not None else "Anchor: None"
         if getattr(self, "_pf_anchor_txt", None) != t:
             self._pf_anchor_txt = t
             try:
                 img, w, h = btn_face(t, False, 12); self.pf_anchor_btn.config(image=img, width=w, height=h)
             except Exception: self.pf_anchor_btn.config(text=t)
-            self.pf_anchor_btn.config(cursor="arrow" if t.endswith("n/a") else "hand2")
 
     def pf_slide_of(self, r, part):
         """(SlideIn, SlideDelay) of a part; a top-level SlideIn (older files) counts for both parts."""
