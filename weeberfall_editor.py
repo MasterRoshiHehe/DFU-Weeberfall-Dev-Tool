@@ -840,11 +840,20 @@ class Editor:
                                          "(per portrait: Up and Down separately). None = as is; Skew = tilt the portrait to match "
                                          "the sprite's foreshortening; Level = move the camera to the spot's height and look "
                                          "straight at it during the zoom. Click to cycle.")
+        sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
         self.pf_slide = tk.BooleanVar(value=False)
-        sl_ = OCheck(tg, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.grid(row=2, column=1, sticky="w", padx=(10, 0))
-        Tip(sl_, lambda e: "Portrait spots: in the dialogue mod this NPC's portrait slides up into view while the camera zooms in, "
-                           "and back down when the talk ends (PortraitFocus.SlideIn). Saved like the spots, for every record "
-                           "with the same sprite + portrait.")
+        sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
+        Tip(sl_, lambda e: "Portrait spots, per portrait (Up and Down separately): in the dialogue mod this portrait slides up "
+                           "into view while the camera zooms in, and back down when the talk ends (PortraitFocus.<part>.SlideIn). "
+                           "Saved like the spots, for every record with the same sprite + portrait.")
+        olab(sr, " delay").pack(side="left")
+        self.pf_delay = tk.StringVar(value="0")
+        de_ = tk.Entry(sr, textvariable=self.pf_delay, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2, width=4)
+        de_.pack(side="left", padx=(3, 0)); olab(sr, "s").pack(side="left")
+        for ev in ("<Return>", "<FocusOut>"): de_.bind(ev, lambda e: self.pf_slide_set())
+        self._pf_delay_ent = de_
+        Tip(de_, lambda e: "Seconds to wait after the talk starts before this portrait slides in (PortraitFocus.<part>.SlideDelay). "
+                           "Enter to set. Only used when Slide in is ticked.")
         self.ss_on = tk.BooleanVar(value=False)
         sc = OCheck(tg, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.grid(row=1, column=0, sticky="w")
         r3b = tk.Frame(f, bg=PANEL); r3b.pack(anchor="w", pady=(4, 0))
@@ -893,9 +902,35 @@ class Editor:
                 img, w, h = btn_face(t, False, 12); self.pf_angle_btn.config(image=img, width=w, height=h)
             except Exception: self.pf_angle_btn.config(text=t)
 
+    def pf_slide_of(self, r, part):
+        """(SlideIn, SlideDelay) of a part; a top-level SlideIn (older files) counts for both parts."""
+        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        pd = d.get(part) if isinstance(d.get(part), dict) else {}
+        on = bool(pd.get("SlideIn", d.get("SlideIn", False)))
+        try: dl = max(0.0, float(pd.get("SlideDelay", 0) or 0))
+        except (TypeError, ValueError): dl = 0.0
+        return on, dl
+
+    def pf_delay_get(self):
+        try: return round(min(max(float(self.pf_delay.get().replace(",", ".")), 0.0), 60.0), 2)
+        except ValueError: return None
+
+    def pf_slide_show(self, r):
+        on, dl = self.pf_slide_of(r, self.pf_part()) if r is not None else (False, 0.0)
+        if self.pf_slide.get() != on: self.pf_slide.set(on)
+        if self.cv.focus_get() is not getattr(self, "_pf_delay_ent", None):
+            t = f"{dl:g}"
+            if self.pf_delay.get() != t: self.pf_delay.set(t)
+
     def pf_slide_set(self):
-        if self.cur() is None: return
-        self.pf_commit(self.pf_part())
+        r = self.cur()
+        if r is None: return
+        if self.pf_delay_get() is None:
+            self.pf_slide_show(r); return self.say("Delay must be a number of seconds.")
+        part = self.pf_part()
+        self._pf_slide_tmp = {part: (self.pf_slide.get(), self.pf_delay_get())}
+        try: self.pf_commit(part)
+        finally: self._pf_slide_tmp = {}
 
     def pf_toggle(self):
         if self.pf_on.get() and self.low.get() and not self.has_low():
@@ -3674,8 +3709,7 @@ class Editor:
 
     def draw_pfocus(self):
         I = self.pf_items(); r = self.cur(); R = self.pf_rect()
-        pfd = r.get("PortraitFocus") if r is not None and isinstance(r.get("PortraitFocus"), dict) else {}
-        if self.pf_slide.get() != bool(pfd.get("SlideIn")): self.pf_slide.set(bool(pfd.get("SlideIn")))
+        self.pf_slide_show(r)
         self.pf_angle_show()
         if not self.pf_on.get() or r is None or R is None:
             self.cv.itemconfig("pfocus", state="hidden"); return
@@ -3756,7 +3790,10 @@ class Editor:
         for p in parts:
             a = self.pf_angle(r, p)
             if a != "None": new[p]["Angle"] = a
-        if self.pf_slide.get(): new["SlideIn"] = True
+            on, dl = getattr(self, "_pf_slide_tmp", {}).get(p) or self.pf_slide_of(r, p)
+            if on:
+                new[p]["SlideIn"] = True
+                if dl > 0: new[p]["SlideDelay"] = dl
         self._pf_tmp = {}
         if r.get("PortraitFocus") == new: return
         sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait"))

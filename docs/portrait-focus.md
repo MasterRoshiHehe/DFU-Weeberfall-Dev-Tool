@@ -8,9 +8,8 @@ An extra key on a FlatReplacements record (same object as `FlatPortrait`):
 
 ```json
 "PortraitFocus": {
-    "Upper": { "X": 0.5, "Y": 0.18, "Size": 0.30, "Angle": "Skew" },
-    "Lower": { "X": 0.5, "Y": 0.55, "Size": 0.30 },
-    "SlideIn": true
+    "Upper": { "X": 0.5, "Y": 0.18, "Size": 0.30, "Angle": "Skew", "SlideIn": true, "SlideDelay": 0.5 },
+    "Lower": { "X": 0.5, "Y": 0.55, "Size": 0.30 }
 }
 ```
 
@@ -23,7 +22,8 @@ times the XML scale), so they keep working when the sprite size changes.
 | `Y`  | centre of the portrait square, **0 = top**, 1 = bottom (feet) of the billboard |
 | `Size` | side of the square as a fraction of the billboard **height**; the square is square in world units |
 | `Angle` | optional, per part: `"None"` (default when missing), `"Skew"` = tilt the portrait to match the sprite's foreshortening (billboards only turn around the vertical axis), `"Level"` = during the zoom move the camera to the spot's height and look straight at it, back on exit. The editor omits the key for None. |
-| `SlideIn` | optional, default false: the portrait slides up into view while the camera zooms in and slides back down when the talk ends |
+| `SlideIn` | optional, per part, default false: this portrait slides up into view while the camera zooms in and slides back down when the talk ends. Older files may have one top-level `SlideIn` instead: treat it as the value for both parts when a part has none. |
+| `SlideDelay` | optional, per part, seconds (0..60, default 0): wait this long after the talk opens before the slide starts. Only written when `SlideIn` is true and the delay is above 0. |
 
 `X`/`Y` may be outside 0..1 (range -2..3, `Size` up to 3): the spot does not have to lie on the sprite, e.g. for an NPC
 that leans forward in its sprite but stands upright in its portrait.
@@ -43,7 +43,7 @@ Pick `Lower` when DynamicPortraits would show the `_Low` portrait (same camera-p
 If the record has no `PortraitFocus`, or a part is missing or not numeric, keep the mod's current default zoom.
 A record whose portrait has no `_Low` files gets no `Lower` part (the editor drops it).
 
-`SlideIn`: start the portrait one portrait-height below its final place (or below the screen edge, clipped) and ease it
+`SlideIn` (of the part being shown): after `SlideDelay` seconds (unscaled time; the game is paused), start the portrait one portrait-height below its final place (or below the screen edge, clipped) and ease it
 up to its place over the camera zoom-in; on exit, ease it back down over the zoom-out. A global Mod Settings switch
 (e.g. "Slide all portraits in") can override it.
 
