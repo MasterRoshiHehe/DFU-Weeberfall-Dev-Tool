@@ -847,6 +847,12 @@ class Editor:
                                           "stretched or fitted, but pinned to the top or bottom of the screen. Dynamic: centres the fitted portrait on where "
                                           "you clicked inside this part's square on the sprite in game; it always stays fully on "
                                           "screen. No effect with Stretch. Click to cycle.")
+        self.pf_view_btn = btn(tg, "View: Front", self.pf_view_cycle); self.pf_view_btn.grid(row=3, column=1, sticky="w", padx=(10, 0))
+        Tip(self.pf_view_btn, lambda e: "Portrait spots, per portrait (Up and Down separately): the angle the portrait was drawn "
+                                        "from, so the dialogue mod moves the player's view to match (PortraitFocus.<part>.Viewpoint). "
+                                        "Front = as now. Above = the view looks down at the NPC (no crouch). Below = the player "
+                                        "crouches and tilts the view up slightly. Left/Right = the player circles around the NPC to "
+                                        "face it from 90 degrees on that side. Click to cycle.")
         sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
@@ -957,6 +963,32 @@ class Editor:
             try:
                 img, w, h = btn_face(t, False, 12); self.pf_anchor_btn.config(image=img, width=w, height=h)
             except Exception: self.pf_anchor_btn.config(text=t)
+
+    PF_VIEWS = ("Front", "Above", "Below", "Left", "Right")
+
+    def pf_view(self, r, part):
+        pend = getattr(self, "_pf_view_tmp", {}).get(part)
+        if pend: return pend
+        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        v = (d.get(part) or {}).get("Viewpoint") if isinstance(d.get(part), dict) else None
+        return v if v in self.PF_VIEWS else "Front"
+
+    def pf_view_cycle(self):
+        r = self.cur()
+        if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
+        part = self.pf_part(); v = self.pf_view(r, part)
+        self._pf_view_tmp = {part: self.PF_VIEWS[(self.PF_VIEWS.index(v) + 1) % len(self.PF_VIEWS)]}
+        try: self.pf_commit(part)
+        finally: self._pf_view_tmp = {}
+        self.pf_view_show()
+
+    def pf_view_show(self):
+        r = self.cur(); t = f"View: {self.pf_view(r, self.pf_part()) if r is not None else 'Front'}"
+        if getattr(self, "_pf_view_txt", None) != t:
+            self._pf_view_txt = t
+            try:
+                img, w, h = btn_face(t, False, 12); self.pf_view_btn.config(image=img, width=w, height=h)
+            except Exception: self.pf_view_btn.config(text=t)
 
     def pf_slide_of(self, r, part):
         """(SlideIn, SlideDelay) of a part; a top-level SlideIn (older files) counts for both parts."""
@@ -3790,7 +3822,7 @@ class Editor:
     def draw_pfocus(self):
         I = self.pf_items(); r = self.cur(); R = self.pf_rect()
         self.pf_slide_show(r)
-        self.pf_angle_show(); self.pf_anchor_show()
+        self.pf_angle_show(); self.pf_anchor_show(); self.pf_view_show()
         if not self.pf_on.get() or r is None or R is None:
             self.cv.itemconfig("pfocus", state="hidden"); return
         x0, y0, W, H = R; fp = r.get("FlatPortrait"); part = self.pf_part()
@@ -3872,6 +3904,8 @@ class Editor:
             if a != "None": new[p]["Angle"] = a
             an = self.pf_anchor(r, p)
             if an != "None": new[p]["Anchor"] = an
+            vw = self.pf_view(r, p)
+            if vw != "Front": new[p]["Viewpoint"] = vw
             on, dl = getattr(self, "_pf_slide_tmp", {}).get(p) or self.pf_slide_of(r, p)
             if on:
                 new[p]["SlideIn"] = True
