@@ -910,8 +910,8 @@ class Editor:
     PF_ANCHORS = ("None", "Left", "Right")
 
     def pf_solid(self, fp, part):
-        """True when the portrait's frame 0 has solid sides: the outermost pixel column is opaque for more than 1/5 of
-        the height on one side, or more than 1/8 on both (same rule as the dialogue mod)."""
+        """True when the portrait's frame 0 has a solid side: opaque pixels (alpha >= 128) in the outermost pixel column
+        on at least 2% of the height, on either side (anywhere, e.g. only the top)."""
         if not isinstance(fp, int): return False
         key = (fp, part); cache = self.__dict__.setdefault("_pf_solid_c", {})
         if key in cache: return cache[key]
@@ -924,7 +924,7 @@ class Editor:
                 if im is None: break
                 a_ = im.getchannel("A"); w, h = im.size
                 cnt = [sum(1 for y in range(h) if a_.getpixel((x, y)) >= 128) / h for x in (0, w - 1)]
-                res = max(cnt) > 1 / 5 or min(cnt) > 1 / 8
+                res = max(cnt) >= 0.02
                 break
         except Exception: res = False
         cache[key] = res; return res

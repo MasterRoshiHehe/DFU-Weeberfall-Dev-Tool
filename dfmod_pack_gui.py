@@ -46,6 +46,10 @@ class App(tk.Tk):
         super().__init__()
         self.title(APP); self.configure(bg=BG)
         self.geometry("1500x900"); self.minsize(1100, 680)
+        try: self.state("zoomed")                       # Windows: open maximized (the layout is made for a big window)
+        except tk.TclError:
+            try: self.attributes("-zoomed", True)
+            except tk.TclError: pass
         try:
             self.iconbitmap(default=str(SRC / "icon.ico"))
         except Exception:
