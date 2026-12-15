@@ -3294,8 +3294,15 @@ class Editor:
         with Image.open(paths[0]) as im: pw, ph = im.size
         base = self.a2.flat_size(ta, tr) if isinstance(ta, int) and isinstance(tr, int) else None
         base_h = base[1] * 0.025 if base else 1.9
-        xp = self.index.get(f"{ra}_{rr}-0", ".xml") or self.index.get(f"{ra:03d}_{rr}-0", ".xml")
-        sx, sy = (D.read_xml_scale(xp) if xp else None) or (1.0, 1.0)
+        # same XML scale the preview and the game use: the replacement's XML, else the replaced original's (DFU keeps
+        # the old transform scale when the replacement has no XML)
+        def xml(a_, r_):
+            if not (isinstance(a_, int) and isinstance(r_, int)): return None
+            p_ = self.xml_index.get(f"{a_}_{r_}-0", ".xml") or self.xml_index.get(f"{a_:03d}_{r_}-0", ".xml")
+            return (D.read_xml_scale(p_), p_) if p_ else None
+        got = xml(ra, rr) or ((ta, tr) != (ra, rr) and xml(ta, tr)) or None
+        xp = got[1] if got and got[0] else None
+        sx, sy = (got[0] if got and got[0] else None) or (1.0, 1.0)
         h = base_h * ph / 320; w = h * pw / ph
         H, W = round(h / (sy or 1), 3), round(w / (sx or 1), 3)
         self.snap(); self._hold_snap = True
