@@ -852,7 +852,7 @@ class Editor:
                                         "from, so the dialogue mod moves the player's view to match (PortraitFocus.<part>.Viewpoint). "
                                         "Front = as now. Above = the view looks down at the NPC (no crouch). Below = the player "
                                         "crouches and tilts the view up slightly. Left/Right = the player circles around the NPC to "
-                                        "face it from 90 degrees on that side. Click to cycle.")
+                                        "face it from 90 degrees on that side (the player's left/right). Any view but Front replaces Angle. Click to cycle.")
         sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
@@ -901,6 +901,8 @@ class Editor:
         r = self.cur()
         if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
         part = self.pf_part(); a = self.pf_angle(r, part)
+        if self.pf_view(r, part) != "Front":
+            return self.say("Angle has no effect while View is not Front (the view setting decides the camera).")
         self._pf_angle_tmp = {part: self.PF_ANGLES[(self.PF_ANGLES.index(a) + 1) % 3]}
         try: self.pf_commit(part)
         finally: self._pf_angle_tmp = {}
@@ -908,7 +910,7 @@ class Editor:
 
     def pf_angle_show(self):
         r = self.cur(); a = self.pf_angle(r, self.pf_part()) if r is not None else "None"
-        t = f"Angle: {a}"
+        t = "Angle: n/a" if r is not None and self.pf_view(r, self.pf_part()) != "Front" else f"Angle: {a}"
         if getattr(self, "_pf_angle_txt", None) != t:
             self._pf_angle_txt = t
             try:
@@ -980,7 +982,7 @@ class Editor:
         self._pf_view_tmp = {part: self.PF_VIEWS[(self.PF_VIEWS.index(v) + 1) % len(self.PF_VIEWS)]}
         try: self.pf_commit(part)
         finally: self._pf_view_tmp = {}
-        self.pf_view_show()
+        self.pf_view_show(); self.pf_angle_show()
 
     def pf_view_show(self):
         r = self.cur(); t = f"View: {self.pf_view(r, self.pf_part()) if r is not None else 'Front'}"
