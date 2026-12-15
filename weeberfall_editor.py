@@ -835,6 +835,11 @@ class Editor:
         Tip(pf_, lambda e: "Show the portrait picked in the Up/Down selector on the replacement sprite (Up = upper, Down = lower). "
                            "Drag it to move it, drag a corner handle to resize it (stays square); after a click, arrow keys nudge it (Shift = 10 px) and + / - resize it. Saved as PortraitFocus in "
                            "the record and in every record with the same sprite + portrait; the dialogue mod zooms to that spot (spec: docs/portrait-focus.md).")
+        self.pf_angle_btn = btn(tg, "Angle: None", self.pf_angle_cycle); self.pf_angle_btn.grid(row=2, column=0, sticky="w")
+        Tip(self.pf_angle_btn, lambda e: "Portrait spots: how the dialogue mod handles viewing this portrait from above/below "
+                                         "(per portrait: Up and Down separately). None = as is; Skew = tilt the portrait to match "
+                                         "the sprite's foreshortening; Level = move the camera to the spot's height and look "
+                                         "straight at it during the zoom. Click to cycle.")
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(tg, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.grid(row=2, column=1, sticky="w", padx=(10, 0))
         Tip(sl_, lambda e: "Portrait spots: in the dialogue mod this NPC's portrait slides up into view while the camera zooms in, "
@@ -860,6 +865,33 @@ class Editor:
         if low and self.pf_on.get() and not self.has_low():
             return self.say("This NPC has no lower portrait, so it has no lower portrait spot.")
         self.low.set(low); self.mood.set(mood); self.refresh_preview()
+
+    PF_ANGLES = ("None", "Skew", "Level")
+
+    def pf_angle(self, r, part):
+        pend = getattr(self, "_pf_angle_tmp", {}).get(part)
+        if pend: return pend
+        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        a = (d.get(part) or {}).get("Angle") if isinstance(d.get(part), dict) else None
+        return a if a in self.PF_ANGLES else "None"
+
+    def pf_angle_cycle(self):
+        r = self.cur()
+        if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
+        part = self.pf_part(); a = self.pf_angle(r, part)
+        self._pf_angle_tmp = {part: self.PF_ANGLES[(self.PF_ANGLES.index(a) + 1) % 3]}
+        try: self.pf_commit(part)
+        finally: self._pf_angle_tmp = {}
+        self.pf_angle_show()
+
+    def pf_angle_show(self):
+        r = self.cur(); a = self.pf_angle(r, self.pf_part()) if r is not None else "None"
+        t = f"Angle: {a}"
+        if getattr(self, "_pf_angle_txt", None) != t:
+            self._pf_angle_txt = t
+            try:
+                img, w, h = btn_face(t, False, 12); self.pf_angle_btn.config(image=img, width=w, height=h)
+            except Exception: self.pf_angle_btn.config(text=t)
 
     def pf_slide_set(self):
         if self.cur() is None: return
@@ -3644,6 +3676,7 @@ class Editor:
         I = self.pf_items(); r = self.cur(); R = self.pf_rect()
         pfd = r.get("PortraitFocus") if r is not None and isinstance(r.get("PortraitFocus"), dict) else {}
         if self.pf_slide.get() != bool(pfd.get("SlideIn")): self.pf_slide.set(bool(pfd.get("SlideIn")))
+        self.pf_angle_show()
         if not self.pf_on.get() or r is None or R is None:
             self.cv.itemconfig("pfocus", state="hidden"); return
         x0, y0, W, H = R; fp = r.get("FlatPortrait"); part = self.pf_part()
@@ -3720,6 +3753,9 @@ class Editor:
         if r is None: self._pf_tmp = {}; return
         parts = [p for p, _, _ in self.PF_PARTS if p == "Upper" or self.has_low(r.get("FlatPortrait"))]
         new = {p: dict(zip(("X", "Y", "Size"), (round(v, 4) for v in self.pf_get(r, p)))) for p in parts}
+        for p in parts:
+            a = self.pf_angle(r, p)
+            if a != "None": new[p]["Angle"] = a
         if self.pf_slide.get(): new["SlideIn"] = True
         self._pf_tmp = {}
         if r.get("PortraitFocus") == new: return

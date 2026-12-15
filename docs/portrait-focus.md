@@ -8,7 +8,7 @@ An extra key on a FlatReplacements record (same object as `FlatPortrait`):
 
 ```json
 "PortraitFocus": {
-    "Upper": { "X": 0.5, "Y": 0.18, "Size": 0.30 },
+    "Upper": { "X": 0.5, "Y": 0.18, "Size": 0.30, "Angle": "Skew" },
     "Lower": { "X": 0.5, "Y": 0.55, "Size": 0.30 },
     "SlideIn": true
 }
@@ -22,6 +22,7 @@ times the XML scale), so they keep working when the sprite size changes.
 | `X`  | centre of the portrait square, 0 = left edge, 1 = right edge of the billboard |
 | `Y`  | centre of the portrait square, **0 = top**, 1 = bottom (feet) of the billboard |
 | `Size` | side of the square as a fraction of the billboard **height**; the square is square in world units |
+| `Angle` | optional, per part: `"None"` (default when missing), `"Skew"` = tilt the portrait to match the sprite's foreshortening (billboards only turn around the vertical axis), `"Level"` = during the zoom move the camera to the spot's height and look straight at it, back on exit. The editor omits the key for None. |
 | `SlideIn` | optional, default false: the portrait slides up into view while the camera zooms in and slides back down when the talk ends |
 
 `X`/`Y` may be outside 0..1 (range -2..3, `Size` up to 3): the spot does not have to lie on the sprite, e.g. for an NPC
