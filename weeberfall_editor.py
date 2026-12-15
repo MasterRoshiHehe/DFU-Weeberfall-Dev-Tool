@@ -840,6 +840,11 @@ class Editor:
                                          "(per portrait: Up and Down separately). None = as is; Skew = tilt the portrait to match "
                                          "the sprite's foreshortening; Level = move the camera to the spot's height and look "
                                          "straight at it during the zoom. Click to cycle.")
+        self.pf_anchor_btn = btn(tg, "Anchor: None", self.pf_anchor_cycle); self.pf_anchor_btn.grid(row=3, column=0, sticky="w")
+        Tip(self.pf_anchor_btn, lambda e: "Portrait spots, per portrait (Up and Down separately), only for portraits with solid "
+                                          "(non-transparent) sides: Left/Right = the dialogue mod pins the portrait to that screen "
+                                          "edge instead of stretching or fitting it, and moves the zoom to match "
+                                          "(PortraitFocus.<part>.Anchor). n/a = this portrait's sides are transparent. Click to cycle.")
         sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
@@ -901,6 +906,59 @@ class Editor:
             try:
                 img, w, h = btn_face(t, False, 12); self.pf_angle_btn.config(image=img, width=w, height=h)
             except Exception: self.pf_angle_btn.config(text=t)
+
+    PF_ANCHORS = ("None", "Left", "Right")
+
+    def pf_solid(self, fp, part):
+        """True when the portrait's frame 0 has solid sides: the outermost pixel column is opaque for more than 1/5 of
+        the height on one side, or more than 1/8 on both (same rule as the dialogue mod)."""
+        if not isinstance(fp, int): return False
+        key = (fp, part); cache = self.__dict__.setdefault("_pf_solid_c", {})
+        if key in cache: return cache[key]
+        res = False
+        try:
+            for cif in D.CIF_CANDIDATES:
+                fr = self.res.ix.frames(f"{cif}_{fp}{'_Low' if part == 'Lower' else ''}")
+                if not fr: continue
+                im = D.open_rgba(fr[0])
+                if im is None: break
+                a_ = im.getchannel("A"); w, h = im.size
+                cnt = [sum(1 for y in range(h) if a_.getpixel((x, y)) >= 128) / h for x in (0, w - 1)]
+                res = max(cnt) > 1 / 5 or min(cnt) > 1 / 8
+                break
+        except Exception: res = False
+        cache[key] = res; return res
+
+    def pf_anchor(self, r, part):
+        pend = getattr(self, "_pf_anchor_tmp", {}).get(part)
+        if pend: return pend
+        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        a = (d.get(part) or {}).get("Anchor") if isinstance(d.get(part), dict) else None
+        return a if a in self.PF_ANCHORS else "None"
+
+    def pf_anchor_cycle(self):
+        r = self.cur()
+        if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
+        part = self.pf_part()
+        if not self.pf_solid(r.get("FlatPortrait"), part):
+            return self.say(f"This {part.lower()} portrait has transparent sides, so it needs no screen anchor.")
+        a = self.pf_anchor(r, part)
+        self._pf_anchor_tmp = {part: self.PF_ANCHORS[(self.PF_ANCHORS.index(a) + 1) % 3]}
+        try: self.pf_commit(part)
+        finally: self._pf_anchor_tmp = {}
+        self.pf_anchor_show()
+
+    def pf_anchor_show(self):
+        r = self.cur(); part = self.pf_part()
+        if r is None: t = "Anchor: None"
+        elif not self.pf_solid(r.get("FlatPortrait"), part): t = "Anchor: n/a"
+        else: t = f"Anchor: {self.pf_anchor(r, part)}"
+        if getattr(self, "_pf_anchor_txt", None) != t:
+            self._pf_anchor_txt = t
+            try:
+                img, w, h = btn_face(t, False, 12); self.pf_anchor_btn.config(image=img, width=w, height=h)
+            except Exception: self.pf_anchor_btn.config(text=t)
+            self.pf_anchor_btn.config(cursor="arrow" if t.endswith("n/a") else "hand2")
 
     def pf_slide_of(self, r, part):
         """(SlideIn, SlideDelay) of a part; a top-level SlideIn (older files) counts for both parts."""
@@ -3710,7 +3768,7 @@ class Editor:
     def draw_pfocus(self):
         I = self.pf_items(); r = self.cur(); R = self.pf_rect()
         self.pf_slide_show(r)
-        self.pf_angle_show()
+        self.pf_angle_show(); self.pf_anchor_show()
         if not self.pf_on.get() or r is None or R is None:
             self.cv.itemconfig("pfocus", state="hidden"); return
         x0, y0, W, H = R; fp = r.get("FlatPortrait"); part = self.pf_part()
@@ -3790,6 +3848,8 @@ class Editor:
         for p in parts:
             a = self.pf_angle(r, p)
             if a != "None": new[p]["Angle"] = a
+            an = self.pf_anchor(r, p)
+            if an != "None": new[p]["Anchor"] = an
             on, dl = getattr(self, "_pf_slide_tmp", {}).get(p) or self.pf_slide_of(r, p)
             if on:
                 new[p]["SlideIn"] = True
