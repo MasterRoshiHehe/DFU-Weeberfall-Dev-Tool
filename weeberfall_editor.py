@@ -844,9 +844,9 @@ class Editor:
         Tip(self.pf_anchor_btn, lambda e: "Portrait spots, per portrait (Up and Down separately), where the dialogue mod pins the "
                                           "portrait on screen (PortraitFocus.<part>.Anchor). Left/Right (only for portraits with "
                                           "solid sides): pinned to that screen edge instead of stretched or fitted. Top/Bottom: still "
-                                          "stretched or fitted, but pinned to the top or bottom of the screen. Dynamic (fit to screen only): the "
-                                          "portrait is fitted around the point you click in the lower box in game, but always stays "
-                                          "fully on screen (a click near an edge keeps that edge on screen). Click to cycle.")
+                                          "stretched or fitted, but pinned to the top or bottom of the screen. Dynamic: centres the fitted portrait on where "
+                                          "you clicked inside this part's square on the sprite in game; it always stays fully on "
+                                          "screen. No effect with Stretch. Click to cycle.")
         sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
