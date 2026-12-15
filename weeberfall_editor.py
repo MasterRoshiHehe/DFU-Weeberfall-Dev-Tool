@@ -1533,7 +1533,7 @@ class Editor:
             self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
         finally:
             self._loading = False
-        self.show_msgs(); self.refresh_preview()
+        self.show_msgs(); self.refresh_preview(); self.pod_btn_text()
 
     def regions_text(self, v):
         if not isinstance(v, list) or not v: return "(blank)"
@@ -1547,6 +1547,7 @@ class Editor:
         if r is None: return
         if key in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatTextureName", "Description"):
             self.br_refresh_soon()
+            if key in ("TextureArchive", "TextureRecord"): self.cv.after_idle(self.pod_btn_text)
         pm = getattr(self, "pm", None)
         if pm is None:
             f = self.files[self.fi]
@@ -2433,7 +2434,21 @@ class Editor:
         self.select_rec(ri)
         if len(refs) > 1: self.say(f"{it['name']}: record {j + 1} of {len(refs)} using it (click again for the next).")
 
+    def needs_orig(self):
+        """The current record has no original NPC (TextureArchive/Record), so the left browser assigns one instead of jumping."""
+        r = self.cur()
+        return r is not None and self.sprite_key(r, "orig") is None
+
     def bl_pick(self, it, cycle):
+        k = it.get("key")
+        if self.needs_orig() and isinstance(k, tuple) and len(k) == 2 and all(isinstance(v, int) for v in k):
+            self.snap(); self._hold_snap = True
+            try:
+                for key, val in (("TextureArchive", k[0]), ("TextureRecord", k[1])):
+                    wd = self.w[key]; wd["use"].set(True); wd["var"].set(str(val)); self.on_change(key)
+            finally: self._hold_snap = False
+            self.flip_left(False); self.refresh_preview()
+            return self.say(f"This record now replaces {it.get('name') or f'{k[0]}_{k[1]}'} (TextureArchive {k[0]}, TextureRecord {k[1]}). Save to keep it.")
         self._br_all = False; self.br_goto(it, cycle)
         if self.br.on: self.br_refresh()
 
@@ -2597,8 +2612,10 @@ class Editor:
         except Exception: pass
 
     def pod_btn_text(self):
-        for k, t in (("orig", "Show files" if self.bl.on else "Browse NPCs"), ("repl", "Edit record" if self.br.on else "Browse replacers")):
-            b = self.pod_btns[k][0]
+        for k, t in (("orig", "Show files" if self.bl.on else ("Pick NPC to replace" if self.needs_orig() else "Browse NPCs")), ("repl", "Edit record" if self.br.on else "Browse replacers")):
+            b = self.pod_btns[k][0]; seen = self.__dict__.setdefault("_pod_txt", {})
+            if seen.get(k) == t: continue
+            seen[k] = t
             try:
                 img, w, h = btn_face(t, accent=True, size=16); b.config(image=img, width=w, height=h)
             except Exception: b.config(text=t)
