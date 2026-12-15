@@ -851,8 +851,20 @@ class Editor:
         Tip(self.pf_view_btn, lambda e: "Portrait spots, per portrait (Up and Down separately): the angle the portrait was drawn "
                                         "from, so the dialogue mod moves the player's view to match (PortraitFocus.<part>.Viewpoint). "
                                         "Front = as now. Above = the view looks down at the NPC (no crouch). Below = the player "
-                                        "crouches and tilts the view up slightly. Left/Right = the player circles around the NPC to "
-                                        "face it from 90 degrees on that side (the player's left/right). Any view but Front replaces Angle. Click to cycle.")
+                                        "crouches and tilts the view up slightly. Side = the player circles around the NPC: pick "
+                                        "Left/Right and the angle (0-180, default 90) on the row below. Any view but Front replaces Angle. Click to cycle.")
+        vr = tk.Frame(tg, bg=PANEL); vr.grid(row=4, column=0, columnspan=2, sticky="w"); self._pf_side_row = vr
+        self.pf_side_btn = btn(vr, "Side: Left", self.pf_side_flip); self.pf_side_btn.pack(side="left")
+        Tip(self.pf_side_btn, lambda e: "View Side: which way the player circles around the NPC (the player's left or right). Click to switch.")
+        self.pf_vang = tk.IntVar(value=90)
+        sc_ = tk.Scale(vr, from_=0, to=180, orient="horizontal", variable=self.pf_vang, length=180, showvalue=True,
+                       bg=PANEL, fg=TEXT, troughcolor=BG, highlightthickness=0, bd=0, sliderlength=14, width=10,
+                       font=("Georgia", 8))
+        sc_.pack(side="left", padx=(8, 0)); olab(vr, "deg").pack(side="left", padx=(3, 0))
+        sc_.bind("<ButtonRelease-1>", lambda e: self.pf_side_set())
+        Tip(sc_, lambda e: "View Side: how far the player circles around the NPC, 0-180 degrees (90 = facing it from the side, "
+                           "180 = from behind). Saved as PortraitFocus.<part>.ViewAngle.")
+        vr.grid_remove()
         sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
@@ -975,22 +987,67 @@ class Editor:
         v = (d.get(part) or {}).get("Viewpoint") if isinstance(d.get(part), dict) else None
         return v if v in self.PF_VIEWS else "Front"
 
+    PF_VIEW_CYCLE = ("Front", "Above", "Below", "Side")
+
     def pf_view_cycle(self):
         r = self.cur()
         if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
         part = self.pf_part(); v = self.pf_view(r, part)
-        self._pf_view_tmp = {part: self.PF_VIEWS[(self.PF_VIEWS.index(v) + 1) % len(self.PF_VIEWS)]}
+        cur = "Side" if v in ("Left", "Right") else v
+        nxt = self.PF_VIEW_CYCLE[(self.PF_VIEW_CYCLE.index(cur) + 1) % len(self.PF_VIEW_CYCLE)]
+        self._pf_view_tmp = {part: "Left" if nxt == "Side" else nxt}
         try: self.pf_commit(part)
         finally: self._pf_view_tmp = {}
         self.pf_view_show(); self.pf_angle_show()
 
+    def pf_vangle(self, r, part):
+        pend = getattr(self, "_pf_vang_tmp", {}).get(part)
+        if pend is not None: return pend
+        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        v = (d.get(part) or {}).get("ViewAngle", 90) if isinstance(d.get(part), dict) else 90
+        try: return int(round(min(max(float(v), 0.0), 180.0)))
+        except (TypeError, ValueError): return 90
+
+    def pf_side_flip(self):
+        r = self.cur()
+        if r is None: return
+        part = self.pf_part(); v = self.pf_view(r, part)
+        if v not in ("Left", "Right"): return
+        self._pf_view_tmp = {part: "Right" if v == "Left" else "Left"}
+        try: self.pf_commit(part)
+        finally: self._pf_view_tmp = {}
+        self.pf_view_show()
+
+    def pf_side_set(self):
+        r = self.cur()
+        if r is None or self.pf_view(r, self.pf_part()) not in ("Left", "Right"): return
+        part = self.pf_part(); self._pf_vang_tmp = {part: int(self.pf_vang.get())}
+        try: self.pf_commit(part)
+        finally: self._pf_vang_tmp = {}
+
     def pf_view_show(self):
-        r = self.cur(); t = f"View: {self.pf_view(r, self.pf_part()) if r is not None else 'Front'}"
+        r = self.cur(); v = self.pf_view(r, self.pf_part()) if r is not None else "Front"
+        side = v in ("Left", "Right")
+        t = f"View: {'Side' if side else v}"
         if getattr(self, "_pf_view_txt", None) != t:
             self._pf_view_txt = t
             try:
                 img, w, h = btn_face(t, False, 12); self.pf_view_btn.config(image=img, width=w, height=h)
             except Exception: self.pf_view_btn.config(text=t)
+        if side != getattr(self, "_pf_side_vis", False):
+            self._pf_side_vis = side; self.cv.after_idle(self.repaint)
+        if side:
+            self._pf_side_row.grid()
+            st = f"Side: {v}"
+            if getattr(self, "_pf_side_txt", None) != st:
+                self._pf_side_txt = st
+                try:
+                    img, w, h = btn_face(st, False, 12); self.pf_side_btn.config(image=img, width=w, height=h)
+                except Exception: self.pf_side_btn.config(text=st)
+            a = self.pf_vangle(r, self.pf_part())
+            if self.pf_vang.get() != a: self.pf_vang.set(a)
+        else:
+            self._pf_side_row.grid_remove()
 
     def pf_slide_of(self, r, part):
         """(SlideIn, SlideDelay) of a part; a top-level SlideIn (older files) counts for both parts."""
@@ -3908,6 +3965,9 @@ class Editor:
             if an != "None": new[p]["Anchor"] = an
             vw = self.pf_view(r, p)
             if vw != "Front": new[p]["Viewpoint"] = vw
+            if vw in ("Left", "Right"):
+                va = self.pf_vangle(r, p)
+                if va != 90: new[p]["ViewAngle"] = va
             on, dl = getattr(self, "_pf_slide_tmp", {}).get(p) or self.pf_slide_of(r, p)
             if on:
                 new[p]["SlideIn"] = True
