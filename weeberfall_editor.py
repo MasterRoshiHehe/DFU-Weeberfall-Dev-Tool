@@ -846,7 +846,7 @@ class Editor:
                                           "solid sides): pinned to that screen edge instead of stretched or fitted. Top/Bottom: still "
                                           "stretched or fitted, but pinned to the top or bottom of the screen. Dynamic: centres the fitted portrait on where "
                                           "you clicked inside this part's square on the sprite in game; it always stays fully on "
-                                          "screen. No effect with Stretch. Click to cycle.")
+                                          "screen. No effect with Stretch. DynamicFollow: like Dynamic, then the view follows the mouse cursor. Click to cycle.")
         self.pf_view_btn = btn(tg, "View: Front", self.pf_view_cycle); self.pf_view_btn.grid(row=3, column=1, sticky="w", padx=(10, 0))
         Tip(self.pf_view_btn, lambda e: "Portrait spots, per portrait (Up and Down separately): the angle the portrait was drawn "
                                         "from, so the dialogue mod moves the player's view to match (PortraitFocus.<part>.Viewpoint). "
@@ -929,7 +929,7 @@ class Editor:
                 img, w, h = btn_face(t, False, 12); self.pf_angle_btn.config(image=img, width=w, height=h)
             except Exception: self.pf_angle_btn.config(text=t)
 
-    PF_ANCHORS = ("None", "Left", "Right", "Top", "Bottom", "Dynamic")   # Left/Right only for solid-sided portraits
+    PF_ANCHORS = ("None", "Left", "Right", "Top", "Bottom", "Dynamic", "DynamicFollow")   # Left/Right only for solid-sided portraits
 
     def pf_solid(self, fp, part):
         """True when the portrait's frame 0 has a solid side: opaque pixels (alpha >= 128) in the outermost pixel column
@@ -962,7 +962,7 @@ class Editor:
         r = self.cur()
         if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
         part = self.pf_part()
-        opts = self.PF_ANCHORS if self.pf_solid(r.get("FlatPortrait"), part) else ("None", "Top", "Bottom", "Dynamic")
+        opts = self.PF_ANCHORS if self.pf_solid(r.get("FlatPortrait"), part) else ("None", "Top", "Bottom", "Dynamic", "DynamicFollow")
         a = self.pf_anchor(r, part); i = opts.index(a) if a in opts else 0
         self._pf_anchor_tmp = {part: opts[(i + 1) % len(opts)]}
         try: self.pf_commit(part)
