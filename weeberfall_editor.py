@@ -835,6 +835,11 @@ class Editor:
         Tip(pf_, lambda e: "Show the portrait picked in the Up/Down selector on the replacement sprite (Up = upper, Down = lower). "
                            "Drag it to move it, drag a corner handle to resize it (stays square); after a click, arrow keys nudge it (Shift = 10 px) and + / - resize it. Saved as PortraitFocus in "
                            "the record and in every record with the same sprite + portrait; the dialogue mod zooms to that spot (spec: docs/portrait-focus.md).")
+        self.pf_slide = tk.BooleanVar(value=False)
+        sl_ = OCheck(tg, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.grid(row=2, column=1, sticky="w", padx=(10, 0))
+        Tip(sl_, lambda e: "Portrait spots: in the dialogue mod this NPC's portrait slides up into view while the camera zooms in, "
+                           "and back down when the talk ends (PortraitFocus.SlideIn). Saved like the spots, for every record "
+                           "with the same sprite + portrait.")
         self.ss_on = tk.BooleanVar(value=False)
         sc = OCheck(tg, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.grid(row=1, column=0, sticky="w")
         r3b = tk.Frame(f, bg=PANEL); r3b.pack(anchor="w", pady=(4, 0))
@@ -855,6 +860,10 @@ class Editor:
         if low and self.pf_on.get() and not self.has_low():
             return self.say("This NPC has no lower portrait, so it has no lower portrait spot.")
         self.low.set(low); self.mood.set(mood); self.refresh_preview()
+
+    def pf_slide_set(self):
+        if self.cur() is None: return
+        self.pf_commit(self.pf_part())
 
     def pf_toggle(self):
         if self.pf_on.get() and self.low.get() and not self.has_low():
@@ -3633,6 +3642,8 @@ class Editor:
 
     def draw_pfocus(self):
         I = self.pf_items(); r = self.cur(); R = self.pf_rect()
+        pfd = r.get("PortraitFocus") if r is not None and isinstance(r.get("PortraitFocus"), dict) else {}
+        if self.pf_slide.get() != bool(pfd.get("SlideIn")): self.pf_slide.set(bool(pfd.get("SlideIn")))
         if not self.pf_on.get() or r is None or R is None:
             self.cv.itemconfig("pfocus", state="hidden"); return
         x0, y0, W, H = R; fp = r.get("FlatPortrait"); part = self.pf_part()
@@ -3693,7 +3704,7 @@ class Editor:
         else:                                   # the opposite corner stays, the square grows/shrinks with the handle
             sx, sy = d["mode"]; side0 = S * H; side = max(8.0, side0 + max(sx * dx, sy * dy))
             X, Y, S = X + sx * (side - side0) / 2 / W, Y + sy * (side - side0) / 2 / H, side / H
-        X, Y, S = min(max(X, 0.0), 1.0), min(max(Y, 0.0), 1.0), min(max(S, 0.02), 2.0)
+        X, Y, S = min(max(X, -2.0), 3.0), min(max(Y, -2.0), 3.0), min(max(S, 0.02), 3.0)
         self._pf_tmp = {d["part"]: (X, Y, S)}; self.draw_pfocus()
         self.say(f"{d['part']} portrait: X {X:.3f}, Y {Y:.3f}, Size {S:.3f} (release to set)")
 
@@ -3709,6 +3720,7 @@ class Editor:
         if r is None: self._pf_tmp = {}; return
         parts = [p for p, _, _ in self.PF_PARTS if p == "Upper" or self.has_low(r.get("FlatPortrait"))]
         new = {p: dict(zip(("X", "Y", "Size"), (round(v, 4) for v in self.pf_get(r, p)))) for p in parts}
+        if self.pf_slide.get(): new["SlideIn"] = True
         self._pf_tmp = {}
         if r.get("PortraitFocus") == new: return
         sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait"))
@@ -3717,7 +3729,7 @@ class Editor:
         if not any(x is r for _, x in hits): hits.append((self.fi, r))
         fis = sorted({i for i, _ in hits}); self.snap(tag=tag, fi=fis)
         for i, x in hits:
-            N.set_field(x, "PortraitFocus", dict((k, dict(v)) for k, v in new.items())); self.files[i].dirty = True
+            N.set_field(x, "PortraitFocus", json.loads(json.dumps(new))); self.files[i].dirty = True
         self.fill_files(); others = len(hits) - 1
         try:
             extra = {k: v for k, v in r.items() if k not in SPEC_KEYS}
@@ -3736,7 +3748,7 @@ class Editor:
         step = 10 if (e.state & 0x1) else 1; part = self.pf_part()
         X, Y, S = self.pf_get(r, part); _, _, W, H = R
         X += dx * step / W; Y += dy * step / H; S += ds * step * 2 / H
-        X, Y, S = min(max(X, 0.0), 1.0), min(max(Y, 0.0), 1.0), min(max(S, 0.02), 2.0)
+        X, Y, S = min(max(X, -2.0), 3.0), min(max(Y, -2.0), 3.0), min(max(S, 0.02), 3.0)
         self._pf_tmp = {part: (X, Y, S)}; self.pf_commit(part, tag="pfnudge")
         return "break"
 

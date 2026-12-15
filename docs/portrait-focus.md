@@ -9,7 +9,8 @@ An extra key on a FlatReplacements record (same object as `FlatPortrait`):
 ```json
 "PortraitFocus": {
     "Upper": { "X": 0.5, "Y": 0.18, "Size": 0.30 },
-    "Lower": { "X": 0.5, "Y": 0.55, "Size": 0.30 }
+    "Lower": { "X": 0.5, "Y": 0.55, "Size": 0.30 },
+    "SlideIn": true
 }
 ```
 
@@ -21,6 +22,10 @@ times the XML scale), so they keep working when the sprite size changes.
 | `X`  | centre of the portrait square, 0 = left edge, 1 = right edge of the billboard |
 | `Y`  | centre of the portrait square, **0 = top**, 1 = bottom (feet) of the billboard |
 | `Size` | side of the square as a fraction of the billboard **height**; the square is square in world units |
+| `SlideIn` | optional, default false: the portrait slides up into view while the camera zooms in and slides back down when the talk ends |
+
+`X`/`Y` may be outside 0..1 (range -2..3, `Size` up to 3): the spot does not have to lie on the sprite, e.g. for an NPC
+that leans forward in its sprite but stands upright in its portrait.
 
 `Upper` = the normal portrait, `Lower` = DynamicPortraits' `_Low` portrait (shown when the player looks down at the NPC).
 The editor always writes both parts once either is changed. Values are rounded to 4 decimals.
@@ -35,6 +40,11 @@ side   = Size * h          // world units; frame the camera so this square fills
 
 Pick `Lower` when DynamicPortraits would show the `_Low` portrait (same camera-pitch test), else `Upper`.
 If the record has no `PortraitFocus`, or a part is missing or not numeric, keep the mod's current default zoom.
+A record whose portrait has no `_Low` files gets no `Lower` part (the editor drops it).
+
+`SlideIn`: start the portrait one portrait-height below its final place (or below the screen edge, clipped) and ease it
+up to its place over the camera zoom-in; on exit, ease it back down over the zoom-out. A global Mod Settings switch
+(e.g. "Slide all portraits in") can override it.
 
 ## Compatibility
 NPC Flat Replacer (numidium/dfu-mods `FlatReplacer.cs`) reads each file with FullSerializer
