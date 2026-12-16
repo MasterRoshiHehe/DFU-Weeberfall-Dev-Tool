@@ -72,3 +72,26 @@ Keys are the lower portrait's expression: `Neutral` (`_Low`), `Happy` (`_Low_Hap
 `Clothed`, `Exposed` (clothed but revealing), `Not clothed` or `Covering` (not clothed but covering with the arms); a shown part
 without an entry = clothing not set. Keys and values are case-insensitive. Older files with one `Clothing` string apply it to
 every shown part (still read). Copied to every record with the same sprite + portrait.
+
+## MouthOverlay (lip-sync mouth placement)
+A separate extra key on the same record, written by the editor's **Mouth** mode. It places the 8 mouth shapes drawn after
+[Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync) (A "P B M", B "K S T EE", C "EH AE", D "AA", E "AO ER",
+F "UW OW W", G "F V", H "L"; X = idle = the portrait's own mouth, no texture) on a portrait.
+Textures (16x16 PNG): `F:\Moddings\DFU\OblivionConversation\src\MouthOverlay` (the dialogue mod bundles them as `CMMouth_A`..`H`);
+how the mod plays them: `src\MouthOverlay\README.md` there.
+
+```json
+"MouthOverlay": {
+    "Upper": {
+        "Neutral": { "X": 0.5, "Y": 0.62, "Size": 0.12, "Rotation": 4,
+                     "Frames": { "3": { "X": 0.51, "Y": 0.63, "Size": 0.12 } } }
+    },
+    "Lower": { "Happy": { "X": 0.48, "Y": 0.2, "Size": 0.09 } }
+}
+```
+
+Parts `Upper`/`Lower`, moods `Neutral` (no suffix), `Happy` (`_Hap`), `Angry` (`_Ang`). An entry present = overlay on for that
+portrait (no fallback between moods). `X`/`Y` = centre as fractions of the portrait image (0 = top/left), `Size` = mouth width
+and height as a fraction of the portrait height, `Rotation` = degrees clockwise (left out at 0). `Frames` (optional, animated
+portraits) is keyed by the file frame number (`-N` in the png name) and overrides the base values for that frame. Keys are
+case-insensitive. Copied to every record with the same sprite + portrait.

@@ -824,6 +824,12 @@ class Editor:
         for t, res in (("Greeting", "_Grt"), ("Win", "_Win"), ("Lose", "_Los")):
             btn(r1, t, lambda r=res: self.trigger(r)).pack(side="left", padx=(0, 3))
         OCheck(r1, "Sound", self.sound).pack(side="left", padx=(6, 0))
+        self.mo_on = tk.BooleanVar(value=False)
+        mo_ = OCheck(r1, "Mouth", self.mo_on, command=self.mo_toggle); mo_.pack(side="left", padx=(6, 0))
+        Tip(mo_, lambda e: "Mouth overlay mode: place the lip-sync mouth (the dialogue mod's talking mouth shapes) on the "
+                           "replacement portrait picked in Up/Down + expression. The shapes play in a loop so you can check "
+                           "they all fit. Drag to move, corner handles to resize, after a click arrow keys nudge (Shift = 10 px), "
+                           "+/- resize, [ ] rotate. Works on the small and the enlarged (+) portrait. Saved as MouthOverlay.")
         tg = tk.Frame(f, bg=PANEL); tg.pack(anchor="w", pady=(4, 0))
         cc = OCheck(tg, "Censored", self.censored, command=self.toggle_censored); cc.grid(row=0, column=0, sticky="w")
         ph_ = OCheck(tg, "Player height", self.show_player, command=lambda: (self.app.cfg.__setitem__("player_h", self.show_player.get()),
@@ -880,7 +886,23 @@ class Editor:
                           "voicelines in the dialogue mod. Saved as PortraitTags in the record and every record with the same "
                           "sprite + portrait.")
         lt.grid_remove()
-        sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
+        sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0)); self._pf_sr = sr
+        mr = tk.Frame(tg, bg=PANEL); mr.grid(row=6, column=0, columnspan=2, sticky="w"); self._mo_row = mr
+        self.mo_has = tk.BooleanVar(value=False)
+        mh_ = OCheck(mr, "On for this portrait", self.mo_has, command=self.mo_has_set); mh_.grid(row=0, column=0, columnspan=3, sticky="w")
+        Tip(mh_, lambda e: "This portrait (Up/Down + expression) gets the talking mouth in the dialogue mod.")
+        self.mo_pf = tk.BooleanVar(value=False)
+        mp_ = OCheck(mr, "Per frame", self.mo_pf, command=self.mo_pf_set); mp_.grid(row=0, column=3, columnspan=3, sticky="w", padx=(10, 0))
+        Tip(mp_, lambda e: "For animated portraits: stop the animation on one frame; moving the mouth then only changes that "
+                           "frame (Frames in the JSON, keyed by the PNG's -N number). Frames you don't set use the base placement.")
+        btn(mr, "<", lambda: self.mo_step(-1)).grid(row=1, column=0, sticky="w")
+        self.mo_flab = olab(mr, "frame -"); self.mo_flab.grid(row=1, column=1, sticky="w", padx=4)
+        btn(mr, ">", lambda: self.mo_step(1)).grid(row=1, column=2, sticky="w")
+        b1_ = btn(mr, "Copy to next", self.mo_copy_next); b1_.grid(row=1, column=3, sticky="w", padx=(8, 0))
+        Tip(b1_, lambda e: "Per frame: copy this frame's placement to the next frame and go there (quick for frame ranges).")
+        b2_ = btn(mr, "Use base", self.mo_clear_frame); b2_.grid(row=1, column=4, sticky="w", padx=(3, 0))
+        Tip(b2_, lambda e: "Per frame: remove this frame's own placement, so it uses the base placement again.")
+        mr.grid_remove()
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
         Tip(sl_, lambda e: "Portrait spots, per portrait (Up and Down separately): in the dialogue mod this portrait slides up "
@@ -1051,7 +1073,7 @@ class Editor:
             except Exception: self.pf_view_btn.config(text=t)
         if side != getattr(self, "_pf_side_vis", False):
             self._pf_side_vis = side; self.cv.after_idle(self.repaint)
-        if side:
+        if side and not self.mo_on.get():
             self._pf_side_row.grid()
             st = f"Side: {v}"
             if getattr(self, "_pf_side_txt", None) != st:
@@ -1085,7 +1107,7 @@ class Editor:
 
     def lt_show(self):
         r = self.cur()
-        on = r is not None and self.low.get() and self.has_low(r.get("FlatPortrait"))
+        on = r is not None and self.low.get() and self.has_low(r.get("FlatPortrait")) and not self.mo_on.get()
         if on != getattr(self, "_lt_vis", None):
             self._lt_vis = on; (self._lt_row.grid if on else self._lt_row.grid_remove)(); self.cv.after_idle(self.repaint)
             r3, r3b = self._orig_row          # no room for both: "Original from" hides while the Down tags show
@@ -1140,6 +1162,268 @@ class Editor:
         if r is None or not self.low.get(): return
         cl = self.lt_get(r).get(part, "")
         self.lt_set(part=part, cloth=self.LT_CLOTH[(self.LT_CLOTH.index(cl) + 1) % len(self.LT_CLOTH)])
+
+    # ---------- mouth overlay (MouthOverlay): lip-sync mouth placed on the portrait, looping through the shapes
+    MO_SHAPES = ("P B M", "K S T EE", "EH AE", "AA", "AO ER", "UW OW W", "F V", "L")     # Rhubarb A..H
+    MO_DEF = (0.5, 0.62, 0.12)
+
+    def mo_imgs(self):
+        if getattr(self, "_mo_src", None) is None:
+            self._mo_src = []
+            for n in self.MO_SHAPES:
+                try: self._mo_src.append(Image.open(SRC / "mouth" / f"{n}.png").convert("RGBA"))
+                except Exception: pass
+        return self._mo_src
+
+    def mo_key(self):
+        """(part, mood) of the portrait shown on the right: Up/Down + Neutral/Happy/Angry."""
+        r = self.cur()
+        low = self.low.get() and r is not None and self.has_low(r.get("FlatPortrait"))
+        return ("Lower" if low else "Upper"), self.LT_MOODS.get(self.mood.get(), "Neutral")
+
+    def mo_entry(self, r):
+        d = r.get("MouthOverlay") if isinstance(r.get("MouthOverlay"), dict) else {}
+        part, mood = self.mo_key()
+        pd = next((v for k, v in d.items() if isinstance(k, str) and k.lower() == part.lower() and isinstance(v, dict)), {})
+        return next((v for k, v in pd.items() if isinstance(k, str) and k.lower() == mood.lower() and isinstance(v, dict)), None)
+
+    def mo_vals(self, e, fnum):
+        """(X, Y, Size, Rotation) for file frame fnum (None = base)."""
+        num = lambda v, d: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else d
+        X, Y, S, R = num(e.get("X"), self.MO_DEF[0]), num(e.get("Y"), self.MO_DEF[1]), num(e.get("Size"), self.MO_DEF[2]), num(e.get("Rotation"), 0.0)
+        fr = e.get("Frames") if isinstance(e.get("Frames"), dict) else {}
+        o = fr.get(str(fnum)) if fnum is not None else None
+        if isinstance(o, dict):
+            X, Y, S, R = num(o.get("X"), X), num(o.get("Y"), Y), num(o.get("Size"), S), num(o.get("Rotation"), R)
+        return X, Y, S, R
+
+    def mo_files(self):
+        """File frame numbers of the shown portrait in play order (loopFrames json applied), and their PIL frames by number."""
+        r = self.cur(); fp = r.get("FlatPortrait") if r else None
+        if not isinstance(fp, int): return [], {}
+        part, _ = self.mo_key(); suf = ("_Low" if part == "Lower" else "") + self.mood.get()
+        for cif in D.CIF_CANDIDATES:
+            paths = self.res.ix.frames(f"{cif}_{fp}{suf}")
+            if not paths: continue
+            order = list(range(len(paths))); cfg = self.res.ix.get(f"{cif}_{fp}{suf}-0", ".json")
+            if cfg:
+                try:
+                    lf = [i for i in json.loads(Path(cfg).read_text("utf-8-sig")).get("loopFrames") or [] if 0 <= i < len(paths)]
+                    if lf: order = lf
+                except Exception: pass
+            return order, paths
+        return [], {}
+
+    def mo_target(self):
+        return self.bigP if getattr(self, "_bigk", None) == "repl" else self.views["repl"]["portrait"]
+
+    def mo_toggle(self):
+        on = self.mo_on.get()
+        for w in (self.pf_angle_btn, self._pf_sr, self.pf_anchor_btn, self.pf_view_btn):
+            (w.grid_remove if on else w.grid)()
+        if on: self._pf_side_row.grid_remove(); self._mo_row.grid()
+        else: self._mo_row.grid_remove(); self.mo_pf.set(False); self.mo_unfreeze(); self._pf_view_txt = None
+        self._lt_vis = None; self.lt_show(); self.pf_view_show(); self.mo_sync(); self.cv.after_idle(self.repaint)
+
+    def mo_sync(self):
+        """Refresh the row (tick box, frame label) for the shown portrait; called when the record or variant changes."""
+        r = self.cur()
+        if not self.mo_on.get() or r is None:
+            self.mo_hide(); return
+        e = self.mo_entry(r); self.mo_has.set(e is not None)
+        order, paths = self.mo_files(); self._mo_order, self._mo_paths = order, paths
+        if self.mo_pf.get():
+            if not paths: self.mo_pf.set(False); self.mo_unfreeze()
+            else:
+                self._mo_fnum = min(getattr(self, "_mo_fnum", 0), len(paths) - 1); self.mo_freeze()
+        self.mo_flab.config(text=f"frame {self._mo_fnum} of 0-{len(paths) - 1}" if self.mo_pf.get() and paths
+                            else f"{len(paths)} frame(s)")
+        self._mo_last = None
+
+    def mo_freeze(self):
+        """Per frame: show only the chosen file frame on the replacement portrait (and the enlarged one)."""
+        try: im = D.open_rgba(self._mo_paths[self._mo_fnum])
+        except Exception: im = None
+        if im is None: return
+        P = self.views["repl"]["portrait"]          # the enlarged portrait copies its frames from this one
+        if getattr(P, "_mo_frozen", None) is None or P.frames is not P._mo_frozen: P._mo_keep = P.frames
+        P._mo_frozen = [im]; P.frames = P._mo_frozen; P._cache = {}; P._comp = {}; P._last = None; P.draw(force=True)
+
+    def mo_unfreeze(self):
+        P = self.views["repl"]["portrait"]
+        if getattr(P, "_mo_frozen", None) is not None and P.frames is P._mo_frozen:   # not replaced by a new record meanwhile
+            P.frames = P._mo_keep; P._cache = {}; P._last = None; P.draw(force=True)
+        P._mo_frozen = None
+
+    def mo_pf_set(self):
+        if self.mo_pf.get():
+            if not getattr(self, "_mo_paths", None): self.mo_pf.set(False); return self.say("No portrait frames found for this portrait.")
+            self._mo_fnum = 0; self.mo_freeze()
+        else: self.mo_unfreeze()
+        self.mo_sync()
+
+    def mo_step(self, d):
+        if not self.mo_pf.get():
+            self.mo_pf.set(True); self.mo_pf_set(); return
+        n = len(self._mo_paths)
+        if n: self._mo_fnum = (self._mo_fnum + d) % n; self.mo_unfreeze(); self.mo_freeze(); self.mo_sync()
+
+    def mo_cur_fnum(self):
+        """File frame number shown right now (None when it can't be told)."""
+        if self.mo_pf.get(): return getattr(self, "_mo_fnum", 0)
+        P = self.mo_target(); order = getattr(self, "_mo_order", [])
+        if not order or not P.frames or P.override: return None
+        i = int((time.perf_counter() - P.t0) / P.ft) % len(P.frames)
+        return order[i] if i < len(order) else None
+
+    def mo_write(self, fn, msg=None):
+        """fn(dict MouthOverlay-copy, part, mood) changes it; written to every record with the same sprite + portrait."""
+        r = self.cur()
+        if r is None: return
+        mo = json.loads(json.dumps(r.get("MouthOverlay"))) if isinstance(r.get("MouthOverlay"), dict) else {}
+        part, mood = self.mo_key(); fn(mo, part, mood)
+        for k in [k for k, v in mo.items() if not v]: mo.pop(k)
+        sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait"))
+        hits = [(i, x) for i, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch") for x in f.records
+                if (x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord"), x.get("FlatPortrait")) == sig]
+        if not any(x is r for _, x in hits): hits.append((self.fi, r))
+        self.snap(tag="mouth", fi=sorted({i for i, _ in hits}))
+        for i, x in hits:
+            if mo: N.set_field(x, "MouthOverlay", json.loads(json.dumps(mo)))
+            else: x.pop("MouthOverlay", None)
+            self.files[i].dirty = True
+        self.fill_files()
+        try:
+            extra = {k: v for k, v in r.items() if k not in SPEC_KEYS}
+            self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
+        except Exception: pass
+        self._mo_last = None
+        if msg: self.say(msg + (f" (also on {len(hits) - 1} other record(s) with the same sprite + portrait)" if len(hits) > 1 else "") + ". Save to keep it.")
+
+    def mo_has_set(self):
+        part, mood = self.mo_key(); on = self.mo_has.get()
+        def f(mo, part, mood):
+            pd = mo.setdefault(part, {})
+            if on:
+                if mood not in pd: pd[mood] = dict(zip(("X", "Y", "Size"), self.MO_DEF))
+            else: pd.pop(mood, None)
+        self.mo_write(f, f"Mouth {'on' if on else 'off'} for the {part.lower()} {mood.lower()} portrait")
+
+    def mo_set_vals(self, X, Y, S, R, tag=None):
+        fnum = self._mo_fnum if self.mo_pf.get() else None
+        X, Y, S = min(max(X, -0.5), 1.5), min(max(Y, -0.5), 1.5), min(max(S, 0.01), 2.0); R = ((R + 180) % 360) - 180
+        v = {"X": round(X, 4), "Y": round(Y, 4), "Size": round(S, 4)}
+        if abs(R) > 0.05: v["Rotation"] = round(R, 1)
+        def f(mo, part, mood):
+            e = mo.setdefault(part, {}).setdefault(mood, dict(zip(("X", "Y", "Size"), self.MO_DEF)))
+            if fnum is None:
+                fr = e.get("Frames"); e.clear(); e.update(v)
+                if fr: e["Frames"] = fr
+            else:
+                e.setdefault("Frames", {})[str(fnum)] = v
+                e["Frames"] = dict(sorted(e["Frames"].items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0))
+        self.mo_has.set(True)
+        self.mo_write(f, f"Mouth {'frame ' + str(fnum) if fnum is not None else 'base'}: X {X:.3f}, Y {Y:.3f}, Size {S:.3f}"
+                      + (f", rotation {R:.0f}" if abs(R) > 0.05 else ""))
+
+    def mo_copy_next(self):
+        if not self.mo_pf.get(): return self.say("Tick Per frame first.")
+        r = self.cur(); e = self.mo_entry(r) if r else None
+        if e is None: return self.say("Turn the mouth on for this portrait first.")
+        vals = self.mo_vals(e, self._mo_fnum); self.mo_step(1); self.mo_set_vals(*vals)
+
+    def mo_clear_frame(self):
+        if not self.mo_pf.get(): return self.say("Tick Per frame first.")
+        fnum = self._mo_fnum
+        def f(mo, part, mood):
+            e = mo.get(part, {}).get(mood)
+            if isinstance(e, dict) and isinstance(e.get("Frames"), dict):
+                e["Frames"].pop(str(fnum), None)
+                if not e["Frames"]: e.pop("Frames")
+        self.mo_write(f, f"Mouth frame {fnum} uses the base placement again")
+
+    def mo_items(self):
+        if getattr(self, "_mo_it", None): return self._mo_it
+        cv = self.cv; it = cv.create_image(0, 0, anchor="center", state="hidden", tags=("edview", "mouth"))
+        hs = [cv.create_rectangle(0, 0, 1, 1, fill="#ff60c0", outline="black", state="hidden", tags=("edview", "mouth")) for _ in range(4)]
+        box = cv.create_rectangle(0, 0, 1, 1, outline="#ff60c0", dash=(3, 3), state="hidden", tags=("edview", "mouth"))
+        cv.tag_bind(it, "<ButtonPress-1>", lambda e: self.mo_press(e, "move"))
+        cv.tag_bind(it, "<Enter>", lambda e: cv.config(cursor="fleur")); cv.tag_bind(it, "<Leave>", lambda e: cv.config(cursor=""))
+        for h, c in zip(hs, self.PF_CORNERS):
+            cv.tag_bind(h, "<ButtonPress-1>", lambda e, c=c: self.mo_press(e, c))
+            cv.tag_bind(h, "<Enter>", lambda e: cv.config(cursor="sizing")); cv.tag_bind(h, "<Leave>", lambda e: cv.config(cursor=""))
+        for x in [it, box] + hs:
+            cv.tag_bind(x, "<B1-Motion>", self.mo_motion); cv.tag_bind(x, "<ButtonRelease-1>", self.mo_release)
+        self._mo_it = dict(img=it, handles=hs, box=box); return self._mo_it
+
+    def mo_hide(self):
+        I = getattr(self, "_mo_it", None)
+        if I:
+            for x in [I["img"], I["box"]] + I["handles"]: self.cv.itemconfig(x, state="hidden")
+        self._mo_last = None
+
+    def mo_rect(self):
+        P = self.mo_target(); bb = self.cv.bbox(P.item)
+        if not bb or self.cv.itemcget(P.item, "state") == "hidden" or not P.frames: return None
+        return bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]
+
+    def mo_tick(self):
+        if not self.mo_on.get(): return
+        r = self.cur(); e = self.mo_entry(r) if r is not None else None; R = self.mo_rect()
+        if e is None or R is None or not self.mo_imgs(): self.mo_hide(); return
+        fnum = self.mo_cur_fnum(); tmp = getattr(self, "_mo_tmp", None)
+        X, Y, S, rot = tmp if tmp else self.mo_vals(e, fnum)
+        shape = int(time.perf_counter() / 0.18) % len(self._mo_src)
+        key = (R, X, Y, S, rot, shape, self.mo_target() is self.bigP)
+        if key == getattr(self, "_mo_last", None): return
+        self._mo_last = key; I = self.mo_items(); x0, y0, W, H = R
+        side = max(2, int(round(S * H))); cx, cy = x0 + X * W, y0 + Y * H
+        ck = (shape, side, round(rot, 1)); cache = self.__dict__.setdefault("_mo_cache", {})
+        if ck not in cache:
+            im = self._mo_src[shape].resize((side, side), Image.NEAREST)
+            if abs(rot) > 0.05: im = im.rotate(-rot, resample=Image.NEAREST, expand=True)
+            if len(cache) > 64: cache.clear()
+            cache[ck] = ImageTk.PhotoImage(im)
+        self.cv.itemconfig(I["img"], image=cache[ck], state="normal"); self.cv.coords(I["img"], cx, cy)
+        sel = getattr(self, "_mo_sel", False); hs = 4
+        self.cv.coords(I["box"], cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2)
+        self.cv.itemconfig(I["box"], state="normal" if sel else "hidden")
+        for h, (sx, sy) in zip(I["handles"], self.PF_CORNERS):
+            hx, hy = cx + sx * side / 2, cy + sy * side / 2
+            self.cv.coords(h, hx - hs, hy - hs, hx + hs, hy + hs); self.cv.itemconfig(h, state="normal")
+        for x in [I["img"], I["box"]] + I["handles"]: self.cv.tag_raise(x)
+
+    def mo_press(self, e, mode):
+        r = self.cur(); en = self.mo_entry(r) if r is not None else None
+        if en is None: return
+        self._pf_click = True; self._mo_sel = True; self._pf_sel = False; self.cv.focus_set()
+        if not getattr(self, "_pf_keys", False): self._pf_keys = True; self.pf_bind_keys()
+        self._mo_drag = dict(mode=mode, x=e.x, y=e.y, v=self.mo_vals(en, self.mo_cur_fnum() if self.mo_pf.get() else None))
+        self._mo_last = None
+
+    def mo_motion(self, e):
+        d = getattr(self, "_mo_drag", None); R = self.mo_rect()
+        if not d or R is None: return
+        _, _, W, H = R; X, Y, S, rot = d["v"]; dx, dy = e.x - d["x"], e.y - d["y"]
+        if d["mode"] == "move": X, Y = X + dx / W, Y + dy / H
+        else:
+            sx, sy = d["mode"]; side0 = S * H; side = max(2.0, side0 + max(sx * dx, sy * dy))
+            X, Y, S = X + sx * (side - side0) / 2 / W, Y + sy * (side - side0) / 2 / H, side / H
+        self._mo_tmp = (X, Y, S, rot)
+        self.say(f"Mouth: X {X:.3f}, Y {Y:.3f}, Size {S:.3f} (release to set)")
+
+    def mo_release(self, e):
+        d = getattr(self, "_mo_drag", None); self._mo_drag = None; t = getattr(self, "_mo_tmp", None); self._mo_tmp = None
+        if d and t: self.mo_set_vals(*t)
+
+    def mo_key_press(self, e, dx=0, dy=0, ds=0, dr=0):
+        if not (getattr(self, "_mo_sel", False) and self.mo_on.get()): return None
+        r = self.cur(); en = self.mo_entry(r) if r is not None else None; R = self.mo_rect()
+        if en is None or R is None: return None
+        step = 10 if (e.state & 0x1) else 1; _, _, W, H = R
+        X, Y, S, rot = self.mo_vals(en, self.mo_cur_fnum() if self.mo_pf.get() else None)
+        self.mo_set_vals(X + dx * step / W, Y + dy * step / H, S + ds * step * 2 / H, rot + dr * step * (1 if step == 1 else 1.5))
+        return "break"
 
     def pf_slide_of(self, r, part):
         """(SlideIn, SlideDelay) of a part; a top-level SlideIn (older files) counts for both parts."""
@@ -3043,7 +3327,7 @@ class Editor:
         return nr
 
     FLAGS = ("Any record", "Has lower portrait", "No lower portrait", "Has portrait spots", "No portrait spots",
-             "Has Down tags", "Lower portrait, no tags", "Missing portrait files", "Missing sprite files", "Unsaved file")
+             "Has Down tags", "Lower portrait, no tags", "Has mouth overlay", "No mouth overlay", "Missing portrait files", "Missing sprite files", "Unsaved file")
 
     def flag_match(self, r, flag, fi=None):
         if flag == self.FLAGS[0]: return True
@@ -3054,6 +3338,8 @@ class Editor:
             return isinstance(r.get("PortraitFocus"), dict) == (flag == "Has portrait spots")
         if flag == "Has Down tags": return bool(r.get("PortraitTags"))
         if flag == "Lower portrait, no tags": return self.has_low(fp) and not r.get("PortraitTags")
+        if flag in ("Has mouth overlay", "No mouth overlay"):
+            return bool(r.get("MouthOverlay")) == (flag == "Has mouth overlay")
         if flag == "Missing portrait files":
             if not isinstance(fp, int) or fp < 0: return False
             try: return not any(self.res.ix.frames(f"{cif}_{fp}") for cif in D.CIF_CANDIDATES)
@@ -4008,6 +4294,9 @@ class Editor:
     def draw_pfocus(self):
         I = self.pf_items(); r = self.cur(); R = self.pf_rect()
         self.pf_slide_show(r); self.lt_show()
+        if self.mo_on.get() and (r is None or (id(r), self.low.get(), self.mood.get()) != getattr(self, "_mo_ctx", None)):
+            self._mo_ctx = (id(r), self.low.get(), self.mood.get()) if r is not None else None
+            self.mo_unfreeze(); self.mo_sync()
         self.pf_angle_show(); self.pf_anchor_show(); self.pf_view_show()
         if not self.pf_on.get() or r is None or R is None:
             self.cv.itemconfig("pfocus", state="hidden"); return
@@ -4120,6 +4409,7 @@ class Editor:
 
     def pf_key(self, e, dx=0, dy=0, ds=0):
         """Arrow keys / + - on the selected spot (click it first). Returns "break" so record stepping does not also run."""
+        if getattr(self, "_mo_sel", False) and self.mo_on.get(): return self.mo_key_press(e, dx, dy, ds)
         if not (getattr(self, "_pf_sel", False) and self.pf_on.get()): return None
         r = self.cur(); R = self.pf_rect()
         if r is None or R is None: return None
@@ -4139,8 +4429,12 @@ class Editor:
             for mod in ("", "Shift-"):
                 c.bind(f"<{mod}{k}>", lambda e, ds=ds: self.pf_key(e, ds=ds), add="+")
         # a click anywhere else on the scene deselects the spot (item bindings run first and mark their own click)
+        for k, dr in (("bracketleft", -1), ("bracketright", 1)):
+            for mod in ("", "Shift-"):
+                c.bind(f"<{mod}{k}>", lambda e, dr=dr: self.mo_key_press(e, dr=dr), add="+")
         def click(e):
             if getattr(self, "_pf_click", False): self._pf_click = False; return
+            if getattr(self, "_mo_sel", False): self._mo_sel = False; self._mo_last = None
             if getattr(self, "_pf_sel", False): self._pf_sel = False; self.draw_pfocus()
         c.bind("<Button-1>", click, add="+")
 
@@ -4231,6 +4525,7 @@ class Editor:
             if self.cv.itemcget(self.views["repl"]["flat"].item, "state") != "hidden":
                 for v in self.views.values(): v["flat"].draw(); v["portrait"].draw()
                 if self.ss_on.get(): self.ss_frame_tick()
+                self.mo_tick()
         except Exception:
             pass
         self.cv.after(20, self.tick)
