@@ -1225,12 +1225,32 @@ class Editor:
         else: self._mo_row.grid_remove(); self.mo_pf.set(False); self.mo_unfreeze(); self._pf_view_txt = None
         self._lt_vis = None; self.lt_show(); self.pf_view_show(); self.mo_sync(); self.cv.after_idle(self.repaint)
 
+    def mo_peers(self, r):
+        """(file index, record) of every editable record sharing r's FlatPortrait; the game keys MouthOverlay by portrait."""
+        fp = r.get("FlatPortrait")
+        if isinstance(fp, int) and fp >= 0:
+            key = lambda x: x.get("FlatPortrait") == fp
+        else:
+            sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), fp)
+            key = lambda x: (x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord"), x.get("FlatPortrait")) == sig
+        hits = [(i, x) for i, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch")
+                for x in f.records if key(x)]
+        if not any(x is r for _, x in hits): hits.append((self.fi, r))
+        return hits
+
     def mo_sync(self):
         """Refresh the row (tick box, frame label) for the shown portrait; called when the record or variant changes."""
         r = self.cur()
         if not self.mo_on.get() or r is None:
             self.mo_hide(); return
         e = self.mo_entry(r); self.mo_has.set(e is not None)
+        if (id(r), r.get("FlatPortrait")) != getattr(self, "_mo_warned", None):
+            self._mo_warned = (id(r), r.get("FlatPortrait"))
+            mine = json.dumps(r.get("MouthOverlay"), sort_keys=True)
+            odd = [x for _, x in self.mo_peers(r) if json.dumps(x.get("MouthOverlay"), sort_keys=True) != mine]
+            if odd:
+                self.say(f"Warning: {len(odd)} other record(s) with portrait {r.get('FlatPortrait')} have a different mouth "
+                         "placement; the game uses one per portrait. Any change here is copied to all of them.")
         order, paths = self.mo_files(); self._mo_order, self._mo_paths = order, paths
         if self.mo_pf.get():
             if not paths: self.mo_pf.set(False); self.mo_unfreeze()
@@ -1277,16 +1297,13 @@ class Editor:
         return order[i] if i < len(order) else None
 
     def mo_write(self, fn, msg=None):
-        """fn(dict MouthOverlay-copy, part, mood) changes it; written to every record with the same sprite + portrait."""
+        """fn(dict MouthOverlay-copy, part, mood) changes it; written to every record with the same FlatPortrait (the game reads it per portrait)."""
         r = self.cur()
         if r is None: return
         mo = json.loads(json.dumps(r.get("MouthOverlay"))) if isinstance(r.get("MouthOverlay"), dict) else {}
         part, mood = self.mo_key(); fn(mo, part, mood)
         for k in [k for k, v in mo.items() if not v]: mo.pop(k)
-        sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait"))
-        hits = [(i, x) for i, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch") for x in f.records
-                if (x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord"), x.get("FlatPortrait")) == sig]
-        if not any(x is r for _, x in hits): hits.append((self.fi, r))
+        hits = self.mo_peers(r)
         self.snap(tag="mouth", fi=sorted({i for i, _ in hits}))
         for i, x in hits:
             if mo: N.set_field(x, "MouthOverlay", json.loads(json.dumps(mo)))
@@ -1298,7 +1315,7 @@ class Editor:
             self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
         except Exception: pass
         self._mo_last = None
-        if msg: self.say(msg + (f" (also on {len(hits) - 1} other record(s) with the same sprite + portrait)" if len(hits) > 1 else "") + ". Save to keep it.")
+        if msg: self.say(msg + (f" (also on {len(hits) - 1} other record(s) with the same portrait)" if len(hits) > 1 else "") + ". Save to keep it.")
 
     def mo_has_set(self):
         part, mood = self.mo_key(); on = self.mo_has.get()
@@ -3327,7 +3344,7 @@ class Editor:
         return nr
 
     FLAGS = ("Any record", "Has lower portrait", "No lower portrait", "Has portrait spots", "No portrait spots",
-             "Has Down tags", "Lower portrait, no tags", "Has mouth overlay", "No mouth overlay", "Missing portrait files", "Missing sprite files", "Unsaved file")
+             "Has Down tags", "Lower portrait, no tags", "Has mouth overlay", "No mouth overlay", "Mouth differs per portrait", "Missing portrait files", "Missing sprite files", "Unsaved file")
 
     def flag_match(self, r, flag, fi=None):
         if flag == self.FLAGS[0]: return True
@@ -3338,6 +3355,12 @@ class Editor:
             return isinstance(r.get("PortraitFocus"), dict) == (flag == "Has portrait spots")
         if flag == "Has Down tags": return bool(r.get("PortraitTags"))
         if flag == "Lower portrait, no tags": return self.has_low(fp) and not r.get("PortraitTags")
+        if flag == "Mouth differs per portrait":
+            fpv = r.get("FlatPortrait")
+            if not isinstance(fpv, int) or fpv < 0: return False
+            mine = json.dumps(r.get("MouthOverlay"), sort_keys=True)
+            return any(json.dumps(x.get("MouthOverlay"), sort_keys=True) != mine for f in self.files
+                       if getattr(f, "source", None) in (None, "Patch") for x in f.records if x.get("FlatPortrait") == fpv)
         if flag in ("Has mouth overlay", "No mouth overlay"):
             return bool(r.get("MouthOverlay")) == (flag == "Has mouth overlay")
         if flag == "Missing portrait files":
