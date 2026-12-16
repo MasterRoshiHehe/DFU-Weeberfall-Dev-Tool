@@ -865,6 +865,19 @@ class Editor:
         Tip(sc_, lambda e: "View Side: how far the player circles around the NPC, 0-180 degrees (90 = facing it from the side, "
                            "180 = from behind). Saved as PortraitFocus.<part>.ViewAngle.")
         vr.grid_remove()
+        lt = tk.Frame(tg, bg=PANEL); lt.grid(row=5, column=0, columnspan=2, sticky="w", pady=(2, 0)); self._lt_row = lt
+        lt1 = lt; lt2 = lt
+        self.lt_vars = {}
+        for k_ in self.LT_SHOW:
+            v_ = tk.BooleanVar(value=False); self.lt_vars[k_] = v_
+            c_ = OCheck(lt1, k_, v_, command=self.lt_set); c_.pack(side="left", padx=(0, 6))
+        self.lt_cloth_btn = btn(lt2, "Clothing?", self.lt_cloth_cycle); self.lt_cloth_btn.pack(side="left", padx=(2, 0))
+        Tip(lt, lambda e: f"{self.LT_MOODS.get(self.mood.get(), 'Neutral')} Down portrait tags, per expression (the Neutral/Happy/Angry picked above): which body part "
+                          "the portrait shows and whether she is clothed, not clothed, or covering (not clothed but covering "
+                          "with her arms). For custom voicelines in the dialogue mod. Saved as PortraitTags in the record "
+                          "and every record with the same sprite + portrait.")
+        Tip(self.lt_cloth_btn, lambda e: "Clothing state of this Down expression: Clothing? (not set) / Clothed / Not clothed / Covering. Click to cycle.")
+        lt.grid_remove()
         sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
@@ -1048,6 +1061,71 @@ class Editor:
             if self.pf_vang.get() != a: self.pf_vang.set(a)
         else:
             self._pf_side_row.grid_remove()
+
+    LT_SHOW = ("Breasts", "Butt", "Crotch")
+    LT_CLOTH = ("", "Clothed", "Not clothed", "Covering")
+    LT_MOODS = {"": "Neutral", "_Hap": "Happy", "_Ang": "Angry"}
+
+    def lt_get(self, r):
+        """(shown parts, clothing) of the current Down expression from PortraitTags."""
+        t = r.get("PortraitTags") if isinstance(r.get("PortraitTags"), dict) else {}
+        e = t.get(self.LT_MOODS.get(self.mood.get(), "Neutral"))
+        e = e if isinstance(e, dict) else {}
+        show = [x for x in (e.get("Show") or []) if x in self.LT_SHOW] if isinstance(e.get("Show"), list) else []
+        cl = e.get("Clothing") if e.get("Clothing") in self.LT_CLOTH else ""
+        return show, cl
+
+    def lt_show(self):
+        r = self.cur()
+        on = r is not None and self.low.get() and self.has_low(r.get("FlatPortrait"))
+        if on != getattr(self, "_lt_vis", None):
+            self._lt_vis = on; (self._lt_row.grid if on else self._lt_row.grid_remove)(); self.cv.after_idle(self.repaint)
+        if not on: return
+        show, cl = self.lt_get(r)
+        for k, v in self.lt_vars.items():
+            if v.get() != (k in show): v.set(k in show)
+        t = cl or "Clothing?"
+        if getattr(self, "_lt_txt", None) != t:
+            self._lt_txt = t
+            try:
+                img, w, h = btn_face(t, False, 12); self.lt_cloth_btn.config(image=img, width=w, height=h)
+            except Exception: self.lt_cloth_btn.config(text=t)
+
+    def lt_set(self, cloth=None):
+        r = self.cur()
+        if r is None or not self.low.get(): return
+        show, cl = self.lt_get(r)
+        if cloth is not None: cl = cloth
+        show = [k for k in self.LT_SHOW if self.lt_vars[k].get()]
+        tags = json.loads(json.dumps(r.get("PortraitTags"))) if isinstance(r.get("PortraitTags"), dict) else {}
+        mood = self.LT_MOODS.get(self.mood.get(), "Neutral"); e = {}
+        if show: e["Show"] = show
+        if cl: e["Clothing"] = cl
+        if e: tags[mood] = e
+        else: tags.pop(mood, None)
+        sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait"))
+        hits = [(i, x) for i, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch") for x in f.records
+                if (x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord"), x.get("FlatPortrait")) == sig]
+        if not any(x is r for _, x in hits): hits.append((self.fi, r))
+        self.snap(fi=sorted({i for i, _ in hits}))
+        for i, x in hits:
+            if tags: N.set_field(x, "PortraitTags", json.loads(json.dumps(tags)))
+            else: x.pop("PortraitTags", None)
+            self.files[i].dirty = True
+        self.fill_files()
+        try:
+            extra = {k: v for k, v in r.items() if k not in SPEC_KEYS}
+            self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
+        except Exception: pass
+        self.lt_show()
+        self.say(f"Down {mood} tags: {', '.join(show) or 'no part'}; {cl or 'clothing not set'}"
+                 + (f" (also on {len(hits) - 1} other record(s) with the same sprite + portrait)" if len(hits) > 1 else "") + ". Save to keep it.")
+
+    def lt_cloth_cycle(self):
+        r = self.cur()
+        if r is None or not self.low.get(): return
+        _, cl = self.lt_get(r)
+        self.lt_set(cloth=self.LT_CLOTH[(self.LT_CLOTH.index(cl) + 1) % len(self.LT_CLOTH)])
 
     def pf_slide_of(self, r, part):
         """(SlideIn, SlideDelay) of a part; a top-level SlideIn (older files) counts for both parts."""
@@ -3880,7 +3958,7 @@ class Editor:
 
     def draw_pfocus(self):
         I = self.pf_items(); r = self.cur(); R = self.pf_rect()
-        self.pf_slide_show(r)
+        self.pf_slide_show(r); self.lt_show()
         self.pf_angle_show(); self.pf_anchor_show(); self.pf_view_show()
         if not self.pf_on.get() or r is None or R is None:
             self.cv.itemconfig("pfocus", state="hidden"); return

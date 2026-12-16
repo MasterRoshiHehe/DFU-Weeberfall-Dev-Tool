@@ -56,3 +56,18 @@ looks up the class's own fields, so unknown keys are skipped (the same is why `R
 
 Finding the record for the clicked NPC is up to the reader: the loose `StreamingAssets/FlatReplacements/*.json` files hold it;
 match on the record that NPCFR applied (e.g. its `ReplaceTextureArchive`/`ReplaceTextureRecord`, or `FlatPortrait`).
+
+## PortraitTags (lower portrait tags, for voicelines)
+A separate extra key on the same record, written by the editor when a Down (DynamicPortraits `_Low`) portrait is shown:
+
+```json
+"PortraitTags": {
+    "Neutral": { "Show": ["Breasts"], "Clothing": "Not clothed" },
+    "Happy":   { "Show": ["Butt", "Crotch"], "Clothing": "Clothed" }
+}
+```
+
+Keys are the lower portrait's expression: `Neutral` (`_Low`), `Happy` (`_Low_Hap`), `Angry` (`_Low_Ang`); a missing expression = untagged.
+`Show`: any of `Breasts`, `Butt`, `Crotch` (what the portrait shows; several allowed). `Clothing`: `Clothed`, `Not clothed`
+or `Covering` (not clothed but covering with the arms); missing = not set. Copied to every record with the same sprite + portrait.
+Old JSONs without the key keep working (no tags).
