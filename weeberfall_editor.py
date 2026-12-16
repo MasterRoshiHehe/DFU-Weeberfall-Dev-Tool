@@ -2283,7 +2283,8 @@ class Editor:
     def build_filter(self, f):
         self.flt = dict(region=tk.StringVar(value=self.ANY_REGION), bt=tk.StringVar(value=self.ANY_BT),
                         fac=tk.StringVar(value=self.ANY_FAC), text=tk.StringVar(), exact=tk.BooleanVar(value=False),
-                        report=tk.BooleanVar(value=False), src=tk.StringVar(value=self.SRC_GAME))
+                        report=tk.BooleanVar(value=False), src=tk.StringVar(value=self.SRC_GAME),
+                        flag=tk.StringVar(value=self.FLAGS[0]))
         box = tk.Frame(f, bg=PANEL); box.pack(fill="x", pady=(6, 0))
         hl = tk.Frame(box, bg=PANEL); hl.grid(row=0, column=0, sticky="w")
         olab(hl, "Filter").pack(side="left")
@@ -2313,8 +2314,13 @@ class Editor:
                                     "Needs a report from Weeberfall Report 2.")
         Tip(cov, lambda e: "List the NPCs that the game report places in interiors (using Source + Region / Building / Faction) "
                            "which no Weeberfall record replaces there, so a patch can cover both vanilla and modded interiors.")
+        self.flt_flag = ttk.Combobox(box, textvariable=self.flt["flag"], values=list(self.FLAGS), height=20,
+                                     style="Stone.TCombobox", width=16, state="readonly")
+        self.flt_flag.grid(row=4, column=0, columnspan=2, sticky="ew", pady=1)
+        Tip(self.flt_flag, lambda e: "Only records with this property (lower portrait, portrait spots, Down tags, missing files...). "
+                                     "Also filters both sprite browsers.")
         box.columnconfigure(0, weight=1); box.columnconfigure(1, weight=1)
-        for k in ("region", "bt", "fac", "text", "src"): self.flt[k].trace_add("write", lambda *a: self.apply_filter_soon())
+        for k in ("region", "bt", "fac", "text", "src", "flag"): self.flt[k].trace_add("write", lambda *a: self.apply_filter_soon())
 
     REPORT_DEFAULT = os.path.join(os.environ.get("USERPROFILE", str(Path.home())), "AppData", "LocalLow", "Daggerfall Workshop",
                                   "Daggerfall Unity", "WeeberfallReport.json")
@@ -3022,10 +3028,33 @@ class Editor:
         if "Replacement" in nr: nr["Replacement"] = N.replacement_label(nr)
         return nr
 
+    FLAGS = ("Any record", "Has lower portrait", "No lower portrait", "Has portrait spots", "No portrait spots",
+             "Has Down tags", "Lower portrait, no tags", "Missing portrait files", "Missing sprite files", "Unsaved file")
+
+    def flag_match(self, r, flag, fi=None):
+        if flag == self.FLAGS[0]: return True
+        fp = r.get("FlatPortrait")
+        if flag in ("Has lower portrait", "No lower portrait"):
+            return self.has_low(fp) == (flag == "Has lower portrait")
+        if flag in ("Has portrait spots", "No portrait spots"):
+            return isinstance(r.get("PortraitFocus"), dict) == (flag == "Has portrait spots")
+        if flag == "Has Down tags": return bool(r.get("PortraitTags"))
+        if flag == "Lower portrait, no tags": return self.has_low(fp) and not r.get("PortraitTags")
+        if flag == "Missing portrait files":
+            if not isinstance(fp, int) or fp < 0: return False
+            try: return not any(self.res.ix.frames(f"{cif}_{fp}") for cif in D.CIF_CANDIDATES)
+            except Exception: return False
+        if flag == "Missing sprite files":
+            k = self.sprite_key(r, "repl")
+            return isinstance(k, tuple) and isinstance(k[0], int) and not self.index.flat_frames(*k)
+        if flag == "Unsaved file": return fi is not None and bool(getattr(self.files[fi], "dirty", False))
+        return True
+
     def filter_active(self):
         F = getattr(self, "flt", None)
         return bool(F) and (F["region"].get() != self.ANY_REGION or F["bt"].get() != self.ANY_BT
                             or F["fac"].get() != self.ANY_FAC or F["text"].get().strip() != ""
+                            or F["flag"].get() != self.FLAGS[0]
                             or (F["report"].get() and bool(getattr(self, "report", None))))
 
     def rec_matches(self, r):
@@ -3042,8 +3071,13 @@ class Editor:
             if (wild and exact) or (not wild and v != want): return False
         t = F["text"].get().strip().lower()
         if t and t not in json.dumps(r, ensure_ascii=False).lower(): return False
+        if F["flag"].get() != self.FLAGS[0] and not self.flag_match(r, F["flag"].get(), self._rm_fi(r)): return False
         if F["report"].get() and getattr(self, "report", None) and not self.report_match(r): return False
         return True
+
+    def _rm_fi(self, r):
+        if self.flt["flag"].get() != "Unsaved file": return None
+        return next((i for i, f in enumerate(self.files) if any(x is r for x in f.records)), None)
 
     def apply_filter_soon(self):
         if getattr(self, "_flt_job", None): self.cv.after_cancel(self._flt_job)
@@ -3068,6 +3102,7 @@ class Editor:
 
     def clear_filter(self):
         F = self.flt; F["region"].set(self.ANY_REGION); F["bt"].set(self.ANY_BT); F["fac"].set(self.ANY_FAC); F["text"].set("")
+        F["flag"].set(self.FLAGS[0])
 
     def select_file(self, i):
         if i not in self.fmap:
