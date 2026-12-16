@@ -92,7 +92,7 @@ how the mod plays them: `src\MouthOverlay\README.md` there.
 
 Parts `Upper`/`Lower`, moods `Neutral` (no suffix), `Happy` (`_Hap`), `Angry` (`_Ang`). An entry present = overlay on for that
 portrait (no fallback between moods). `X`/`Y` = centre as fractions of the portrait image (0 = top/left), `Size` = mouth width
-and height as a fraction of the portrait height, `Rotation` = degrees clockwise (left out at 0). `Frames` (optional, animated
+and height as a fraction of the portrait height, `Rotation` = degrees clockwise, -180 to 180 (negative = counterclockwise; left out at 0). `Frames` (optional, animated
 portraits) is keyed by the file frame number (`-N` in the png name) and overrides the base values for that frame. Keys are
 case-insensitive. The game reads it per `FlatPortrait`, so the editor copies it to every record with that portrait
 (filter "Mouth differs per portrait" finds mismatches).

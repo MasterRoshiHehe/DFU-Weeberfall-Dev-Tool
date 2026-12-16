@@ -922,6 +922,21 @@ class Editor:
         Tip(b1_, lambda e: "Per frame: copy this frame's placement to the next frame and go there (quick for frame ranges).")
         b2_ = btn(mr2, "Use base", self.mo_clear_frame); b2_.pack(side="left", padx=(6, 0))
         Tip(b2_, lambda e: "Per frame: remove this frame's own placement, so it uses the base placement again.")
+        mr3 = tk.Frame(mr, bg=PANEL); mr3.grid(row=3, column=0, columnspan=5, sticky="w", pady=(3, 0))
+        self.mo_rot = tk.DoubleVar(value=0.0); self._mo_shift = False
+        rl_ = btn(mr3, "Roll left", lambda: self.mo_rotate(-1)); rl_.pack(side="left")
+        rs_ = tk.Scale(mr3, from_=-180, to=180, orient="horizontal", variable=self.mo_rot, length=120, showvalue=True,
+                       resolution=1, bg=PANEL, fg=TEXT, troughcolor=BG, highlightthickness=0, bd=0, sliderlength=12,
+                       width=10, font=("Georgia", 8))
+        rs_.pack(side="left", padx=(4, 4)); rs_.bind("<ButtonRelease-1>", lambda e: self.mo_rotate(None))
+        rr_ = btn(mr3, "Roll right", lambda: self.mo_rotate(1)); rr_.pack(side="left")
+        r0_ = btn(mr3, "0", lambda: self.mo_rotate(0)); r0_.pack(side="left", padx=(4, 0))
+        for b_ in (rl_, rr_): b_.bind("<ButtonPress-1>", lambda e: setattr(self, "_mo_shift", bool(e.state & 0x1)), add="+")
+        Tip(rl_, lambda e: "Roll the mouth counterclockwise by 1 degree (Shift+click: 10). Key: [  (Shift = faster).")
+        Tip(rr_, lambda e: "Roll the mouth clockwise by 1 degree (Shift+click: 10). Key: ]  (Shift = faster).")
+        Tip(rs_, lambda e: "Mouth roll in degrees, -180 to 180 (minus = counterclockwise), for skewed smiles and tilted heads. "
+                           "With Per frame ticked it only changes this frame. Saved as Rotation.")
+        Tip(r0_, lambda e: "Reset the roll to 0 (level).")
         # -- Files: portrait files, frames, sounds, where the original comes from
         fp = P["files"]
         r3b = tk.Frame(fp, bg=PANEL); r3b.pack(anchor="w")
@@ -1310,6 +1325,7 @@ class Editor:
         self.mo_flab.config(text=f"frame {self._mo_fnum} of 0-{len(paths) - 1}" if self.mo_pf.get() and paths
                             else f"{len(paths)} frame(s)")
         self._mo_last = None
+        self.mo_rot_show()
 
     def mo_freeze(self):
         """Per frame: show only the chosen file frame on the replacement portrait (and the enlarged one)."""
@@ -1392,7 +1408,24 @@ class Editor:
                 e["Frames"] = dict(sorted(e["Frames"].items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0))
         self.mo_has.set(True)
         self.mo_write(f, f"Mouth {'frame ' + str(fnum) if fnum is not None else 'base'}: X {X:.3f}, Y {Y:.3f}, Size {S:.3f}"
-                      + (f", rotation {R:.0f}" if abs(R) > 0.05 else ""))
+                      + (f", roll {R:+.0f} degrees" if abs(R) > 0.05 else ""))
+        self.mo_rot_show()
+
+    def mo_rotate(self, d):
+        """d = -1/+1: roll by 1 degree (10 with Shift); 0: reset; None: take the slider value."""
+        r = self.cur(); en = self.mo_entry(r) if r is not None else None
+        if en is None: return self.say("Turn the mouth on for this portrait first.")
+        X, Y, S, rot = self.mo_vals(en, getattr(self, "_mo_fnum", 0) if self.mo_pf.get() else None)
+        if d is None: rot = float(self.mo_rot.get())
+        elif d == 0: rot = 0.0
+        else: rot += d * (10 if self._mo_shift else 1)
+        self._mo_shift = False
+        self.mo_set_vals(X, Y, S, rot)
+
+    def mo_rot_show(self):
+        r = self.cur(); en = self.mo_entry(r) if r is not None else None
+        rot = self.mo_vals(en, getattr(self, "_mo_fnum", 0) if self.mo_pf.get() else None)[3] if en is not None else 0.0
+        if abs(self.mo_rot.get() - rot) > 0.01: self.mo_rot.set(round(rot))
 
     def mo_copy_next(self):
         if not self.mo_pf.get(): return self.say("Tick Per frame first.")
