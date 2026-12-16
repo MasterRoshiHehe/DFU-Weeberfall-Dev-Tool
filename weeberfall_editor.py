@@ -481,6 +481,19 @@ class Player:
         self.override = ([f for f in frames if f is not None], [f for f in overlay if f is not None], time.perf_counter(), duration)
         self._last = None; self._comp = {}; self._cache = {}
 
+    zrect = None    # (left, top, w, h) on the canvas: zoomed view (enlarged portrait); only the part inside clip is drawn
+    clip = None
+
+    def fit_rect(self):
+        """(left, top, w, h) where the first frame is drawn unzoomed."""
+        if not self.frames: return None
+        img = self.frames[0]; x, y, bw, bh = self.box
+        s = min(bw / img.width, bh / img.height)
+        if s >= 1: s = max(1, int(s))
+        w, h = max(1, int(img.width * s)), max(1, int(img.height * s))
+        if self.anchor == "s": return (x - w / 2, y - h, w, h)
+        return (x - w / 2, y - h / 2, w, h)
+
     world = None    # (w, h) in-game size; with ppu set, frames are drawn at that size (stretched like a billboard)
     ppu = None
     clip_y = None   # with world: nothing is drawn below this canvas y (the tray) or outside the canvas
@@ -504,6 +517,16 @@ class Player:
                 fx, fy = img.width / w, img.height / h
                 ph = ImageTk.PhotoImage(img.resize((x1 - x0, y1 - y0), Image.NEAREST, box=(x0 * fx, y0 * fy, x1 * fx, y1 * fy)))
             ph._at = (left + x0, top + y0)
+            self._cache[key] = ph
+        if key not in self._cache and self.zrect and self.clip:
+            left, top, W2, H2 = self.zrect; c0, c1, c2, c3 = self.clip
+            x0, y0, x1, y1 = max(left, c0), max(top, c1), min(left + W2, c2), min(top + H2, c3)
+            if x1 - x0 < 1 or y1 - y0 < 1:
+                ph = ImageTk.PhotoImage(Image.new("RGBA", (1, 1), (0, 0, 0, 0))); ph._at = (c0, c1)
+            else:                               # only the visible part is scaled (deep zoom stays cheap)
+                fx, fy = img.width / W2, img.height / H2
+                sb = ((x0 - left) * fx, (y0 - top) * fy, (x1 - left) * fx, (y1 - top) * fy)
+                ph = ImageTk.PhotoImage(img.resize((int(x1 - x0), int(y1 - y0)), Image.NEAREST, box=sb)); ph._at = (int(x0), int(y0))
             self._cache[key] = ph
         if key not in self._cache:
             s = min(bw / img.width, bh / img.height)
@@ -813,8 +836,13 @@ class Editor:
         self.bigP = Player(self.cv, "s"); self.big_lip = self.cv.create_image(0, 0, anchor="nw", state="hidden", tags=("edview", "bigov"))
         self.big_title = CText(self.cv, width=400, fill=TEXT)
         for x in (self.bigP.item, self.bigP.text.it, self.big_title.it): self.cv.addtag_withtag("bigov", x)
-        for x in (self.big_bg, self.bigP.item):
-            self.cv.tag_bind(x, "<Button-1>", lambda e: self.close_big())
+        self.cv.tag_bind(self.big_bg, "<Button-1>", lambda e: self.close_big())
+        it_ = self.bigP.item
+        self.cv.tag_bind(it_, "<ButtonPress-1>", self.big_press); self.cv.tag_bind(it_, "<B1-Motion>", self.big_motion)
+        self.cv.tag_bind(it_, "<ButtonRelease-1>", self.big_release)
+        self.cv.tag_bind(it_, "<ButtonPress-2>", self.big_press); self.cv.tag_bind(it_, "<B2-Motion>", self.big_motion)
+        self.cv.tag_bind(it_, "<ButtonRelease-2>", lambda e: self.big_release(e, close=False))
+        self.cv.tag_bind(it_, "<Button-3>", lambda e: self.big_fit())
         self.cv.tag_bind(self.bigP.item, "<Double-Button-1>", lambda e: self._bigk and self.edit_image(self._bigk, "portrait"))
         self.cv.winfo_toplevel().bind("<Escape>", lambda e: self.close_big() if self._bigk else None, add="+")
         self.var_labels = {t: CText(self.cv, width=120, fill=TEXT) for t in ("Neutral", "Happy", "Angry", "Up", "Down")}
@@ -1513,6 +1541,7 @@ class Editor:
     def mo_rect(self):
         P = self.mo_target(); bb = self.cv.bbox(P.item)
         if not bb or self.cv.itemcget(P.item, "state") == "hidden" or not P.frames: return None
+        if P.zrect: return tuple(int(v) for v in P.zrect)
         return bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]
 
     def mo_tick(self):
@@ -3314,18 +3343,62 @@ class Editor:
             box = (int(x0), int(y0), int(x0 + cw_), int(y0 + ch_))
             self._big_bgimg = ImageTk.PhotoImage(bg.crop(box).resize((int(W), int(Hh)), Image.BICUBIC))
         self.cv.itemconfig(self.big_bg, image=self._big_bgimg or "")
-        self.big_title.config(text=("Original" if k == "orig" else "Replacement") + " portrait  -  click or Esc to close")
+        self.big_title.config(text=("Original" if k == "orig" else "Replacement") + " portrait  -  wheel zoom, drag to pan, "
+                               "right-click fit, click or Esc to close")
         self.big_title.place(cx, 8, "n", W - 20)
         for x in self._big_items(): self.cv.itemconfig(x, state="normal"); self.cv.tag_raise(x)
         for b in self.pod_btns.values(): self.cv.itemconfig(b[1], state="hidden")
+        P.zrect = None; P.clip = (g["lx"], 0, g["rx"], Hh + sink)
         P._cache = {}; P._comp = {}; P._last = None; P.set_box(cx, Hh + sink, side, side)
         self.cv.tag_raise(self.big_lip)
 
     def _big_items(self):
         return [self.big_bg, self.bigP.item, self.bigP.text.it, self.big_title.it, self.big_lip]
 
+    def big_zoom(self, e, d):
+        P = self.bigP; base = P.fit_rect()
+        if base is None: return
+        cur = P.zrect or base; mx, my = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        z = cur[2] / base[2] * (1.2 if d > 0 else 1 / 1.2)
+        if z <= 1.0 + 1e-6: P.zrect = None
+        else:
+            z = min(z, 24.0); f = z * base[2] / cur[2]
+            P.zrect = (mx - (mx - cur[0]) * f, my - (my - cur[1]) * f, base[2] * z, base[3] * z)
+            self.big_clamp()
+        P._cache = {}; P._last = None; P.draw(force=True); self._mo_last = None
+        self.say(f"Portrait zoom {(P.zrect[2] / base[2]) if P.zrect else 1:.1f}x. Wheel to zoom, drag to pan, right-click to fit.")
+
+    def big_clamp(self):
+        """Keep the zoomed portrait covering the view where it can (no panning it out of sight)."""
+        P = self.bigP; l, t, w, h = P.zrect; c0, c1, c2, c3 = P.clip
+        l = min(max(l, c2 - w - (c2 - c0) * 0.25), c0 + (c2 - c0) * 0.25) if w > (c2 - c0) * 0.5 else l
+        t = min(max(t, c3 - h - (c3 - c1) * 0.25), c1 + (c3 - c1) * 0.25) if h > (c3 - c1) * 0.5 else t
+        P.zrect = (l, t, w, h)
+
+    def big_press(self, e):
+        self._bpan = dict(x=e.x, y=e.y, r=self.bigP.zrect, moved=False)
+
+    def big_motion(self, e):
+        p = getattr(self, "_bpan", None)
+        if not p or p["r"] is None: return
+        if not p["moved"] and abs(e.x - p["x"]) < 3 and abs(e.y - p["y"]) < 3: return
+        p["moved"] = True; self.cv.config(cursor="fleur")
+        l, t, w, h = p["r"]; self.bigP.zrect = (l + e.x - p["x"], t + e.y - p["y"], w, h); self.big_clamp()
+        P = self.bigP; P._cache = {}; P._last = None; P.draw(force=True); self._mo_last = None
+
+    def big_release(self, e, close=True):
+        p = getattr(self, "_bpan", None); self._bpan = None
+        if p and p["moved"]: self.cv.config(cursor=""); return
+        if close: self.close_big()
+
+    def big_fit(self):
+        P = self.bigP
+        if P.zrect is None: return
+        P.zrect = None; P._cache = {}; P._last = None; P.draw(force=True); self._mo_last = None
+        self.cv.coords(P.item, P.box[0], P.box[1]); self.say("Portrait zoom 1x.")
+
     def close_big(self):
-        self._bigk = None
+        self._bigk = None; self.bigP.zrect = None
         for x in self._big_items(): self.cv.itemconfig(x, state="hidden")
         if self.cv.itemcget(self.views["repl"]["flat"].item, "state") != "hidden":
             for b in self.pod_btns.values(): self.cv.itemconfig(b[1], state="normal")
@@ -4263,6 +4336,7 @@ class Editor:
         c.bind("<ButtonRelease-2>", release, add="+")
 
     def wheel_zoom(self, e, d):
+        if getattr(self, "_bigk", None) is not None: return self.big_zoom(e, d)
         if self.cv.itemcget(self.views["repl"]["flat"].item, "state") == "hidden": return
         if not self.over_sprites(self.cv.canvasx(e.x), self.cv.canvasy(e.y)): return
         P = self.views["orig"]["flat"]; g = getattr(self, "geo", None); my = self.cv.canvasy(e.y)
