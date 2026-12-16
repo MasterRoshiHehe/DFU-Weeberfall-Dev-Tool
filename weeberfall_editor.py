@@ -819,90 +819,33 @@ class Editor:
         self.var_labels = {t: CText(self.cv, width=120, fill=TEXT) for t in ("Neutral", "Happy", "Angry", "Up", "Down")}
         for t, c in self.var_labels.items(): c.config(text=t)
         self.mid = tk.Frame(self.cv, bg=PANEL); f = skin(self.mid, inner_pad=2)
-        # compact controls (right of the Up/Down x mood grid): sounds, toggles, tools, original source
-        r1 = tk.Frame(f, bg=PANEL); r1.pack(anchor="w")
+        # compact controls (under the Up/Down x mood grid): a tab bar on top, one page per kind of work below it.
+        # Every page sits in one fixed-size box (the size of the largest page), so switching never moves the layout
+        # and nothing grows past the tray.
+        tabs = tk.Frame(f, bg=PANEL); tabs.pack(anchor="w")
+        body = tk.Frame(f, bg=PANEL); body.pack(anchor="w", pady=(4, 0)); self._pg_body = body
+        P = {k: tk.Frame(body, bg=PANEL) for k, _ in self.PAGES}; self._pages = P
+        self.pf_on = tk.BooleanVar(value=False); self.mo_on = tk.BooleanVar(value=False)
+        self.ss_on = tk.BooleanVar(value=False)
+        # -- Preview: play reactions, what the scene shows
+        pv = P["preview"]
+        r1 = tk.Frame(pv, bg=PANEL); r1.pack(anchor="w")
         for t, res in (("Greeting", "_Grt"), ("Win", "_Win"), ("Lose", "_Los")):
             btn(r1, t, lambda r=res: self.trigger(r)).pack(side="left", padx=(0, 3))
         OCheck(r1, "Sound", self.sound).pack(side="left", padx=(6, 0))
-        self.mo_on = tk.BooleanVar(value=False)
-        mo_ = OCheck(r1, "Mouth", self.mo_on, command=self.mo_toggle); mo_.pack(side="left", padx=(6, 0))
-        Tip(mo_, lambda e: "Mouth overlay mode: place the lip-sync mouth (the dialogue mod's talking mouth shapes) on the "
-                           "replacement portrait picked in Up/Down + expression. The shapes play in a loop so you can check "
-                           "they all fit. Drag to move, corner handles to resize, after a click arrow keys nudge (Shift = 10 px), "
-                           "+/- resize, [ ] rotate. Works on the small and the enlarged (+) portrait. Saved as MouthOverlay.")
-        tg = tk.Frame(f, bg=PANEL); tg.pack(anchor="w", pady=(4, 0))
+        tg = tk.Frame(pv, bg=PANEL); tg.pack(anchor="w", pady=(4, 0))
         cc = OCheck(tg, "Censored", self.censored, command=self.toggle_censored); cc.grid(row=0, column=0, sticky="w")
+        Tip(cc, lambda e: "Show the censor patch's version of sprites/portraits where it has one (set its folder under Folders…). "
+                          "Differences in frame count or PNG size between the two versions are flagged as problems.")
         ph_ = OCheck(tg, "Player height", self.show_player, command=lambda: (self.app.cfg.__setitem__("player_h", self.show_player.get()),
                                                                              self.save_cfg_soon(), self.fit_world()))
         ph_.grid(row=0, column=1, sticky="w", padx=(10, 0))
         Tip(ph_, lambda e: "Show arrows at the player's height at the scene edges (DFU: 1.8 units for every race)")
-        self.pf_on = tk.BooleanVar(value=False)
-        pf_ = OCheck(tg, "Portrait spots", self.pf_on, command=self.pf_toggle); pf_.grid(row=1, column=1, sticky="w", padx=(10, 0))
-        Tip(pf_, lambda e: "Show the portrait picked in the Up/Down selector on the replacement sprite (Up = upper, Down = lower). "
-                           "Drag it to move it, drag a corner handle to resize it (stays square); after a click, arrow keys nudge it (Shift = 10 px) and + / - resize it. Saved as PortraitFocus in "
-                           "the record and in every record with the same sprite + portrait; the dialogue mod zooms to that spot (spec: docs/portrait-focus.md).")
-        self.pf_angle_btn = btn(tg, "Angle: None", self.pf_angle_cycle); self.pf_angle_btn.grid(row=2, column=0, sticky="w")
-        Tip(self.pf_angle_btn, lambda e: "Portrait spots: how the dialogue mod handles viewing this portrait from above/below "
-                                         "(per portrait: Up and Down separately). None = as is; Skew = tilt the portrait to match "
-                                         "the sprite's foreshortening; Level = move the camera to the spot's height and look "
-                                         "straight at it during the zoom. Click to cycle.")
-        self.pf_anchor_btn = btn(tg, "Anchor: None", self.pf_anchor_cycle); self.pf_anchor_btn.grid(row=3, column=0, sticky="w")
-        Tip(self.pf_anchor_btn, lambda e: "Portrait spots, per portrait (Up and Down separately), where the dialogue mod pins the "
-                                          "portrait on screen (PortraitFocus.<part>.Anchor). Left/Right (only for portraits with "
-                                          "solid sides): pinned to that screen edge instead of stretched or fitted. Top/Bottom: still "
-                                          "stretched or fitted, but pinned to the top or bottom of the screen. Dynamic: centres the fitted portrait on where "
-                                          "you clicked inside this part's square on the sprite in game; it always stays fully on "
-                                          "screen. No effect with Stretch. DynamicFollow: like Dynamic, then the view follows the mouse cursor. Click to cycle.")
-        self.pf_view_btn = btn(tg, "View: Front", self.pf_view_cycle); self.pf_view_btn.grid(row=3, column=1, sticky="w", padx=(10, 0))
-        Tip(self.pf_view_btn, lambda e: "Portrait spots, per portrait (Up and Down separately): the angle the portrait was drawn "
-                                        "from, so the dialogue mod moves the player's view to match (PortraitFocus.<part>.Viewpoint). "
-                                        "Front = as now. Above = the view looks down at the NPC (no crouch). Below = the player "
-                                        "crouches and tilts the view up slightly. Side = the player circles around the NPC: pick "
-                                        "Left/Right and the angle (0-180, default 90) on the row below. Any view but Front replaces Angle. Click to cycle.")
-        vr = tk.Frame(tg, bg=PANEL); vr.grid(row=4, column=0, columnspan=2, sticky="w"); self._pf_side_row = vr
-        self.pf_side_btn = btn(vr, "Side: Left", self.pf_side_flip); self.pf_side_btn.pack(side="left")
-        Tip(self.pf_side_btn, lambda e: "View Side: which way the player circles around the NPC (the player's left or right). Click to switch.")
-        self.pf_vang = tk.IntVar(value=90)
-        sc_ = tk.Scale(vr, from_=0, to=180, orient="horizontal", variable=self.pf_vang, length=180, showvalue=True,
-                       bg=PANEL, fg=TEXT, troughcolor=BG, highlightthickness=0, bd=0, sliderlength=14, width=10,
-                       font=("Georgia", 8))
-        sc_.pack(side="left", padx=(8, 0)); olab(vr, "deg").pack(side="left", padx=(3, 0))
-        sc_.bind("<ButtonRelease-1>", lambda e: self.pf_side_set())
-        Tip(sc_, lambda e: "View Side: how far the player circles around the NPC, 0-180 degrees (90 = facing it from the side, "
-                           "180 = from behind). Saved as PortraitFocus.<part>.ViewAngle.")
-        vr.grid_remove()
-        lt = tk.Frame(tg, bg=PANEL); lt.grid(row=5, column=0, columnspan=2, sticky="w", pady=(2, 0)); self._lt_row = lt
-        self.lt_vars = {}; self.lt_btns = {}
-        for c_, k_ in enumerate(self.LT_SHOW):
-            v_ = tk.BooleanVar(value=False); self.lt_vars[k_] = v_
-            OCheck(lt, k_, v_, command=self.lt_set).grid(row=0, column=c_, sticky="w", padx=(0, 6))
-            b_ = btn(lt, "Clothing?", lambda k_=k_: self.lt_cloth_cycle(k_)); b_.grid(row=1, column=c_, sticky="w", padx=(0, 6))
-            self.lt_btns[k_] = b_
-            Tip(b_, lambda e, k_=k_: f"Clothing of the {k_.lower()} in this Down expression: Clothing? (not set) / Clothed / "
-                                     "Exposed (clothed but revealing) / Not clothed / Covering (not clothed, covered with the arms). "
-                                     "Click to cycle; setting one also ticks the part.")
-        Tip(lt, lambda e: f"{self.LT_MOODS.get(self.mood.get(), 'Neutral')} Down portrait tags, per expression (the Neutral/Happy/Angry "
-                          "picked above): which body parts the portrait shows, each with its own clothing state. For custom "
-                          "voicelines in the dialogue mod. Saved as PortraitTags in the record and every record with the same "
-                          "sprite + portrait.")
-        lt.grid_remove()
-        sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0)); self._pf_sr = sr
-        mr = tk.Frame(tg, bg=PANEL); mr.grid(row=6, column=0, columnspan=2, sticky="w"); self._mo_row = mr
-        self.mo_has = tk.BooleanVar(value=False)
-        mh_ = OCheck(mr, "On for this portrait", self.mo_has, command=self.mo_has_set); mh_.grid(row=0, column=0, columnspan=3, sticky="w")
-        Tip(mh_, lambda e: "This portrait (Up/Down + expression) gets the talking mouth in the dialogue mod.")
-        self.mo_pf = tk.BooleanVar(value=False)
-        mp_ = OCheck(mr, "Per frame", self.mo_pf, command=self.mo_pf_set); mp_.grid(row=0, column=3, columnspan=3, sticky="w", padx=(10, 0))
-        Tip(mp_, lambda e: "For animated portraits: stop the animation on one frame; moving the mouth then only changes that "
-                           "frame (Frames in the JSON, keyed by the PNG's -N number). Frames you don't set use the base placement.")
-        btn(mr, "<", lambda: self.mo_step(-1)).grid(row=1, column=0, sticky="w")
-        self.mo_flab = olab(mr, "frame -"); self.mo_flab.grid(row=1, column=1, sticky="w", padx=4)
-        btn(mr, ">", lambda: self.mo_step(1)).grid(row=1, column=2, sticky="w")
-        b1_ = btn(mr, "Copy to next", self.mo_copy_next); b1_.grid(row=1, column=3, sticky="w", padx=(8, 0))
-        Tip(b1_, lambda e: "Per frame: copy this frame's placement to the next frame and go there (quick for frame ranges).")
-        b2_ = btn(mr, "Use base", self.mo_clear_frame); b2_.grid(row=1, column=4, sticky="w", padx=(3, 0))
-        Tip(b2_, lambda e: "Per frame: remove this frame's own placement, so it uses the base placement again.")
-        mr.grid_remove()
+        sc = OCheck(tg, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.grid(row=1, column=0, sticky="w")
+        Tip(sc, lambda e: self.ss_tip())
+        # -- Spots: where the dialogue mod zooms, and how it shows the portrait
+        sp = P["spots"]
+        sr = tk.Frame(sp, bg=PANEL); sr.grid(row=0, column=0, columnspan=2, sticky="w"); self._pf_sr = sr
         self.pf_slide = tk.BooleanVar(value=False)
         sl_ = OCheck(sr, "Slide in", self.pf_slide, command=self.pf_slide_set); sl_.pack(side="left")
         Tip(sl_, lambda e: "Portrait spots, per portrait (Up and Down separately): in the dialogue mod this portrait slides up "
@@ -916,21 +859,132 @@ class Editor:
         self._pf_delay_ent = de_
         Tip(de_, lambda e: "Seconds to wait after the talk starts before this portrait slides in (PortraitFocus.<part>.SlideDelay). "
                            "Enter to set. Only used when Slide in is ticked.")
-        self.ss_on = tk.BooleanVar(value=False)
-        sc = OCheck(tg, "Play sprite sound", self.ss_on, command=self.ss_toggle); sc.grid(row=1, column=0, sticky="w")
-        r3b = tk.Frame(f, bg=PANEL); r3b.pack(anchor="w", pady=(4, 0))
+        self.pf_angle_btn = btn(sp, "Angle: None", self.pf_angle_cycle); self.pf_angle_btn.grid(row=1, column=0, sticky="w", pady=(3, 0))
+        Tip(self.pf_angle_btn, lambda e: "Portrait spots: how the dialogue mod handles viewing this portrait from above/below "
+                                         "(per portrait: Up and Down separately). None = as is; Skew = tilt the portrait to match "
+                                         "the sprite's foreshortening; Level = move the camera to the spot's height and look "
+                                         "straight at it during the zoom. Click to cycle.")
+        self.pf_view_btn = btn(sp, "View: Front", self.pf_view_cycle); self.pf_view_btn.grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(3, 0))
+        Tip(self.pf_view_btn, lambda e: "Portrait spots, per portrait (Up and Down separately): the angle the portrait was drawn "
+                                        "from, so the dialogue mod moves the player's view to match (PortraitFocus.<part>.Viewpoint). "
+                                        "Front = as now. Above = the view looks down at the NPC (no crouch). Below = the player "
+                                        "crouches and tilts the view up slightly. Side = the player circles around the NPC: pick "
+                                        "Left/Right and the angle (0-180, default 90) on the row below. Any view but Front replaces Angle. Click to cycle.")
+        self.pf_anchor_btn = btn(sp, "Anchor: None", self.pf_anchor_cycle); self.pf_anchor_btn.grid(row=2, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        Tip(self.pf_anchor_btn, lambda e: "Portrait spots, per portrait (Up and Down separately), where the dialogue mod pins the "
+                                          "portrait on screen (PortraitFocus.<part>.Anchor). Left/Right (only for portraits with "
+                                          "solid sides): pinned to that screen edge instead of stretched or fitted. Top/Bottom: still "
+                                          "stretched or fitted, but pinned to the top or bottom of the screen. Dynamic: centres the fitted portrait on where "
+                                          "you clicked inside this part's square on the sprite in game; it always stays fully on "
+                                          "screen. No effect with Stretch. DynamicFollow: like Dynamic, then the view follows the mouse cursor. Click to cycle.")
+        vr = tk.Frame(sp, bg=PANEL); vr.grid(row=3, column=0, columnspan=2, sticky="w", pady=(3, 0)); self._pf_side_row = vr
+        self.pf_side_btn = btn(vr, "Side: Left", self.pf_side_flip); self.pf_side_btn.pack(side="left")
+        Tip(self.pf_side_btn, lambda e: "View Side: which way the player circles around the NPC (the player's left or right). Click to switch.")
+        self.pf_vang = tk.IntVar(value=90)
+        sc_ = tk.Scale(vr, from_=0, to=180, orient="horizontal", variable=self.pf_vang, length=150, showvalue=True,
+                       bg=PANEL, fg=TEXT, troughcolor=BG, highlightthickness=0, bd=0, sliderlength=14, width=10,
+                       font=("Georgia", 8))
+        sc_.pack(side="left", padx=(8, 0)); olab(vr, "deg").pack(side="left", padx=(3, 0))
+        sc_.bind("<ButtonRelease-1>", lambda e: self.pf_side_set())
+        Tip(sc_, lambda e: "View Side: how far the player circles around the NPC, 0-180 degrees (90 = facing it from the side, "
+                           "180 = from behind). Saved as PortraitFocus.<part>.ViewAngle.")
+        # -- Tags: what a Down portrait shows (for voicelines)
+        tp = P["tags"]
+        self._lt_hint = olab(tp, "Pick a Down portrait above to tag it."); self._lt_hint.pack(anchor="w")
+        lt = tk.Frame(tp, bg=PANEL); lt.pack(anchor="w"); self._lt_row = lt
+        self.lt_vars = {}; self.lt_btns = {}
+        for c_, k_ in enumerate(self.LT_SHOW):
+            v_ = tk.BooleanVar(value=False); self.lt_vars[k_] = v_
+            OCheck(lt, k_, v_, command=self.lt_set).grid(row=0, column=c_, sticky="w", padx=(0, 6))
+            b_ = btn(lt, "Clothing?", lambda k_=k_: self.lt_cloth_cycle(k_)); b_.grid(row=1, column=c_, sticky="w", padx=(0, 6))
+            self.lt_btns[k_] = b_
+            Tip(b_, lambda e, k_=k_: f"Clothing of the {k_.lower()} in this Down expression: Clothing? (not set) / Clothed / "
+                                     "Exposed (clothed but revealing) / Not clothed / Covering (not clothed, covered with the arms). "
+                                     "Click to cycle; setting one also ticks the part.")
+        Tip(lt, lambda e: f"{self.LT_MOODS.get(self.mood.get(), 'Neutral')} Down portrait tags, per expression (the Neutral/Happy/Angry "
+                          "picked above): which body parts the portrait shows, each with its own clothing state. For custom "
+                          "voicelines in the dialogue mod. Saved as PortraitTags in the record and every record with the same "
+                          "sprite + portrait.")
+        # -- Mouth: lip-sync mouth placement on the portrait
+        mr = P["mouth"]; self._mo_row = mr
+        self.mo_has = tk.BooleanVar(value=False)
+        mh_ = OCheck(mr, "On for this portrait", self.mo_has, command=self.mo_has_set); mh_.grid(row=0, column=0, columnspan=3, sticky="w")
+        Tip(mh_, lambda e: "This portrait (Up/Down + expression) gets the talking mouth in the dialogue mod.")
+        self.mo_pf = tk.BooleanVar(value=False)
+        mp_ = OCheck(mr, "Per frame", self.mo_pf, command=self.mo_pf_set); mp_.grid(row=0, column=3, columnspan=2, sticky="w", padx=(10, 0))
+        Tip(mp_, lambda e: "For animated portraits: stop the animation on one frame; moving the mouth then only changes that "
+                           "frame (Frames in the JSON, keyed by the PNG's -N number). Frames you don't set use the base placement.")
+        btn(mr, "<", lambda: self.mo_step(-1)).grid(row=1, column=0, sticky="w", pady=(3, 0))
+        self.mo_flab = olab(mr, "frame -"); self.mo_flab.grid(row=1, column=1, sticky="w", padx=4, pady=(3, 0))
+        btn(mr, ">", lambda: self.mo_step(1)).grid(row=1, column=2, sticky="w", pady=(3, 0))
+        mr2 = tk.Frame(mr, bg=PANEL); mr2.grid(row=2, column=0, columnspan=5, sticky="w", pady=(3, 0))
+        b1_ = btn(mr2, "Copy to next", self.mo_copy_next); b1_.pack(side="left")
+        Tip(b1_, lambda e: "Per frame: copy this frame's placement to the next frame and go there (quick for frame ranges).")
+        b2_ = btn(mr2, "Use base", self.mo_clear_frame); b2_.pack(side="left", padx=(6, 0))
+        Tip(b2_, lambda e: "Per frame: remove this frame's own placement, so it uses the base placement again.")
+        # -- Files: portrait files, frames, sounds, where the original comes from
+        fp = P["files"]
+        r3b = tk.Frame(fp, bg=PANEL); r3b.pack(anchor="w")
         btn(r3b, "Portrait files…", self.coverage_dialog).pack(side="left")
         ff = btn(r3b, "Fill frames", self.fill_frames); ff.pack(side="left", padx=(3, 0))
         Tip(ff, lambda e: "When the censored and uncensored sprite/portrait of this record have different frame counts, "
                           "give the one with fewer frames the missing frames as copies of its own frames (in order).")
-        sb_ = btn(r3b, "Sprite sound…", self.ss_dialog); sb_.pack(side="left", padx=(3, 0))
-        for w_ in (sc, sb_): Tip(w_, lambda e: self.ss_tip())
-        Tip(cc, lambda e: "Show the censor patch's version of sprites/portraits where it has one (set its folder under Folders…). "
-                          "Differences in frame count or PNG size between the two versions are flagged as problems.")
-        r3 = tk.Frame(f, bg=PANEL); r3.pack(anchor="w", pady=(4, 0)); self._orig_row = (r3, r3b)
+        r3c = tk.Frame(fp, bg=PANEL); r3c.pack(anchor="w", pady=(3, 0))
+        sb_ = btn(r3c, "Sprite sound…", self.ss_dialog); sb_.pack(side="left")
+        Tip(sb_, lambda e: self.ss_tip())
+        r3 = tk.Frame(fp, bg=PANEL); r3.pack(anchor="w", pady=(4, 0)); self._orig_row = (r3, r3b)
         olab(r3, "Original from:").pack(side="left")
         self._radio(r3, "Weeberfall", self.orig_src, "weeb")
         self._radio(r3, "arena2", self.orig_src, "vanilla")
+        # tab bar
+        self._tab_btns = {}; self._tab_faces = {}
+        for k, t in self.PAGES:
+            b = btn(tabs, t, lambda k=k: self.show_page(k)); b.pack(side="left", padx=(0, 3)); self._tab_btns[k] = b
+            Tip(b, lambda e, k=k: self.PAGE_TIPS[k])
+            try: self._tab_faces[k] = (btn_face(t, False, 12), btn_face(t, True, 12))
+            except Exception: self._tab_faces[k] = None
+        # fixed box = largest page with every optional row showing
+        mw_, mh_ = 0, 0
+        for k, pg in P.items():
+            pg.grid(row=0, column=0, sticky="nw"); pg.update_idletasks()
+            mw_, mh_ = max(mw_, pg.winfo_reqwidth()), max(mh_, pg.winfo_reqheight()); pg.grid_remove()
+        body.config(width=mw_, height=mh_); body.grid_propagate(False); body.pack_propagate(False)
+        vr.grid_remove(); lt.pack_forget()
+        self._page = None; self.show_page("preview")
+        sp0 = self.app.cfg.get("ed_page")
+        if sp0 in P and sp0 != "preview": self.cv.after(300, lambda: self.show_page(sp0))
+
+    PAGES = (("preview", "Preview"), ("spots", "Spots"), ("tags", "Tags"), ("mouth", "Mouth"), ("files", "Files"))
+    PAGE_TIPS = {
+        "preview": "Play the greeting/win/lose reactions and choose what the scene shows (censored, player height, sprite sound).",
+        "spots": "Portrait spots: shows the portrait picked in Up/Down on the replacement sprite. Drag to move, corner to resize, "
+                 "arrow keys nudge (Shift = 10 px), + / - resize. Per portrait: slide in, angle, view, anchor. Saved as PortraitFocus.",
+        "tags": "Down portrait tags per expression (body parts + clothing) for the dialogue mod's voicelines. Saved as PortraitTags.",
+        "mouth": "Mouth overlay: place the lip-sync mouth on the portrait picked in Up/Down + expression. The shapes play in a loop. "
+                 "Drag to move, corners to resize, arrow keys nudge (Shift = 10 px), + / - resize, [ ] rotate. Saved as MouthOverlay.",
+        "files": "Portrait file list, fill missing frames, sprite sounds, and where the original NPC's art comes from.",
+    }
+
+    def show_page(self, k):
+        """Switch the control page; Spots and Mouth pages also switch the scene into that editing mode."""
+        if k == self._page: return
+        old = self._page; self._page = k
+        for n, pg in self._pages.items():
+            (pg.grid if n == k else pg.grid_remove)()
+        for n, b in self._tab_btns.items():
+            fc = self._tab_faces.get(n)
+            if fc:
+                img, w, h = fc[1 if n == k else 0]; b.config(image=img, width=w, height=h)
+        if (k == "spots") != self.pf_on.get():
+            self.pf_on.set(k == "spots"); self.pf_toggle()
+        if (k == "mouth") != self.mo_on.get():
+            self.mo_on.set(k == "mouth"); self.mo_toggle()
+        if old is not None:
+            self.app.cfg["ed_page"] = k; self.save_cfg_soon()
+        self._lt_vis = None
+        try: self.lt_show(); self.pf_view_show()
+        except Exception: pass
+        self.cv.after_idle(self.repaint)
 
     def pick_variant(self, low, mood):
         if low and self.pf_on.get() and not self.has_low():
@@ -948,7 +1002,7 @@ class Editor:
 
     def pf_angle_cycle(self):
         r = self.cur()
-        if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
+        if r is None or not self.pf_on.get(): return self.say("Open the Spots page first.")
         part = self.pf_part(); a = self.pf_angle(r, part)
         if self.pf_view(r, part) != "Front":
             return self.say("Angle has no effect while View is not Front (the view setting decides the camera).")
@@ -997,7 +1051,7 @@ class Editor:
 
     def pf_anchor_cycle(self):
         r = self.cur()
-        if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
+        if r is None or not self.pf_on.get(): return self.say("Open the Spots page first.")
         part = self.pf_part()
         opts = self.PF_ANCHORS if self.pf_solid(r.get("FlatPortrait"), part) else ("None", "Top", "Bottom", "Dynamic", "DynamicFollow")
         a = self.pf_anchor(r, part); i = opts.index(a) if a in opts else 0
@@ -1028,7 +1082,7 @@ class Editor:
 
     def pf_view_cycle(self):
         r = self.cur()
-        if r is None or not self.pf_on.get(): return self.say("Tick Portrait spots first.")
+        if r is None or not self.pf_on.get(): return self.say("Open the Spots page first.")
         part = self.pf_part(); v = self.pf_view(r, part)
         cur = "Side" if v in ("Left", "Right") else v
         nxt = self.PF_VIEW_CYCLE[(self.PF_VIEW_CYCLE.index(cur) + 1) % len(self.PF_VIEW_CYCLE)]
@@ -1073,7 +1127,7 @@ class Editor:
             except Exception: self.pf_view_btn.config(text=t)
         if side != getattr(self, "_pf_side_vis", False):
             self._pf_side_vis = side; self.cv.after_idle(self.repaint)
-        if side and not self.mo_on.get():
+        if side:
             self._pf_side_row.grid()
             st = f"Side: {v}"
             if getattr(self, "_pf_side_txt", None) != st:
@@ -1107,12 +1161,12 @@ class Editor:
 
     def lt_show(self):
         r = self.cur()
-        on = r is not None and self.low.get() and self.has_low(r.get("FlatPortrait")) and not self.mo_on.get()
+        on = r is not None and self.low.get() and self.has_low(r.get("FlatPortrait"))
         if on != getattr(self, "_lt_vis", None):
-            self._lt_vis = on; (self._lt_row.grid if on else self._lt_row.grid_remove)(); self.cv.after_idle(self.repaint)
-            r3, r3b = self._orig_row          # no room for both: "Original from" hides while the Down tags show
-            if on: r3.pack_forget()
-            else: r3.pack(anchor="w", pady=(4, 0), after=r3b)
+            self._lt_vis = on
+            if on: self._lt_hint.pack_forget(); self._lt_row.pack(anchor="w")
+            else: self._lt_row.pack_forget(); self._lt_hint.pack(anchor="w")
+            self.cv.after_idle(self.repaint)
         if not on: return
         parts = self.lt_get(r); txt = self.__dict__.setdefault("_lt_txts", {})
         for k, v in self.lt_vars.items():
@@ -1219,10 +1273,7 @@ class Editor:
 
     def mo_toggle(self):
         on = self.mo_on.get()
-        for w in (self.pf_angle_btn, self._pf_sr, self.pf_anchor_btn, self.pf_view_btn):
-            (w.grid_remove if on else w.grid)()
-        if on: self._pf_side_row.grid_remove(); self._mo_row.grid()
-        else: self._mo_row.grid_remove(); self.mo_pf.set(False); self.mo_unfreeze(); self._pf_view_txt = None
+        if not on: self.mo_pf.set(False); self.mo_unfreeze()
         self._lt_vis = None; self.lt_show(); self.pf_view_show(); self.mo_sync(); self.cv.after_idle(self.repaint)
 
     def mo_peers(self, r):
@@ -1601,9 +1652,16 @@ class Editor:
         vt = int(max(36, min(64, H * 0.065)))                           # variant box size
         gw, gh = 44 + 3 * (vt + 22), 18 + 2 * (vt + 4)                  # grid incl. labels
         center_w, center_h = max(cw, gw), gh + 6 + ch                   # grid above the compact controls
-        ps = int(max(90, min(220, H * 0.2, (mw - center_w - 40) / 2 - 40)))    # portrait size; frame = ps + 36
-        fs = ps + 36
-        th_ = int(max(fs + 30, center_h + 8) + 40); ttop = H - th_
+        # narrow window: the controls get their own full-width row under the portraits instead of squeezing between them
+        narrow = (mw - center_w - 40) / 2 - 40 < 80
+        if narrow:
+            ps = int(max(36, min(220, H * 0.2, (mw - gw - 40) / 2 - 40))); fs = ps + 36
+            th_ = int(max(fs + 34, gh + 8) + 6 + ch + 46)
+        else:
+            ps = int(max(90, min(220, H * 0.2, (mw - center_w - 40) / 2 - 40)))    # portrait size; frame = ps + 36
+            fs = ps + 36
+            th_ = int(max(fs + 30, center_h + 8) + 40)
+        ttop = H - th_
         tray = art.get("tray")
         ratio = (plat.height / plat.width) if plat else 0.58
         pwid = int(min(mw / 2 * 0.86, H * 0.22 / ratio)); ph = int(pwid * ratio)
@@ -1611,7 +1669,7 @@ class Editor:
         cx = {"orig": lx + mw / 4, "repl": lx + mw * 3 / 4}
         if tray is not None:      # tray in front of the platform steps
             bg.alpha_composite(self.nine(tray, mw + 40, th_, 22, 21, 21, 21), (lx - 20, ttop))
-        self._tray = dict(ps=ps, vt=vt, fs=fs, th=th_, gw=gw, gh=gh, ch=ch)
+        self._tray = dict(ps=ps, vt=vt, fs=fs, th=th_, gw=gw, gh=gh, ch=ch, narrow=narrow)
         # feet go a bit lower on the podium than its stand point: about 2 cm on screen, at most 45% of the podium
         try: down = self.cv.winfo_fpixels("2c")
         except Exception: down = 75
@@ -1667,7 +1725,8 @@ class Editor:
         self.cv.coords(self.wins[self.right], rx, 0); self.cv.itemconfig(self.wins[self.right], width=W - rx, height=H)
         T = self._tray; ps, vt, fs, th, gw, gh, ch = T["ps"], T["vt"], T["fs"], T["th"], T["gw"], T["gh"], T["ch"]
         mx = (g["lx"] + g["rx"]) / 2; top_in = g["ttop"] + 22; bot_in = g["ttop"] + th - 20
-        cy = (top_in + bot_in) / 2 - 8
+        narrow = T.get("narrow")
+        cy = top_in + 4 + fs / 2 if narrow else (top_in + bot_in) / 2 - 8
         if getattr(self, "_pf_size", None) != fs:
             self._pf_size = fs
             try:
@@ -1691,7 +1750,8 @@ class Editor:
             bx, by = px_ + fs / 2 - 13, cy - fs / 2 + 13                # enlarge button in the frame's top-right corner
             self.cv.coords(self.big_btns[k][0], bx - 9, by - 9, bx + 9, by + 9); self.cv.coords(self.big_btns[k][1], bx, by)
         # replacement's Up/Down x mood grid, labelled, centred above the controls; the pair is centred in the tray
-        gx0 = mx - gw / 2 + 22; gy0 = max(top_in + 18, cy - (gh + 6 + ch) / 2 + 16)
+        gx0 = mx - gw / 2 + 22
+        gy0 = (max(top_in + 18, cy - gh / 2 + 16) if narrow else max(top_in + 18, cy - (gh + 6 + ch) / 2 + 16))
         cwid = vt + 22
         for i, t in enumerate(("Neutral", "Happy", "Angry")):
             self.var_labels[t].place(gx0 + i * cwid + cwid / 2, gy0 - 16, "n", cwid + 10)
@@ -1701,7 +1761,8 @@ class Editor:
             row, col = divmod(i, 3)
             x0 = gx0 + col * cwid + 11; y0 = gy0 + row * (vt + 4)
             self.cv.coords(v["bg"], x0, y0, x0 + vt, y0 + vt); self.cv.coords(v["im"], x0 + vt / 2, y0 + vt / 2)
-        self.cv.coords(self.wins[self.mid], mx, gy0 + gh - 16 + 6); self.cv.itemconfig(self.wins[self.mid], anchor="n")
+        my = max(gy0 + gh - 10, cy + fs / 2 + 34) if narrow else gy0 + gh - 16 + 6
+        self.cv.coords(self.wins[self.mid], mx, my); self.cv.itemconfig(self.wins[self.mid], anchor="n")
         self.fit_world()
         self.draw_variants()
         self.repaint()
