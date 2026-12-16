@@ -54,13 +54,30 @@ class NpcFile:
             try: data, self.fixes = lenient_parse(text)
             except Exception: data = []
         self.records = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+        self.orig = _record_spans(text)     # [(record, its text as written)] for unchanged records
+
 
     def to_text(self):
-        parts = []
+        """Records that did not change keep their text exactly as written in the file; changed/new records are written
+        with the file's indentation, nested values (PortraitFocus, PortraitTags...) spread over indented lines."""
+        parts = []; hits = []; unit = self.key_indent[len(self.obj_indent):] if self.key_indent.startswith(self.obj_indent) else "\t"
+        unit = unit or "\t"; used = set()
         for r in self.records:
-            body = ",\n".join(f'{self.key_indent}"{k}": {json.dumps(v, ensure_ascii=False)}' for k, v in r.items())
+            hit = next((i for i, (o, _, _) in enumerate(getattr(self, "orig", [])) if i not in used and o is not None and o == r), None)
+            hits.append(hit)
+            if hit is not None:
+                used.add(hit); parts.append(self.orig[hit][1]); continue
+            body = ",\n".join(f'{self.key_indent}"{k}": {pretty(v, self.key_indent, unit)}' for k, v in r.items())
             parts.append(f"{self.obj_indent}{{\n" + body + f"\n{self.obj_indent}}}")
-        text = "[\n" + ",\n".join(parts) + "\n]\n"
+        h_ = hits[0] if hits else None
+        text = "[" + (self.orig[0][2] if h_ == 0 and self.orig[0][2] is not None else "\n")
+        for n, p in enumerate(parts):
+            if n:
+                h0, h1 = hits[n - 1], hits[n]
+                sep = self.orig[h1][2] if h0 is not None and h1 is not None and h1 == h0 + 1 else None
+                text += sep if sep is not None else ",\n"
+            text += p
+        text = text + "\n]\n" if parts else "[\n]\n"
         return text.replace("\n", "\r\n") if self.crlf else text
 
     def save(self):
@@ -70,6 +87,62 @@ class NpcFile:
         tmp = self.path.with_suffix(".tmp"); tmp.write_bytes(text.encode("utf-8")); tmp.replace(self.path)
         self.error = None; self.fixes = []; self.dirty = False
         return []
+
+
+def pretty(v, ind, unit):
+    """JSON for a value inside a record: scalars and lists of scalars on one line (like "Regions": [-1]), small
+    flat objects on one line, anything bigger over indented lines."""
+    d = lambda x: json.dumps(x, ensure_ascii=False)
+    flat = lambda x: not isinstance(x, (dict, list))
+    if isinstance(v, dict) and v:
+        if all(flat(x) for x in v.values()):
+            one = "{ " + ", ".join(f"{d(k)}: {d(x)}" for k, x in v.items()) + " }"
+            if len(one) <= 72: return one
+        inner = ind + unit
+        return "{\n" + ",\n".join(f"{inner}{d(k)}: {pretty(x, inner, unit)}" for k, x in v.items()) + f"\n{ind}}}"
+    if isinstance(v, list) and v and not all(flat(x) for x in v):
+        inner = ind + unit
+        return "[\n" + ",\n".join(f"{inner}{pretty(x, inner, unit)}" for x in v) + f"\n{ind}]"
+    return d(v)
+
+
+def _record_spans(text):
+    """Each top-level record of the array with its exact text (leading indentation of its line included), found by
+    brace matching so it also works for files with other JSON errors; records whose own text is not valid JSON are
+    left out (they get rewritten on save)."""
+    out = []; t = text.replace("\r\n", "\n")
+    i = t.find("[")
+    if i < 0: return out
+    depth, start, ins, esc, prev_end = 0, None, False, False, None
+    for k in range(i + 1, len(t)):
+        c = t[k]
+        if ins:
+            if esc: esc = False
+            elif c == "\\": esc = True
+            elif c == '"': ins = False
+            continue
+        if c == '"': ins = True
+        elif c == "{":
+            if depth == 0: start = k
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0 and start is not None:
+                seg = t[start:k + 1]
+                try: obj = json.loads(seg)
+                except ValueError: obj = None
+                ls = t.rfind("\n", 0, start) + 1
+                pre = t[ls:start] if t[ls:start].strip() == "" else ""
+                if prev_end is None:                          # text between "[" and the first record
+                    sep = t[i + 1:ls if pre else start]
+                    if sep.strip(): sep = None
+                else:
+                    sep = t[prev_end:ls if pre else start]
+                    if sep.count(",") != 1 or sep.replace(",", "").strip(): sep = None
+                out.append((obj if isinstance(obj, dict) else None, pre + seg, sep))
+                start = None; prev_end = k + 1
+        elif c == "]" and depth == 0: break
+    return out
 
 
 def set_field(r, key, value):
