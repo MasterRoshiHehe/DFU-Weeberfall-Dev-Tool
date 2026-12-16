@@ -34,6 +34,11 @@ namespace WeeberfallReport
             ConsoleCommandsDatabase.RegisterCommand("weeb_report",
                 "Writes WeeberfallReport.json (load order + where every interior NPC flat appears) for the Weeberfall Dev Tool.",
                 "weeb_report [regionIndex]", Run);
+            // v1.4: live hitch monitor (the user's dev/debug mod; keeps diagnostics out of shipped mods).
+            new GameObject("WeeberfallHitchMonitor").AddComponent<HitchMonitor>();
+            ConsoleCommandsDatabase.RegisterCommand("weeb_hitch",
+                "Hitch monitor: logs every frame slower than N ms (default 60) to Player.log with the open window and the log lines just before it.",
+                "weeb_hitch [ms|off]", HitchMonitor.Command);
             mod.IsReady = true;
         }
 
@@ -263,6 +268,68 @@ namespace WeeberfallReport
                 first = false;
             }
             if (!first) sb.Append('\n');
+        }
+    }
+
+    // Live hitch monitor (v1.4). Every frame slower than the threshold is logged as
+    // "[WeebHitch] 312 ms | window ADTalkWindow | GC +1 | before: ..." with the last mod log lines of that frame,
+    // so a spike can be matched to what ran. Also logs every top-window change ("[WeebHitch] window -> X").
+    public class HitchMonitor : MonoBehaviour
+    {
+        public static float ThresholdMs = 60f;
+        public static bool On = true;
+        struct Entry { public int Frame; public string Msg; }
+        static readonly Queue<Entry> recent = new Queue<Entry>();
+        int gc0;
+        string lastWindow;
+        float startedAt;
+
+        void Awake() { DontDestroyOnLoad(gameObject); Application.logMessageReceived += OnLog; startedAt = Time.realtimeSinceStartup; gc0 = GC.CollectionCount(0); }
+        void OnDestroy() { Application.logMessageReceived -= OnLog; }
+
+        static void OnLog(string msg, string stack, LogType type)
+        {
+            if (msg == null || msg.StartsWith("[WeebHitch]")) return;
+            if (msg.Length > 140) msg = msg.Substring(0, 140) + "...";
+            lock (recent)
+            {
+                recent.Enqueue(new Entry { Frame = Time.frameCount, Msg = msg });
+                while (recent.Count > 40) recent.Dequeue();
+            }
+        }
+
+        void Update()
+        {
+            string win = null;
+            try { var top = DaggerfallWorkshop.Game.DaggerfallUI.UIManager.TopWindow; win = top != null ? top.GetType().Name : "none"; } catch { }
+            if (On && win != lastWindow)
+            {
+                Debug.Log("[WeebHitch] window -> " + win);
+                lastWindow = win;
+            }
+            if (!On || Time.realtimeSinceStartup - startedAt < 20f) return;   // skip loading
+            float ms = Time.unscaledDeltaTime * 1000f;
+            int gc = GC.CollectionCount(0);
+            if (ms >= ThresholdMs)
+            {
+                var lines = new List<string>();
+                lock (recent)
+                    foreach (Entry e in recent)
+                        if (e.Frame >= Time.frameCount - 1) lines.Add(e.Msg);
+                if (lines.Count > 8) lines.RemoveRange(0, lines.Count - 8);
+                string before = lines.Count > 0 ? string.Join(" || ", lines.ToArray()) : "-";
+                Debug.Log(string.Format("[WeebHitch] {0:0} ms | window {1} | GC +{2} | logged around it: {3}", ms, win, gc - gc0, before));
+            }
+            gc0 = gc;
+        }
+
+        public static string Command(string[] args)
+        {
+            if (args.Length > 0 && args[0].Equals("off", StringComparison.OrdinalIgnoreCase)) { On = false; return "Hitch monitor off."; }
+            float v;
+            if (args.Length > 0 && float.TryParse(args[0], out v)) ThresholdMs = v;
+            On = true;
+            return "Hitch monitor on, threshold " + ThresholdMs + " ms (Player.log, lines start with [WeebHitch]).";
         }
     }
 }
