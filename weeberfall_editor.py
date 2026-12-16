@@ -908,10 +908,11 @@ class Editor:
         # -- Mouth: lip-sync mouth placement on the portrait
         mr = P["mouth"]; self._mo_row = mr
         self.mo_has = tk.BooleanVar(value=False)
-        mh_ = OCheck(mr, "On for this portrait", self.mo_has, command=self.mo_has_set); mh_.grid(row=0, column=0, columnspan=3, sticky="w")
+        mr0 = tk.Frame(mr, bg=PANEL); mr0.grid(row=0, column=0, columnspan=5, sticky="w")
+        mh_ = OCheck(mr0, "On for this portrait", self.mo_has, command=self.mo_has_set); mh_.pack(side="left")
         Tip(mh_, lambda e: "This portrait (Up/Down + expression) gets the talking mouth in the dialogue mod.")
         self.mo_pf = tk.BooleanVar(value=False)
-        mp_ = OCheck(mr, "Per frame", self.mo_pf, command=self.mo_pf_set); mp_.grid(row=0, column=3, columnspan=2, sticky="w", padx=(10, 0))
+        mp_ = OCheck(mr0, "Per frame", self.mo_pf, command=self.mo_pf_set); mp_.pack(side="left", padx=(12, 0))
         Tip(mp_, lambda e: "For animated portraits: stop the animation on one frame; moving the mouth then only changes that "
                            "frame (Frames in the JSON, keyed by the PNG's -N number). Frames you don't set use the base placement.")
         btn(mr, "<", lambda: self.mo_step(-1)).grid(row=1, column=0, sticky="w", pady=(3, 0))
@@ -937,6 +938,15 @@ class Editor:
         Tip(rs_, lambda e: "Mouth roll in degrees, -180 to 180 (minus = counterclockwise), for skewed smiles and tilted heads. "
                            "With Per frame ticked it only changes this frame. Saved as Rotation.")
         Tip(r0_, lambda e: "Reset the roll to 0 (level).")
+        mr4 = tk.Frame(mr, bg=PANEL); mr4.grid(row=4, column=0, columnspan=5, sticky="w", pady=(3, 0))
+        olab(mr4, "Copy to:").pack(side="left")
+        for t_, tg_ in (("Neutral", ("Neutral",)), ("Happy", ("Happy",)), ("Angry", ("Angry",)), ("All", None), ("Up/Down", "part")):
+            cb_ = btn(mr4, t_, lambda tg_=tg_: self.mo_copy_to(tg_)); cb_.pack(side="left", padx=(3, 0))
+            Tip(cb_, lambda e, t_=t_: ("Copy this mouth placement (incl. roll and per-frame values) to the other part's portrait "
+                                       "with the same expression (Up <-> Down)." if t_ == "Up/Down" else
+                                       f"Copy this mouth placement (incl. roll and per-frame values) to "
+                                       f"{'the other expressions' if t_ == 'All' else 'the ' + t_ + ' expression'} of this part (Up or Down). "
+                                       "If a target already has its own placement, click again within 4 s to overwrite it."))
         # -- Files: portrait files, frames, sounds, where the original comes from
         fp = P["files"]
         r3b = tk.Frame(fp, bg=PANEL); r3b.pack(anchor="w")
@@ -1421,6 +1431,38 @@ class Editor:
         else: rot += d * (10 if self._mo_shift else 1)
         self._mo_shift = False
         self.mo_set_vals(X, Y, S, rot)
+
+    def mo_copy_to(self, target):
+        """Copy the shown portrait's mouth entry to other moods of the same part (target = tuple of moods, None = all
+        others) or to the other part ("part"). Existing targets need a second click within 4 s."""
+        r = self.cur(); en = self.mo_entry(r) if r is not None else None
+        if en is None: return self.say("Turn the mouth on for this portrait first.")
+        part, mood = self.mo_key()
+        if target == "part":
+            if not self.has_low(r.get("FlatPortrait")): return self.say("This NPC has no Down portrait to copy to.")
+            dst = [("Lower" if part == "Upper" else "Upper", mood)]
+        else:
+            dst = [(part, m) for m in (target or ("Neutral", "Happy", "Angry")) if m != mood]
+        if not dst: return self.say("That is the expression you are on.")
+        d = r.get("MouthOverlay") if isinstance(r.get("MouthOverlay"), dict) else {}
+        has = lambda p_, m_: any(isinstance(k, str) and k.lower() == p_.lower() and isinstance(v, dict) and
+                                 any(isinstance(k2, str) and k2.lower() == m_.lower() for k2 in v) for k, v in d.items())
+        taken = [f"{'Up' if p_ == 'Upper' else 'Down'} {m_}" for p_, m_ in dst if has(p_, m_)]
+        key = (id(r), part, mood, str(target)); now = time.perf_counter()
+        last = getattr(self, "_mo_cp_arm", None)
+        if taken and not (last and last[0] == key and now - last[1] < 4):
+            self._mo_cp_arm = (key, now)
+            return self.say(f"{', '.join(taken)} already {'has' if len(taken) == 1 else 'have'} a mouth placement. "
+                            "Click again within 4 s to overwrite.")
+        self._mo_cp_arm = None
+        src = json.loads(json.dumps(en))
+        def f(mo, _p, _m):
+            for p_, m_ in dst:
+                pd = mo.setdefault(p_, {})
+                for k in [k for k in pd if isinstance(k, str) and k.lower() == m_.lower()]: pd.pop(k)
+                pd[m_] = json.loads(json.dumps(src))
+        names = ", ".join(f"{'Up' if p_ == 'Upper' else 'Down'} {m_}" for p_, m_ in dst)
+        self.mo_write(f, f"Mouth copied to {names}")
 
     def mo_rot_show(self):
         r = self.cur(); en = self.mo_entry(r) if r is not None else None
