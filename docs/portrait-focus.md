@@ -62,12 +62,13 @@ A separate extra key on the same record, written by the editor when a Down (Dyna
 
 ```json
 "PortraitTags": {
-    "Neutral": { "Show": ["Breasts"], "Clothing": "Not clothed" },
-    "Happy":   { "Show": ["Butt", "Crotch"], "Clothing": "Clothed" }
+    "Neutral": { "Show": ["Breasts", "Butt"], "Clothing": { "Breasts": "Exposed", "Butt": "Clothed" } },
+    "Happy":   { "Show": ["Crotch"] }
 }
 ```
 
 Keys are the lower portrait's expression: `Neutral` (`_Low`), `Happy` (`_Low_Hap`), `Angry` (`_Low_Ang`); a missing expression = untagged.
-`Show`: any of `Breasts`, `Butt`, `Crotch` (what the portrait shows; several allowed). `Clothing`: `Clothed`, `Exposed` (clothed but revealing),
-`Not clothed` or `Covering` (not clothed but covering with the arms); missing = not set. Copied to every record with the same sprite + portrait.
-Old JSONs without the key keep working (no tags).
+`Show`: any of `Breasts`, `Butt`, `Crotch` (what the portrait shows). `Clothing`: an object keyed by shown parts, values
+`Clothed`, `Exposed` (clothed but revealing), `Not clothed` or `Covering` (not clothed but covering with the arms); a shown part
+without an entry = clothing not set. Keys and values are case-insensitive. Older files with one `Clothing` string apply it to
+every shown part (still read). Copied to every record with the same sprite + portrait.
