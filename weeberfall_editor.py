@@ -876,7 +876,7 @@ class Editor:
                           "the portrait shows and whether she is clothed, not clothed, or covering (not clothed but covering "
                           "with her arms). For custom voicelines in the dialogue mod. Saved as PortraitTags in the record "
                           "and every record with the same sprite + portrait.")
-        Tip(self.lt_cloth_btn, lambda e: "Clothing state of this Down expression: Clothing? (not set) / Clothed / Not clothed / Covering. Click to cycle.")
+        Tip(self.lt_cloth_btn, lambda e: "Clothing state of this Down expression: Clothing? (not set) / Clothed / Exposed (clothed but revealing) / Not clothed / Covering. Click to cycle.")
         lt.grid_remove()
         sr = tk.Frame(tg, bg=PANEL); sr.grid(row=2, column=1, sticky="w", padx=(10, 0))
         self.pf_slide = tk.BooleanVar(value=False)
@@ -1063,7 +1063,7 @@ class Editor:
             self._pf_side_row.grid_remove()
 
     LT_SHOW = ("Breasts", "Butt", "Crotch")
-    LT_CLOTH = ("", "Clothed", "Not clothed", "Covering")
+    LT_CLOTH = ("", "Clothed", "Exposed", "Not clothed", "Covering")
     LT_MOODS = {"": "Neutral", "_Hap": "Happy", "_Ang": "Angry"}
 
     def lt_get(self, r):

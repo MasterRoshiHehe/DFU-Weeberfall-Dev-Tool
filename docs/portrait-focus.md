@@ -68,6 +68,6 @@ A separate extra key on the same record, written by the editor when a Down (Dyna
 ```
 
 Keys are the lower portrait's expression: `Neutral` (`_Low`), `Happy` (`_Low_Hap`), `Angry` (`_Low_Ang`); a missing expression = untagged.
-`Show`: any of `Breasts`, `Butt`, `Crotch` (what the portrait shows; several allowed). `Clothing`: `Clothed`, `Not clothed`
-or `Covering` (not clothed but covering with the arms); missing = not set. Copied to every record with the same sprite + portrait.
+`Show`: any of `Breasts`, `Butt`, `Crotch` (what the portrait shows; several allowed). `Clothing`: `Clothed`, `Exposed` (clothed but revealing),
+`Not clothed` or `Covering` (not clothed but covering with the arms); missing = not set. Copied to every record with the same sprite + portrait.
 Old JSONs without the key keep working (no tags).
