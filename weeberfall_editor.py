@@ -1,6 +1,7 @@
 # weeberfall_editor.py - "Weeberfall Editor" tab of DfmodPacker: edit NPC Flat Replacer JSON with dropdowns,
 # strict save, checks, PNG import, and two animated previews (original NPC vs replacement) with DynamicPortraits states.
-import json, os, re, shutil, sys, tempfile, time, wave
+import json
+import math, os, re, shutil, sys, tempfile, time, wave
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont
@@ -924,19 +925,12 @@ class Editor:
         b2_ = btn(mr2, "Use base", self.mo_clear_frame); b2_.pack(side="left", padx=(6, 0))
         Tip(b2_, lambda e: "Per frame: remove this frame's own placement, so it uses the base placement again.")
         mr3 = tk.Frame(mr, bg=PANEL); mr3.grid(row=3, column=0, columnspan=5, sticky="w", pady=(3, 0))
-        self.mo_rot = tk.DoubleVar(value=0.0); self._mo_shift = False
-        rl_ = btn(mr3, "Roll left", lambda: self.mo_rotate(-1)); rl_.pack(side="left")
-        rs_ = tk.Scale(mr3, from_=-180, to=180, orient="horizontal", variable=self.mo_rot, length=120, showvalue=True,
-                       resolution=1, bg=PANEL, fg=TEXT, troughcolor=BG, highlightthickness=0, bd=0, sliderlength=12,
-                       width=10, font=("Georgia", 8))
-        rs_.pack(side="left", padx=(4, 4)); rs_.bind("<ButtonRelease-1>", lambda e: self.mo_rotate(None))
-        rr_ = btn(mr3, "Roll right", lambda: self.mo_rotate(1)); rr_.pack(side="left")
-        r0_ = btn(mr3, "0", lambda: self.mo_rotate(0)); r0_.pack(side="left", padx=(4, 0))
-        for b_ in (rl_, rr_): b_.bind("<ButtonPress-1>", lambda e: setattr(self, "_mo_shift", bool(e.state & 0x1)), add="+")
-        Tip(rl_, lambda e: "Roll the mouth counterclockwise by 1 degree (Shift+click: 10). Key: [  (Shift = faster).")
-        Tip(rr_, lambda e: "Roll the mouth clockwise by 1 degree (Shift+click: 10). Key: ]  (Shift = faster).")
-        Tip(rs_, lambda e: "Mouth roll in degrees, -180 to 180 (minus = counterclockwise), for skewed smiles and tilted heads. "
-                           "With Per frame ticked it only changes this frame. Saved as Rotation.")
+        self.mo_rot = tk.DoubleVar(value=0.0)
+        self.mo_rlab = olab(mr3, "Roll: 0 deg"); self.mo_rlab.pack(side="left")
+        r0_ = btn(mr3, "Level", lambda: self.mo_rotate(0)); r0_.pack(side="left", padx=(6, 0))
+        Tip(self.mo_rlab, lambda e: "Roll the mouth like in an image editor: point just outside a corner of the mouth box "
+                                    "(the cursor changes), then click and drag around it. Shift snaps to 15 degrees. "
+                                    "Keys: [ ] (Shift = faster). Minus = counterclockwise. With Per frame ticked it only changes this frame.")
         Tip(r0_, lambda e: "Reset the roll to 0 (level).")
         mr4 = tk.Frame(mr, bg=PANEL); mr4.grid(row=4, column=0, columnspan=5, sticky="w", pady=(3, 0))
         olab(mr4, "Copy to:").pack(side="left")
@@ -1428,7 +1422,7 @@ class Editor:
         X, Y, S, rot = self.mo_vals(en, getattr(self, "_mo_fnum", 0) if self.mo_pf.get() else None)
         if d is None: rot = float(self.mo_rot.get())
         elif d == 0: rot = 0.0
-        else: rot += d * (10 if self._mo_shift else 1)
+        else: rot += d * (10 if getattr(self, "_mo_shift", False) else 1)
         self._mo_shift = False
         self.mo_set_vals(X, Y, S, rot)
 
@@ -1467,7 +1461,10 @@ class Editor:
     def mo_rot_show(self):
         r = self.cur(); en = self.mo_entry(r) if r is not None else None
         rot = self.mo_vals(en, getattr(self, "_mo_fnum", 0) if self.mo_pf.get() else None)[3] if en is not None else 0.0
-        if abs(self.mo_rot.get() - rot) > 0.01: self.mo_rot.set(round(rot))
+        if abs(self.mo_rot.get() - rot) > 0.01 or getattr(self, "_mo_rtxt", None) is None:
+            self.mo_rot.set(round(rot)); self._mo_rtxt = f"Roll: {rot:+.0f} deg" if rot else "Roll: 0 deg"
+            try: self.mo_rlab.config(text=self._mo_rtxt)
+            except Exception: pass
 
     def mo_copy_next(self):
         if not self.mo_pf.get(): return self.say("Tick Per frame first.")
@@ -1485,6 +1482,8 @@ class Editor:
                 if not e["Frames"]: e.pop("Frames")
         self.mo_write(f, f"Mouth frame {fnum} uses the base placement again")
 
+    MO_RZ = 16    # size of the invisible rotate zones outside the mouth box corners
+
     def mo_items(self):
         if getattr(self, "_mo_it", None): return self._mo_it
         cv = self.cv; it = cv.create_image(0, 0, anchor="center", state="hidden", tags=("edview", "mouth"))
@@ -1492,17 +1491,23 @@ class Editor:
         box = cv.create_rectangle(0, 0, 1, 1, outline="#ff60c0", dash=(3, 3), state="hidden", tags=("edview", "mouth"))
         cv.tag_bind(it, "<ButtonPress-1>", lambda e: self.mo_press(e, "move"))
         cv.tag_bind(it, "<Enter>", lambda e: cv.config(cursor="fleur")); cv.tag_bind(it, "<Leave>", lambda e: cv.config(cursor=""))
+        self._mo_rz_img = ImageTk.PhotoImage(Image.new("RGBA", (self.MO_RZ, self.MO_RZ), (0, 0, 0, 0)))
+        rz = [cv.create_image(0, 0, image=self._mo_rz_img, anchor="center", state="hidden", tags=("edview", "mouth")) for _ in range(4)]
+        for z in rz:
+            cv.tag_bind(z, "<ButtonPress-1>", lambda e: self.mo_press(e, "rotate"))
+            cv.tag_bind(z, "<Enter>", lambda e: cv.config(cursor="exchange")); cv.tag_bind(z, "<Leave>", lambda e: cv.config(cursor=""))
+            cv.tag_bind(z, "<B1-Motion>", self.mo_motion); cv.tag_bind(z, "<ButtonRelease-1>", self.mo_release)
         for h, c in zip(hs, self.PF_CORNERS):
             cv.tag_bind(h, "<ButtonPress-1>", lambda e, c=c: self.mo_press(e, c))
             cv.tag_bind(h, "<Enter>", lambda e: cv.config(cursor="sizing")); cv.tag_bind(h, "<Leave>", lambda e: cv.config(cursor=""))
         for x in [it, box] + hs:
             cv.tag_bind(x, "<B1-Motion>", self.mo_motion); cv.tag_bind(x, "<ButtonRelease-1>", self.mo_release)
-        self._mo_it = dict(img=it, handles=hs, box=box); return self._mo_it
+        self._mo_it = dict(img=it, handles=hs, box=box, rot=rz); return self._mo_it
 
     def mo_hide(self):
         I = getattr(self, "_mo_it", None)
         if I:
-            for x in [I["img"], I["box"]] + I["handles"]: self.cv.itemconfig(x, state="hidden")
+            for x in [I["img"], I["box"]] + I["handles"] + I["rot"]: self.cv.itemconfig(x, state="hidden")
         self._mo_last = None
 
     def mo_rect(self):
@@ -1534,7 +1539,10 @@ class Editor:
         for h, (sx, sy) in zip(I["handles"], self.PF_CORNERS):
             hx, hy = cx + sx * side / 2, cy + sy * side / 2
             self.cv.coords(h, hx - hs, hy - hs, hx + hs, hy + hs); self.cv.itemconfig(h, state="normal")
-        for x in [I["img"], I["box"]] + I["handles"]: self.cv.tag_raise(x)
+        off = hs + self.MO_RZ / 2 - 2          # rotate zones sit diagonally just outside each corner handle
+        for z, (sx, sy) in zip(I["rot"], self.PF_CORNERS):
+            self.cv.coords(z, cx + sx * (side / 2 + off), cy + sy * (side / 2 + off)); self.cv.itemconfig(z, state="normal")
+        for x in I["rot"] + [I["img"], I["box"]] + I["handles"]: self.cv.tag_raise(x)
 
     def mo_press(self, e, mode):
         r = self.cur(); en = self.mo_entry(r) if r is not None else None
@@ -1549,6 +1557,14 @@ class Editor:
         if not d or R is None: return
         _, _, W, H = R; X, Y, S, rot = d["v"]; dx, dy = e.x - d["x"], e.y - d["y"]
         if d["mode"] == "move": X, Y = X + dx / W, Y + dy / H
+        elif d["mode"] == "rotate":
+            x0, y0 = R[0], R[1]; ccx, ccy = x0 + X * W, y0 + Y * H
+            a0 = math.degrees(math.atan2(d["y"] - ccy, d["x"] - ccx)); a1 = math.degrees(math.atan2(e.y - ccy, e.x - ccx))
+            rot = rot + (a1 - a0)                     # canvas y points down, so a growing angle = clockwise
+            if e.state & 0x1: rot = round(rot / 15) * 15
+            rot = ((rot + 180) % 360) - 180
+            self._mo_tmp = (X, Y, S, rot); self.say(f"Mouth roll: {rot:+.0f} degrees (release to set, Shift = 15 degree steps)")
+            return
         else:
             sx, sy = d["mode"]; side0 = S * H; side = max(2.0, side0 + max(sx * dx, sy * dy))
             X, Y, S = X + sx * (side - side0) / 2 / W, Y + sy * (side - side0) / 2 / H, side / H
