@@ -64,6 +64,7 @@ class NpcFile:
         unit = unit or "\t"; used = set()
         for r in self.records:
             hit = next((i for i, (o, _, _) in enumerate(getattr(self, "orig", [])) if i not in used and o is not None and o == r), None)
+            if hit is not None and _flat_meta(self.orig[hit][1]): hit = None   # old one-line PortraitFocus/Tags: tidy it
             hits.append(hit)
             if hit is not None:
                 used.add(hit); parts.append(self.orig[hit][1]); continue
@@ -85,7 +86,7 @@ class NpcFile:
         if problems: return problems
         text = self.to_text(); json.loads(text)          # strict round-trip check
         tmp = self.path.with_suffix(".tmp"); tmp.write_bytes(text.encode("utf-8")); tmp.replace(self.path)
-        self.error = None; self.fixes = []; self.dirty = False
+        self.error = None; self.fixes = []; self.dirty = False; self.orig = _record_spans(text)
         return []
 
 
@@ -104,6 +105,11 @@ def pretty(v, ind, unit):
         inner = ind + unit
         return "[\n" + ",\n".join(f"{inner}{pretty(x, inner, unit)}" for x in v) + f"\n{ind}]"
     return d(v)
+
+
+def _flat_meta(rec_text):
+    """True when an editor-written nested key (PortraitFocus / PortraitTags) sits on one long line (older tool versions)."""
+    return any(len(l) > 100 and ('"PortraitFocus"' in l or '"PortraitTags"' in l) for l in rec_text.split("\n"))
 
 
 def _record_spans(text):
