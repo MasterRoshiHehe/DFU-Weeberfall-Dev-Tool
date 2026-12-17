@@ -4211,7 +4211,7 @@ class Editor:
             for q in old: D.trash(q)
         for i, p in enumerate(pngs): shutil.copyfile(p, dest / f"{base}-{i}.png")
         self.reload_index_only(); self.refresh_preview(); self.show_msgs(); self.fill_files(); self.fill_records_keep()
-        self.say(f"{what}: copied {len(pngs)} PNG(s) as {base}-0..{len(pngs) - 1}.png into {dest}")
+        self.say(f"{what}: copied {len(pngs)} PNG(s) as {base}-0..{len(pngs) - 1}.png into {dest}" + " It is already on disk; to get it into the game click Build > Save & build (adds it to the .dfmod).")
         return True
 
     def fill_records_keep(self):
@@ -4261,7 +4261,7 @@ class Editor:
             if len(pngs) == 1 and len(own) > 1:
                 Image.open(pngs[0]).verify(); dst = Path(own[0]); D.trash(dst); shutil.copyfile(pngs[0], dst)
                 self.reload_index_only(); self.refresh_preview(); self.pick_variant(low, mood)
-                self.say(f"Portrait {fp} ({state}): pasted over frame 0 ({dst.name}); the old one is in the Recycle Bin.")
+                self.say(f"Portrait {fp} ({state}): pasted over frame 0 ({dst.name}); the old one is in the Recycle Bin. It is already on disk; to get it into the game click Build > Save & build (adds it to the .dfmod).")
             else:
                 tex = self.weeb_textures()
                 if not tex: return
@@ -4270,7 +4270,7 @@ class Editor:
                 cif = self.res.determine_cif(fp) or "TFAC00I0.RCI"
                 if self.write_frames(cr, f"{cif}_{fp}{'_Low' if low else ''}{mood}", pngs, f"Portrait {fp} ({state})", confirm=False):
                     self.pick_variant(low, mood)
-                    if own: self.say(f"Portrait {fp} ({state}): pasted {len(pngs)} frame(s); the old {len(own)} are in the Recycle Bin.")
+                    if own: self.say(f"Portrait {fp} ({state}): pasted {len(pngs)} frame(s); the old {len(own)} are in the Recycle Bin. It is already on disk; to get it into the game click Build > Save & build (adds it to the .dfmod).")
         except Exception as ex:
             self.say(f"Paste failed: {ex}")
         finally:
