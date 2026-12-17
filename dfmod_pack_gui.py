@@ -536,7 +536,7 @@ class App(tk.Tk):
                 self.say(f"{j.name}: manifest +{len(add)} new file(s), -{len(rem)} missing" + (f" (e.g. {Path(add[0]).name})" if add else "") + "\n")
             except SystemExit as e: self.say(f"{j.name}: {e}\n")
             except Exception as ex: self.say(f"{j.name}: could not update the manifest: {ex}\n")
-        self._install_json = True
+        self._install_json = True; ed._new_pngs = set()
         self.cfg.update(mods=self.mods.get(), out=self.out.get(), targets=targets); save_cfg(self.cfg)
         self.busy = True; self.btn.config(state="disabled")
         ed.build_say(f"Building {', '.join(j.name.split('.')[0] for j in jsons)}... (about 2 minutes for the full mod)")

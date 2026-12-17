@@ -2438,6 +2438,14 @@ class Editor:
         self.snap(); recs[self.ri], recs[j] = recs[j], recs[self.ri]; self.files[self.fi].dirty = True
         self.fill_files(); self.fill_records(); self.select_rec(j)
 
+    def note_new_png(self, p):
+        self.__dict__.setdefault("_new_pngs", set()).add(str(p))
+
+    def unbuilt_note(self):
+        n = len(getattr(self, "_new_pngs", ()))
+        return (f" {n} image(s) you added or pasted are saved on disk but not in the game yet: click Build > Save & build "
+                "to put them in the .dfmod.") if n else ""
+
     def save_file(self):
         if self.fi is None: return
         f = self.files[self.fi]
@@ -2450,7 +2458,7 @@ class Editor:
             return
         self.fill_files(); self.fill_records()
         if self.ri is not None and self.ri in self.rmap: self.rlb.selection_set(self.rmap.index(self.ri))
-        self.status.config(text=f"Saved {f.name}.")
+        self.status.config(text=f"Saved {f.name}." + self.unbuilt_note())
 
     def dirty_files(self):
         return [f for f in self.files if f.dirty and getattr(f, "source", None) in (None, "Patch")]
@@ -2464,7 +2472,7 @@ class Editor:
             else: n += 1
         ri = self.ri; self.fill_files(); self.fill_records()
         if ri is not None and ri in self.rmap: self.rlb.selection_set(self.rmap.index(ri))
-        self.status.config(text=f"Saved {n} file(s)." + (f" {len(bad)} not saved: " + "; ".join(bad[:3]) if bad else ""))
+        self.status.config(text=f"Saved {n} file(s)." + (f" {len(bad)} not saved: " + "; ".join(bad[:3]) if bad else "") + self.unbuilt_note())
         return bad
 
     def save_all_btn(self):
@@ -4209,7 +4217,7 @@ class Editor:
             return False
         if old:
             for q in old: D.trash(q)
-        for i, p in enumerate(pngs): shutil.copyfile(p, dest / f"{base}-{i}.png")
+        for i, p in enumerate(pngs): shutil.copyfile(p, dest / f"{base}-{i}.png"); self.note_new_png(dest / f"{base}-{i}.png")
         self.reload_index_only(); self.refresh_preview(); self.show_msgs(); self.fill_files(); self.fill_records_keep()
         self.say(f"{what}: copied {len(pngs)} PNG(s) as {base}-0..{len(pngs) - 1}.png into {dest}" + " It is already on disk; to get it into the game click Build > Save & build (adds it to the .dfmod).")
         return True
@@ -4259,7 +4267,7 @@ class Editor:
         state = ("Down" if low else "Up") + " " + {"": "Neutral", "_Hap": "Happy", "_Ang": "Angry"}.get(mood, mood)
         try:
             if len(pngs) == 1 and len(own) > 1:
-                Image.open(pngs[0]).verify(); dst = Path(own[0]); D.trash(dst); shutil.copyfile(pngs[0], dst)
+                Image.open(pngs[0]).verify(); dst = Path(own[0]); D.trash(dst); shutil.copyfile(pngs[0], dst); self.note_new_png(dst)
                 self.reload_index_only(); self.refresh_preview(); self.pick_variant(low, mood)
                 self.say(f"Portrait {fp} ({state}): pasted over frame 0 ({dst.name}); the old one is in the Recycle Bin. It is already on disk; to get it into the game click Build > Save & build (adds it to the .dfmod).")
             else:
