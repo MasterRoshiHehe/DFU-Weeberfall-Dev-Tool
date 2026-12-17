@@ -35,7 +35,18 @@ namespace WeeberfallReport
                 "Writes WeeberfallReport.json (load order + where every interior NPC flat appears) for the Weeberfall Dev Tool.",
                 "weeb_report [regionIndex]", Run);
             // v1.4: live hitch monitor (the user's dev/debug mod; keeps diagnostics out of shipped mods).
-            new GameObject("WeeberfallHitchMonitor").AddComponent<HitchMonitor>();
+            var hitchGo = new GameObject("WeeberfallHitchMonitor");
+            hitchGo.AddComponent<HitchMonitor>();
+            hitchGo.AddComponent<ScriptTimer>();   // v1.6
+            hitchGo.AddComponent<MarkRecorder>();
+            EngineTimer.Install();   // v1.7
+            OpinionDebug.Install();  // v1.8: Conversation Mode disposition tools
+            ConsoleCommandsDatabase.RegisterCommand("weeb_opinion",
+                "Conversation Mode NPC opinion: show the current/last NPC's record, log of recent changes, set/reset/forget.",
+                "weeb_opinion [show | log [n] | set <n> | reset | forget]", OpinionDebug.Command);
+            ConsoleCommandsDatabase.RegisterCommand("weeb_mark",
+                "Mark: saves the screen + the last frames to WeeberfallMarks and a 'Screenshot: saved' log line (also F7). weeb_mark off|on, weeb_mark auto off|on.",
+                "weeb_mark [note|on|off|auto on|auto off]", MarkRecorder.Command);
             ConsoleCommandsDatabase.RegisterCommand("weeb_hitch",
                 "Hitch monitor: logs every frame slower than N ms (default 60) to Player.log with the open window and the log lines just before it.",
                 "weeb_hitch [ms|off]", HitchMonitor.Command);
@@ -284,18 +295,93 @@ namespace WeeberfallReport
         string lastWindow;
         float startedAt;
 
-        void Awake() { DontDestroyOnLoad(gameObject); Application.logMessageReceived += OnLog; startedAt = Time.realtimeSinceStartup; gc0 = GC.CollectionCount(0); }
+        // v1.5: Unity profiler markers sampled every frame (Recorder works in release players for these). On a hitch
+        // the ones over 3 ms are listed, so a spike shows whether it was rendering, shader compiles, asset loads,
+        // scripts, GC or physics.
+        static readonly string[] Markers = { "Camera.Render", "Shader.CreateGPUProgram", "Shader.Parse", "Loading.ReadObject",
+            "Loading.AwakeFromLoad", "GC.Collect", "BehaviourUpdate", "LateBehaviourUpdate", "PreLateUpdate.ScriptRunBehaviourLateUpdate",
+            "Update.ScriptRunBehaviourUpdate", "PostLateUpdate.UpdateAllRenderers", "Physics.Simulate", "GUI.Repaint", "GUIUtility.SetSkin",
+            "UnloadUnusedAssets", "Texture.AwakeFromLoad", "AssetBundle.LoadAsset", "Canvas.SendWillRenderCanvases", "Gfx.WaitForPresentOnGfxThread",
+            "Shadows.RenderShadowmap", "RenderForward.RenderLoopJob", "Render.OpaqueGeometry", "Coroutines" };
+        static UnityEngine.Profiling.Recorder[] recorders;
+
+        static string MarkerReport()
+        {
+            if (recorders == null) return "";
+            var sb = new StringBuilder();
+            for (int i = 0; i < recorders.Length; i++)
+            {
+                var r = recorders[i];
+                if (r == null || !r.isValid) continue;
+                double ms = r.elapsedNanoseconds / 1e6;
+                if (ms >= 3.0) sb.Append(sb.Length > 0 ? ", " : "").Append(Markers[i]).Append(' ').Append(ms.ToString("0.0")).Append(" ms x").Append(r.sampleBlockCount);
+            }
+            return sb.Length > 0 ? " | markers: " + sb : " | markers: none over 3 ms";
+        }
+
+        void Awake() {
+            try
+            {
+                recorders = new UnityEngine.Profiling.Recorder[Markers.Length];
+                int valid = 0;
+                for (int i = 0; i < Markers.Length; i++)
+                {
+                    recorders[i] = UnityEngine.Profiling.Recorder.Get(Markers[i]);
+                    if (recorders[i] != null && recorders[i].isValid) { recorders[i].enabled = true; valid++; }
+                }
+                Debug.Log("[WeebHitch] profiler markers available: " + valid + " of " + Markers.Length);
+            }
+            catch (Exception ex) { Debug.Log("[WeebHitch] profiler markers unavailable: " + ex.Message); } DontDestroyOnLoad(gameObject); Application.logMessageReceived += OnLog; startedAt = Time.realtimeSinceStartup; gc0 = GC.CollectionCount(0); }
         void OnDestroy() { Application.logMessageReceived -= OnLog; }
 
         static void OnLog(string msg, string stack, LogType type)
         {
-            if (msg == null || msg.StartsWith("[WeebHitch]")) return;
+            if (msg == null || msg.StartsWith("[WeebHitch]") || msg.StartsWith("[WeebState]") || msg.Contains("[WeebHitch]")) return;
             if (msg.Length > 140) msg = msg.Substring(0, 140) + "...";
+            if (msg.StartsWith("[ConversationMode]")) lastCm = msg;
+            else if (msg.StartsWith("[DynamicPortraits]")) lastDp = msg;
             lock (recent)
             {
                 recent.Enqueue(new Entry { Frame = Time.frameCount, Msg = msg });
                 while (recent.Count > 40) recent.Dequeue();
             }
+        }
+
+        static string lastCm, lastDp;
+        public static string LastLine(string prefix) { return prefix == "[ConversationMode]" ? lastCm : prefix == "[DynamicPortraits]" ? lastDp : null; }
+
+        // v1.6: periodic one-line state summary (every StateEvery s) so a log slice around a mark explains the state.
+        const float StateEvery = 15f;
+        float stateAt, worst;
+        int frames, hitches;
+        double sumMs;
+
+        static bool IsTalk(string w) { return w != null && w.IndexOf("Talk", StringComparison.Ordinal) >= 0; }
+
+        static string OpinionState()
+        {
+            string t = OpinionDebug.StateText();
+            return t != null ? " | " + t : "";
+        }
+
+        void PeriodicState(float ms, string win)
+        {
+            frames++; sumMs += ms; if (ms > worst) worst = ms; if (ms >= ThresholdMs) hitches++;
+            if (Time.realtimeSinceStartup - stateAt < StateEvery) return;
+            stateAt = Time.realtimeSinceStartup;
+            string where = "";
+            try
+            {
+                var gm = GameManager.Instance;
+                if (gm != null && gm.PlayerGPS != null)
+                    where = gm.PlayerGPS.CurrentRegionName + (gm.PlayerGPS.HasCurrentLocation ? " / " + gm.PlayerGPS.CurrentLocation.Name : "")
+                        + (gm.PlayerEnterExit != null ? (gm.PlayerEnterExit.IsPlayerInsideBuilding ? " (inside)" : gm.PlayerEnterExit.IsPlayerInsideDungeon ? " (dungeon)" : " (outside)") : "");
+            }
+            catch { }
+            Debug.Log(string.Format("[WeebState] [{0}] {1:0} fps avg, worst frame {2:0} ms, {3} hitch(es) in {4:0} s | window {5} | timeScale {6} | {7} | mem {8} MB, GC gen0 {9}",
+                MarkRecorder.Now(), frames / Math.Max(0.001, sumMs / 1000.0), worst, hitches, sumMs / 1000.0, win, Time.timeScale, where,
+                GC.GetTotalMemory(false) / (1024 * 1024), GC.CollectionCount(0)) + OpinionState());
+            frames = 0; sumMs = 0; worst = 0; hitches = 0;
         }
 
         void Update()
@@ -304,13 +390,19 @@ namespace WeeberfallReport
             try { var top = DaggerfallWorkshop.Game.DaggerfallUI.UIManager.TopWindow; win = top != null ? top.GetType().Name : "none"; } catch { }
             if (On && win != lastWindow)
             {
-                Debug.Log("[WeebHitch] window -> " + win);
+                Debug.Log("[WeebHitch] [" + MarkRecorder.Now() + "] window -> " + win);
+                // v1.6: mark every conversation open / close (the sheet then shows the transition frames)
+                if (IsTalk(win) && !IsTalk(lastWindow)) MarkRecorder.Auto("talk open", "talk window opened (" + win + ")", 24);
+                else if (IsTalk(lastWindow) && !IsTalk(win)) MarkRecorder.Auto("talk close", "talk window closed (" + lastWindow + " -> " + win + ")", 24);
                 lastWindow = win;
             }
-            if (!On || Time.realtimeSinceStartup - startedAt < 20f) return;   // skip loading
+            if (!On || Time.realtimeSinceStartup - startedAt < 20f || ScriptTimer.Patching) return;   // skip loading / timer setup
             float ms = Time.unscaledDeltaTime * 1000f;
             int gc = GC.CollectionCount(0);
-            if (ms >= ThresholdMs)
+            PeriodicState(ms, win);
+            if (ms >= ThresholdMs && MarkRecorder.SelfFrame >= Time.frameCount - 1)
+                Debug.Log(string.Format("[WeebHitch] [{0}] {1:0} ms | caused by the mark readback itself, ignored", MarkRecorder.Now(), ms));
+            else if (ms >= ThresholdMs)
             {
                 var lines = new List<string>();
                 lock (recent)
@@ -318,7 +410,8 @@ namespace WeeberfallReport
                         if (e.Frame >= Time.frameCount - 1) lines.Add(e.Msg);
                 if (lines.Count > 8) lines.RemoveRange(0, lines.Count - 8);
                 string before = lines.Count > 0 ? string.Join(" || ", lines.ToArray()) : "-";
-                Debug.Log(string.Format("[WeebHitch] {0:0} ms | window {1} | GC +{2} | logged around it: {3}", ms, win, gc - gc0, before));
+                MarkRecorder.Auto("hitch", string.Format("hitch {0:0} ms", ms), 8);
+                Debug.Log(string.Format("[WeebHitch] [" + MarkRecorder.Now() + "] {0:0} ms | window {1} | GC +{2}{4} | logged around it: {3}", ms, win, gc - gc0, before, ScriptTimer.Report(ms) + EngineTimer.Report()));
             }
             gc0 = gc;
         }
