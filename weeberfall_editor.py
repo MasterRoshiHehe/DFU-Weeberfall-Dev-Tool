@@ -799,7 +799,7 @@ class Editor:
                     bgi = self.cv.create_rectangle(0, 0, 1, 1, fill="#1a1612", outline="#000000", width=1, tags=("edview", "var"))
                     im = self.cv.create_image(0, 0, anchor="center", tags=("edview", "var"))
                     for it in (bgi, im):
-                        self.cv.tag_bind(it, "<Button-1>", lambda e, l=low, m=mood: self.pick_variant(l, m))
+                        self.cv.tag_bind(it, "<Button-1>", lambda e, l=low, m=mood: self.var_click(l, m))
                     self.variants[k].append(dict(low=low, mood=mood, bg=bgi, im=im))
         # enlarge button in each portrait frame's corner -> pop-out window with the portrait big
         self.big_btns = {}; self._big = {}
@@ -4199,12 +4199,12 @@ class Editor:
         t = next((q for q in Path(w).iterdir() if q.is_dir() and q.name.lower() == "textures"), None) or Path(w) / "Textures"
         t.mkdir(parents=True, exist_ok=True); return t
 
-    def write_frames(self, dest, base, pngs, what):
+    def write_frames(self, dest, base, pngs, what, confirm=True):
         """Copy pngs as base-0.png, base-1.png ... into dest. Existing frames of base go to the Recycle Bin."""
         for p in pngs: Image.open(p).verify()
         old = sorted((q for q in dest.iterdir() if q.is_file() and re.fullmatch(re.escape(base.lower()) + r"-\d+\.png", q.name.lower())),
                      key=self._natural)
-        if old and not messagebox.askyesno("Replace frames", f"{what} already has {len(old)} frame(s) ({base}-0.png ...).\n\n"
+        if old and confirm and not messagebox.askyesno("Replace frames", f"{what} already has {len(old)} frame(s) ({base}-0.png ...).\n\n"
                                            f"Replace them with the {len(pngs)} dropped PNG(s)? The old files go to the Recycle Bin."):
             return False
         if old:
@@ -4217,6 +4217,67 @@ class Editor:
     def fill_records_keep(self):
         ri = self.ri; self.fill_records()
         if ri in self.rmap: self.rlb.selection_set(self.rmap.index(ri))
+
+    def var_click(self, low, mood):
+        """Click a variant box: show it and select it for Ctrl+C / Ctrl+V."""
+        self._var_sel = (low, mood); self._var_click = True; self.cv.focus_set()
+        if not getattr(self, "_var_keys", False):
+            self._var_keys = True
+            for k in ("<Control-c>", "<Control-C>"): self.cv.bind(k, lambda e: self.var_copy() if self._var_sel else None, add="+")
+            for k in ("<Control-v>", "<Control-V>"): self.cv.bind(k, lambda e: self.var_paste() if self._var_sel else None, add="+")
+        self.pick_variant(low, mood)
+
+    def var_copy(self, sel=None):
+        low, mood = sel or self._var_sel; paths = self.ctx_paths_variant(low, mood)
+        if not paths: return self.say("This portrait box has no PNG of its own to copy.")
+        self.ctx_run("Copy image", lambda: self.copy_image(paths[0]))
+        return "break"
+
+    def var_paste(self, sel=None):
+        """Paste the clipboard into this portrait box: an image (from any program) or copied PNG files from Explorer.
+        Several files = all frames (in name order). One image onto an animated portrait replaces only frame 0.
+        Replaced files go to the Recycle Bin."""
+        low, mood = sel or self._var_sel
+        try:
+            from PIL import ImageGrab
+            clip = ImageGrab.grabclipboard()
+        except Exception as ex:
+            return self.say(f"Could not read the clipboard: {ex}")
+        tmp = None
+        if isinstance(clip, list):
+            pngs = sorted((Path(x) for x in clip if str(x).lower().endswith(".png") and Path(x).is_file()), key=self._natural)
+            if not pngs: return self.say("The clipboard has files, but no PNGs.")
+        elif isinstance(clip, Image.Image):
+            tmp = Path(tempfile.gettempdir()) / "weeb_paste.png"; clip.convert("RGBA").save(tmp); pngs = [tmp]
+        else:
+            return self.say("The clipboard has no image or PNG files.")
+        r = self.cur(); fp = r.get("FlatPortrait") if r else None
+        if not isinstance(fp, int) or fp <= 502:
+            return self.say("This record's Portrait ID is not a custom one (above 502). Set it (or click Auto) first.")
+        old = self.ctx_paths_variant(low, mood)
+        own = [p for p in old if re.search(r"_\d+" + ("_Low" if low else "") + re.escape(mood) + r"-\d+$", Path(p).stem, re.I)]
+        state = ("Down" if low else "Up") + " " + {"": "Neutral", "_Hap": "Happy", "_Ang": "Angry"}.get(mood, mood)
+        try:
+            if len(pngs) == 1 and len(own) > 1:
+                Image.open(pngs[0]).verify(); dst = Path(own[0]); D.trash(dst); shutil.copyfile(pngs[0], dst)
+                self.reload_index_only(); self.refresh_preview(); self.pick_variant(low, mood)
+                self.say(f"Portrait {fp} ({state}): pasted over frame 0 ({dst.name}); the old one is in the Recycle Bin.")
+            else:
+                tex = self.weeb_textures()
+                if not tex: return
+                cr = Path(own[0]).parent if own else (next((q for q in tex.iterdir() if q.is_dir() and q.name.lower() == "cifrci"), None) or tex / "CifRci")
+                cr.mkdir(parents=True, exist_ok=True)
+                cif = self.res.determine_cif(fp) or "TFAC00I0.RCI"
+                if self.write_frames(cr, f"{cif}_{fp}{'_Low' if low else ''}{mood}", pngs, f"Portrait {fp} ({state})", confirm=False):
+                    self.pick_variant(low, mood)
+                    if own: self.say(f"Portrait {fp} ({state}): pasted {len(pngs)} frame(s); the old {len(own)} are in the Recycle Bin.")
+        except Exception as ex:
+            self.say(f"Paste failed: {ex}")
+        finally:
+            if tmp:
+                try: tmp.unlink()
+                except OSError: pass
+        return "break"
 
     def drop_portrait(self, pngs, low, mood):
         r = self.cur()
@@ -4508,7 +4569,9 @@ class Editor:
         for v in self.variants["repl"]:
             for it in (v["bg"], v["im"]):
                 cv.tag_bind(it, "<Button-3>", lambda e, v=v: self.ctx_image(e, self.ctx_paths_variant(v["low"], v["mood"]), None,
-                            top=[("Show this portrait", lambda: self.pick_variant(v["low"], v["mood"]))]))
+                            top=[("Show this portrait", lambda: self.var_click(v["low"], v["mood"])),
+                                 ("Paste from clipboard (Ctrl+V)", lambda: self.var_paste((v["low"], v["mood"]))),
+                                 ("Copy (Ctrl+C)", lambda: self.var_copy((v["low"], v["mood"])))]))
         self.flb.bind("<Button-3>", self.ctx_json)
         for b in (self.bl, self.br):
             b.cv.bind("<Button-3>", lambda e, b=b: (lambda i: self.ctx_image(e, self.ctx_paths_browser(b.items[i]["key"]), None)
@@ -4932,6 +4995,8 @@ class Editor:
             for mod in ("", "Shift-"):
                 c.bind(f"<{mod}{k}>", lambda e, dr=dr: self.mo_key_press(e, dr=dr), add="+")
         def click(e):
+            if getattr(self, "_var_click", False): self._var_click = False
+            else: self._var_sel = None
             if getattr(self, "_pf_click", False): self._pf_click = False; return
             if getattr(self, "_mo_sel", False): self._mo_sel = False; self._mo_last = None
             if getattr(self, "_pf_sel", False): self._pf_sel = False; self.draw_pfocus()
