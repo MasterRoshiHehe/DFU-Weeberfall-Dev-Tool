@@ -1266,7 +1266,19 @@ class Editor:
 
     # ---------- mouth overlay (MouthOverlay): lip-sync mouth placed on the portrait, looping through the shapes
     MO_SHAPES = ("P B M", "K S T EE", "EH AE", "AA", "AO ER", "UW OW W", "F V", "L")     # Rhubarb A..H
-    MO_DEF = (0.5, 0.62, 0.12)
+    MO_DEF = (0.5, 0.5, 0.12)
+
+    def mo_default(self):
+        """Where a newly switched-on mouth starts: the centre of the portrait, or with the enlarged portrait zoomed in,
+        the centre of the part you can see (sized to fit it)."""
+        P = self.bigP
+        if getattr(self, "_bigk", None) == "repl" and P.zrect and P.clip:
+            l, t, w, h = P.zrect; c0, c1, c2, c3 = P.clip
+            x0, y0, x1, y1 = max(l, c0), max(t, c1), min(l + w, c2), min(t + h, c3)
+            if x1 > x0 and y1 > y0:
+                X, Y = ((x0 + x1) / 2 - l) / w, ((y0 + y1) / 2 - t) / h
+                return round(X, 4), round(Y, 4), round(min(self.MO_DEF[2], (y1 - y0) / h * 0.3), 4)
+        return self.MO_DEF
 
     def mo_imgs(self):
         if getattr(self, "_mo_src", None) is None:
@@ -1421,7 +1433,7 @@ class Editor:
         def f(mo, part, mood):
             pd = mo.setdefault(part, {})
             if on:
-                if mood not in pd: pd[mood] = dict(zip(("X", "Y", "Size"), self.MO_DEF))
+                if mood not in pd: pd[mood] = dict(zip(("X", "Y", "Size"), self.mo_default()))
             else: pd.pop(mood, None)
         self.mo_write(f, f"Mouth {'on' if on else 'off'} for the {part.lower()} {mood.lower()} portrait")
 
