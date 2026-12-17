@@ -842,7 +842,6 @@ class Editor:
         self.cv.tag_bind(it_, "<ButtonRelease-1>", self.big_release)
         self.cv.tag_bind(it_, "<ButtonPress-2>", self.big_press); self.cv.tag_bind(it_, "<B2-Motion>", self.big_motion)
         self.cv.tag_bind(it_, "<ButtonRelease-2>", lambda e: self.big_release(e, close=False))
-        self.cv.tag_bind(it_, "<Button-3>", lambda e: self.big_fit())
         self.cv.tag_bind(self.bigP.item, "<Double-Button-1>", lambda e: self._bigk and self.edit_image(self._bigk, "portrait"))
         self.cv.winfo_toplevel().bind("<Escape>", lambda e: self.close_big() if self._bigk else None, add="+")
         self.var_labels = {t: CText(self.cv, width=120, fill=TEXT) for t in ("Neutral", "Happy", "Angry", "Up", "Down")}
@@ -1986,6 +1985,7 @@ class Editor:
             self.flb.insert("end", f"{mark}{'* ' if f.dirty else ''}{f'[{src}] ' if src else ''}{f.name}  ({f'{hits}/' if act else ''}{len(f.records)})")
             if f.error or any(l == "error" for l, _, _ in iss): self.flb.itemconfig("end", fg=WARN_LIGHT)
             elif iss: self.flb.itemconfig("end", fg=WARN_SOFT)
+            if fi in (getattr(self, "_hl", None) or {}).get("files", ()): self.flb.itemconfig("end", bg=self.HL_BG)
         if self.fi in self.fmap: self.flb.selection_set(self.fmap.index(self.fi))
         self.flb.yview_moveto(ytop)          # keep the scroll position when the list is rebuilt
 
@@ -2139,6 +2139,7 @@ class Editor:
             iss = self.issues(r)
             if any(l == "error" for l, _, _ in iss): self.rlb.itemconfig("end", fg=WARN_LIGHT)
             elif iss: self.rlb.itemconfig("end", fg=WARN_SOFT)
+            if (self.fi, i) in (getattr(self, "_hl", None) or {}).get("recs", ()): self.rlb.itemconfig("end", bg=self.HL_BG)
         self.rlb.yview_moveto(ytop)
 
     def pick_file(self):
@@ -3356,7 +3357,7 @@ class Editor:
             self._big_bgimg = ImageTk.PhotoImage(bg.crop(box).resize((int(W), int(Hh)), Image.BICUBIC))
         self.cv.itemconfig(self.big_bg, image=self._big_bgimg or "")
         self.big_title.config(text=("Original" if k == "orig" else "Replacement") + " portrait  -  wheel zoom, drag to pan, "
-                               "right-click fit, click or Esc to close")
+                               "right-click for menu, click or Esc to close")
         self.big_title.place(cx, 8, "n", W - 20)
         for x in self._big_items(): self.cv.itemconfig(x, state="normal"); self.cv.tag_raise(x)
         for b in self.pod_btns.values(): self.cv.itemconfig(b[1], state="hidden")
@@ -4250,8 +4251,7 @@ class Editor:
         self.cv.bind("<MouseWheel>", lambda e: self.wheel_zoom(e, 1 if e.delta > 0 else -1), add="+")
         self.cv.bind("<Button-4>", lambda e: self.wheel_zoom(e, 1), add="+")
         self.cv.bind("<Button-5>", lambda e: self.wheel_zoom(e, -1), add="+")
-        for k in ("orig", "repl"):
-            self.cv.tag_bind(self.views[k]["flat"].item, "<Button-3>", lambda e: (setattr(self, "zoom_dy", 0.0), setattr(self, "zoom_dx", 0.0), self.set_zoom(1.0)))
+        self.bind_ctx()
         self.pan_bind()
         # drag the replacement sprite up/down to resize it (keeps its width:height); writes Width/Height on release
         it = self.views["repl"]["flat"].item
@@ -4275,6 +4275,244 @@ class Editor:
                 paths = self.index.frames(f"{cif}_{rec}{suffix}")
                 if paths: return paths
         return []
+
+    # ---------- right-click menus on images and JSON files (Windows shell actions + editor shortcuts)
+    HL_BG = "#4a3a10"     # highlighted JSON files / records
+
+    def ctx_paths_variant(self, low, mood):
+        rec = self.views["repl"].get("rec")
+        if rec is None: return []
+        for cif in D.CIF_CANDIDATES:
+            p = self.index.frames(f"{cif}_{rec}{'_Low' if low else ''}{mood}")
+            if p: return p
+        return []
+
+    def ctx_paths_browser(self, key):
+        if key is None: return []
+        if key[0] == "name": return self.index.frames(key[1])
+        return self.index.flat_frames(key[0], key[1]) if isinstance(key[0], int) else []
+
+    def ctx_frame(self, P, paths):
+        """The frame on screen right now (animated), else the first."""
+        if not paths: return None
+        try: i = int((time.perf_counter() - P.t0) / P.ft) % len(paths) if P is not None and P.frames and P.ft else 0
+        except Exception: i = 0
+        return Path(paths[min(i, len(paths) - 1)])
+
+    def json_users(self, path):
+        """(file index, record index) of every record that uses this image (sprite or portrait), from its file name."""
+        stem = Path(path).stem.rsplit("-", 1)[0]; out = []
+        m = re.match(r"^(?:chld00i0\.rci|faces\.cif|tfac00i0\.rci)_(\d+)", stem, re.I)
+        m2 = re.match(r"^(\d+)_(\d+)$", stem)
+        for fi, f in enumerate(self.files):
+            for ri, r in enumerate(f.records):
+                if m: hit = r.get("FlatPortrait") == int(m.group(1))
+                elif m2:
+                    a, b = int(m2.group(1)), int(m2.group(2))
+                    hit = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")) == (a, b) or \
+                          (r.get("TextureArchive"), r.get("TextureRecord")) == (a, b)
+                else: hit = str(r.get("FlatTextureName")) == stem
+                if hit: out.append((fi, ri))
+        return out
+
+    def highlight_users(self, path):
+        hits = self.json_users(path)
+        self._hl = {"files": {fi for fi, _ in hits}, "recs": set(hits)}
+        if not hits:
+            self.fill_files(); self.fill_records(); return self.say(f"No JSON record uses {Path(path).name}.")
+        fi, ri = hits[0]
+        if self.filter_active() and fi not in self.fmap: self.clear_filter(); self.apply_filter()
+        self.fill_files()
+        if fi in self.fmap:
+            row = self.fmap.index(fi); self.flb.selection_clear(0, "end"); self.flb.selection_set(row); self.flb.see(row)
+            self.fi = fi; self.fill_records(); self.select_rec(ri)
+        nf = len(self._hl["files"])
+        self.say(f"{Path(path).name} is used by {len(hits)} record(s) in {nf} file(s), highlighted in the lists"
+                 + (": " + ", ".join(sorted(self.files[i].name for i in self._hl["files"])[:6]) if nf else "")
+                 + ". Right-click > Clear highlight to remove.")
+
+    def clear_highlight(self):
+        self._hl = None; self.fill_files(); self.fill_records()
+
+    @staticmethod
+    def _shell(path, verb=None):
+        path = str(path)
+        if os.name == "nt": os.startfile(path, verb) if verb else os.startfile(path)
+        else:
+            import subprocess; subprocess.Popen(["xdg-open", path])
+
+    def ctx_run(self, what, fn):
+        try: fn()
+        except Exception as ex: self.say(f"{what} failed: {ex}")
+
+    def open_with(self, path):
+        import subprocess
+        if os.name == "nt": subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", str(path)])
+        else: self._shell(path)
+
+    def show_in_explorer(self, path):
+        import subprocess
+        if os.name == "nt": subprocess.Popen(f'explorer /select,"{Path(path)}"')
+        else: self._shell(Path(path).parent)
+
+    def file_properties(self, path):
+        if os.name != "nt": return
+        import ctypes
+        from ctypes import wintypes
+
+        class SEI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("fMask", ctypes.c_ulong), ("hwnd", wintypes.HWND),
+                        ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+                        ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
+                        ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+                        ("dwHotKey", wintypes.DWORD), ("hIcon", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+        s = SEI(); s.cbSize = ctypes.sizeof(SEI); s.fMask = 0x0000000C; s.lpVerb = "properties"; s.lpFile = str(path); s.nShow = 1
+        if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(s)): raise OSError("Windows refused to show the properties")
+
+    def copy_text(self, t, msg):
+        self.cv.clipboard_clear(); self.cv.clipboard_append(t); self.say(msg)
+
+    def copy_image(self, path):
+        """Puts the PNG on the clipboard: as PNG (keeps transparency, for paint programs that read it) and as a plain
+        bitmap on white (for everything else)."""
+        im = Image.open(path).convert("RGBA")
+        if os.name != "nt": raise OSError("only on Windows")
+        import ctypes, io
+        from ctypes import wintypes
+        flat = Image.new("RGB", im.size, (255, 255, 255)); flat.paste(im, mask=im.getchannel("A"))
+        b = io.BytesIO(); flat.save(b, "BMP"); dib = b.getvalue()[14:]
+        b = io.BytesIO(); im.save(b, "PNG"); png = b.getvalue()
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        k.GlobalAlloc.restype = wintypes.HGLOBAL; k.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        k.GlobalLock.restype = ctypes.c_void_p; k.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        k.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        u.SetClipboardData.restype = wintypes.HANDLE; u.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        u.RegisterClipboardFormatW.restype = wintypes.UINT; u.OpenClipboard.argtypes = [wintypes.HWND]
+
+        def put(fmt, data):
+            h = k.GlobalAlloc(0x0002, len(data)); p = k.GlobalLock(h); ctypes.memmove(p, data, len(data)); k.GlobalUnlock(h)
+            u.SetClipboardData(fmt, h)
+        if not u.OpenClipboard(None): raise OSError("clipboard is busy")
+        try:
+            u.EmptyClipboard(); put(8, dib); put(u.RegisterClipboardFormatW("PNG"), png)
+        finally: u.CloseClipboard()
+        self.say(f"Copied {Path(path).name} to the clipboard.")
+
+    def duplicate_file(self, path):
+        p = Path(path); n = 1
+        while True:
+            q = p.with_name(f"{p.stem} copy{'' if n == 1 else ' ' + str(n)}{p.suffix}")
+            if not q.exists(): break
+            n += 1
+        shutil.copy2(p, q); self.reload_index_only(); self.say(f"Made {q.name} next to it.")
+
+    def trash_image(self, paths):
+        for p in paths: D.trash(p)
+        self.reload_index_only(); self.refresh_preview()
+        self.say(f"Moved {len(paths)} file(s) to the Recycle Bin (restore them from there).")
+
+    def trash_json(self, fi):
+        f = self.files[fi]; D.trash(f.path)
+        self.files.pop(fi); self.fi = None; self.ri = None
+        self.fill_files(); self.rlb.delete(0, "end")
+        self.say(f"Moved {f.name} to the Recycle Bin (restore it from there). Its records are gone from the editor.")
+
+    def _menu(self):
+        return tk.Menu(self.cv, tearoff=0, bg=BG, fg=FG, activebackground=ACCENT, activeforeground=TEXT, bd=1, relief="solid")
+
+    def ctx_image(self, e, paths, P=None, top=(), part=None):
+        """Right-click menu for a picture. paths = all frames of what was clicked; the frame on screen is the target."""
+        m = self._menu()
+        for lbl, cmd in top: m.add_command(label=lbl, command=cmd)
+        if top: m.add_separator()
+        cur = self.ctx_frame(P, paths)
+        if cur is None:
+            m.add_command(label="No loose PNG (vanilla art from arena2)", state="disabled")
+        else:
+            nm = cur.name; R = lambda t, f: (lambda: self.ctx_run(t, f))
+            m.add_command(label=f"Open  ({nm})", command=R("Open", lambda: (self._shell(cur), self.ctx_watch(paths))))
+            m.add_command(label="Edit (Paint or your image editor)", command=R("Edit", lambda: (self._shell(cur, "edit"), self.ctx_watch(paths))))
+            m.add_command(label="Open with…", command=R("Open with", lambda: (self.open_with(cur), self.ctx_watch(paths))))
+            m.add_separator()
+            m.add_command(label="Highlight JSONs using it", command=R("Highlight", lambda: self.highlight_users(cur)))
+            if getattr(self, "_hl", None): m.add_command(label="Clear highlight", command=self.clear_highlight)
+            m.add_separator()
+            m.add_command(label="Show in Explorer", command=R("Show in Explorer", lambda: self.show_in_explorer(cur)))
+            m.add_command(label="Copy image", command=R("Copy image", lambda: self.copy_image(cur)))
+            m.add_command(label="Copy full path", command=lambda: self.copy_text(str(cur), f"Copied the path of {nm}."))
+            m.add_command(label="Copy file name", command=lambda: self.copy_text(nm, f"Copied {nm}."))
+            if len(paths) > 1:
+                m.add_command(label=f"Copy all {len(paths)} frame paths",
+                              command=lambda: self.copy_text("\n".join(str(p) for p in paths), f"Copied {len(paths)} paths."))
+            m.add_separator()
+            m.add_command(label="Duplicate", command=R("Duplicate", lambda: self.duplicate_file(cur)))
+            d = self._menu()
+            d.add_command(label=f"Yes, move {nm} to the Recycle Bin", command=R("Delete", lambda: self.trash_image([cur])))
+            if len(paths) > 1:
+                d.add_command(label=f"Yes, move all {len(paths)} frames to the Recycle Bin", command=R("Delete", lambda: self.trash_image(paths)))
+            m.add_cascade(label="Delete…", menu=d)
+            m.add_command(label="Properties", command=R("Properties", lambda: self.file_properties(cur)))
+        self._ctx = m
+        try: m.tk_popup(e.x_root, e.y_root)
+        finally: m.grab_release()
+        return "break"
+
+    def ctx_watch(self, paths):
+        """Reload the preview when an opened image is saved (like double-click)."""
+        for p in paths:
+            try: self._watch[str(p)] = Path(p).stat().st_mtime
+            except OSError: pass
+        start = not self._watch_until or time.time() > self._watch_until
+        self._watch_until = time.time() + 1800
+        if start: self.cv.after(1000, self.check_watch)
+
+    def ctx_json(self, e):
+        i = self.flb.nearest(e.y); bb = self.flb.bbox(i)
+        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(self.fmap): return
+        fi = self.fmap[i]; f = self.files[fi]; p = Path(f.path); R = lambda t, fn: (lambda: self.ctx_run(t, fn))
+        if fi != self.fi: self.flb.selection_clear(0, "end"); self.flb.selection_set(i); self.pick_file()
+        m = self._menu()
+        m.add_command(label=f"Open  ({p.name})", command=R("Open", lambda: self._shell(p)))
+        m.add_command(label="Open in Notepad", command=R("Notepad", lambda: __import__("subprocess").Popen(["notepad.exe", str(p)])))
+        m.add_command(label="Open with…", command=R("Open with", lambda: self.open_with(p)))
+        m.add_separator()
+        m.add_command(label="Show in Explorer", command=R("Show in Explorer", lambda: self.show_in_explorer(p)))
+        m.add_command(label="Copy full path", command=lambda: self.copy_text(str(p), f"Copied the path of {p.name}."))
+        m.add_command(label="Copy file name", command=lambda: self.copy_text(p.name, f"Copied {p.name}."))
+        if getattr(self, "_hl", None): m.add_command(label="Clear highlight", command=self.clear_highlight)
+        m.add_separator()
+        if getattr(f, "source", None) is None:
+            d = self._menu()
+            d.add_command(label=f"Yes, move {p.name} to the Recycle Bin" + (" (unsaved changes are lost)" if f.dirty else ""),
+                          command=R("Delete", lambda: self.trash_json(fi)))
+            m.add_cascade(label="Delete…", menu=d)
+        m.add_command(label="Properties", command=R("Properties", lambda: self.file_properties(p)))
+        self._ctx = m
+        try: m.tk_popup(e.x_root, e.y_root)
+        finally: m.grab_release()
+        return "break"
+
+    def bind_ctx(self):
+        cv = self.cv
+        for k in ("orig", "repl"):
+            fl = self.views[k]["flat"]
+            cv.tag_bind(fl.item, "<Button-3>", lambda e, k=k: self.ctx_image(
+                e, self.shown_paths(k, "flat"), self.views[k]["flat"],
+                top=[("Fit zoom", lambda: (setattr(self, "zoom_dy", 0.0), setattr(self, "zoom_dx", 0.0), self.set_zoom(1.0)))]))
+            po = self.views[k]["portrait"]
+            cv.tag_bind(po.item, "<Button-3>", lambda e, k=k: self.ctx_image(
+                e, self.shown_paths(k, "portrait"), self.views[k]["portrait"], top=[("Enlarge", lambda k=k: self.portrait_popup(k))]))
+        cv.tag_bind(self.bigP.item, "<Button-3>", lambda e: self.ctx_image(
+            e, self.shown_paths(self._bigk, "portrait") if self._bigk else [], self.bigP,
+            top=[("Fit (zoom 1x)", self.big_fit), ("Close", self.close_big)]))
+        for v in self.variants["repl"]:
+            for it in (v["bg"], v["im"]):
+                cv.tag_bind(it, "<Button-3>", lambda e, v=v: self.ctx_image(e, self.ctx_paths_variant(v["low"], v["mood"]), None,
+                            top=[("Show this portrait", lambda: self.pick_variant(v["low"], v["mood"]))]))
+        self.flb.bind("<Button-3>", self.ctx_json)
+        for b in (self.bl, self.br):
+            b.cv.bind("<Button-3>", lambda e, b=b: (lambda i: self.ctx_image(e, self.ctx_paths_browser(b.items[i]["key"]), None)
+                                                     if i is not None else None)(b.index_at(e)))
 
     def edit_image(self, k, part):
         paths = self.shown_paths(k, part)

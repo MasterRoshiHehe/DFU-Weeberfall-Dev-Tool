@@ -117,6 +117,9 @@ The **Build** button under the file list swaps the right menu for the Build pane
 
 **Save & build** saves all changed files, adds new / drops missing files in the `.dfmod.json` file list, builds, then copies (only changed files).
 
+### Right-click menus
+Right-click any picture (sprites, small and enlarged portraits, the Up/Down variant boxes, browser tiles): Open, Edit (Paint or your image editor), Open with…, **Highlight JSONs using it** (marks the files and records that use the image and jumps to the first), Clear highlight, Show in Explorer, Copy image, Copy full path, Copy file name, Copy all frame paths, Duplicate, Delete… (Recycle Bin, confirm in the submenu), Properties. Sprites also get Fit zoom, portraits Enlarge, the enlarged portrait Fit/Close. Right-click a JSON file in the list: Open, Open in Notepad, Open with…, Show in Explorer, Copy full path, Copy file name, Delete…, Properties. Opened images reload in the preview when saved.
+
 ### Portrait controls (tab bar under the portrait preview)
 **Preview** (reactions, Sound, Censored, Player height, sprite sound), **Spots** (portrait spots: slide in, angle, view, anchor), **Tags** (Down portrait tags), **Mouth** (lip-sync mouth placement), **Files** (portrait files, Fill frames, Sprite sound, Original from). Opening Spots or Mouth switches the scene into that editing mode; the last page is remembered. All pages share one fixed-size box; on narrow windows the box moves to its own row under the portraits.
 
