@@ -1,5 +1,5 @@
 # dfmod_pack_gui.py - window for dfmod_pack (build .dfmod files without Unity). Built into DfmodPacker.exe.
-import json, os, queue, sys, threading, time, traceback
+import json, os, queue, sys, tempfile, threading, time, traceback
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -28,6 +28,12 @@ def save_cfg(d):
     try:
         CFG.parent.mkdir(parents=True, exist_ok=True); CFG.write_text(json.dumps(d, indent=2), encoding="utf-8")
     except Exception: pass
+
+
+def dfmod_pack_name(j):
+    """Lower-case mod title (the .dfmod file name start) from a .dfmod.json."""
+    try: return json.loads(Path(j).read_text(encoding="utf-8-sig")).get("ModTitle", "").lower() or "*"
+    except Exception: return "*"
 
 
 class QueueWriter:
@@ -541,7 +547,7 @@ class App(tk.Tk):
         self.busy = True; self.btn.config(state="disabled")
         ed.build_say(f"Building {', '.join(j.name.split('.')[0] for j in jsons)}... (about 2 minutes for the full mod)")
         self._t0 = time.time(); self._prog = (0.0, "starting...")
-        self._split = ed.b_split.get()
+        self._split = ed.b_split.get(); self._flat = not ed.b_sub.get()
         threading.Thread(target=self.worker, args=(jsons, targets), daemon=True).start()
 
     def install_outputs(self):
@@ -587,12 +593,24 @@ class App(tk.Tk):
                     ji = jsons.index(j)
                     def prog(i, n, text, ji=ji, name=j.name.split(".")[0]):
                         self._prog = ((ji + (i / n if n else 1) * 0.9) / len(jsons), f"{name}: {text}")
-                    if getattr(self, "_split", False): r = dfmod_pack.build_split(j, self.out_dir_for(j), targets, progress=prog)
-                    else: r = dfmod_pack.build(j, self.out_dir_for(j), targets, progress=prog)
+                    flat = getattr(self, "_flat", False); final = self.out_dir_for(j)
+                    dest = Path(tempfile.mkdtemp(prefix="dfmod-build-")) if flat else final
+                    if getattr(self, "_split", False): r = dfmod_pack.build_split(j, dest, targets, progress=prog)
+                    else: r = dfmod_pack.build(j, dest, targets, progress=prog)
+                    if flat:      # Windows .dfmod straight into the chosen folder, other platforms in their subfolders
+                        import shutil
+                        final.mkdir(parents=True, exist_ok=True)
+                        for f in dest.rglob("*.dfmod"):
+                            to = final if f.parent.name == "StandaloneWindows" else final / f.parent.name
+                            to.mkdir(parents=True, exist_ok=True)
+                            if (to / f.name).exists(): (to / f.name).unlink()
+                            shutil.move(str(f), str(to / f.name)); print(f"  -> {to / f.name}")
+                        shutil.rmtree(dest, ignore_errors=True)
                     self._prog = ((ji + 1) / len(jsons), f"{j.name.split('.')[0]}: " + ("done" if r else "FAILED"))
                     if r:
                         ok += 1; print(f"  done in {time.time() - t:.0f}s\n")
-                        outs = sorted(self.out_dir_for(j).glob("StandaloneWindows/*.dfmod")) or sorted(self.out_dir_for(j).rglob("*.dfmod"))
+                        outs = (sorted(self.out_dir_for(j).glob(f"{dfmod_pack_name(j)}*.dfmod")) if getattr(self, "_flat", False) else []) \
+                            or sorted(self.out_dir_for(j).glob("StandaloneWindows/*.dfmod")) or sorted(self.out_dir_for(j).rglob("*.dfmod"))
                         self._built = getattr(self, "_built", []) + [(str(j), [str(o) for o in outs])]
                     else: print("  FAILED\n")
                 except SystemExit as e: print(f"  FAILED: {e}\n")

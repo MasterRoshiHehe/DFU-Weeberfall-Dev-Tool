@@ -3190,14 +3190,15 @@ class Editor:
         self.b_json = tk.BooleanVar(value=cfg.get("b_json", True))
         self.b_snd = tk.BooleanVar(value=cfg.get("b_snd", True))
         self.b_split = tk.BooleanVar(value=cfg.get("b_split", False))
+        self.b_sub = tk.BooleanVar(value=cfg.get("b_sub", True))
         self.json_out = tk.StringVar(value=cfg.get("json_out", ""))
         self.sound_out = tk.StringVar(value=cfg.get("sound_out", ""))
         def keep(*a):
-            cfg.update(b_split=self.b_split.get(), b_dfmod=self.b_dfmod.get(), b_json=self.b_json.get(), b_snd=self.b_snd.get(),
+            cfg.update(b_split=self.b_split.get(), b_sub=self.b_sub.get(), b_dfmod=self.b_dfmod.get(), b_json=self.b_json.get(), b_snd=self.b_snd.get(),
                        json_out=self.json_out.get(), sound_out=self.sound_out.get(), out=self.app.out.get(),
                        targets=[k for k, v in self.app.tw.items() if v.get()] or ["win"])
             self.save_cfg_soon()
-        for v in (self.b_split, self.b_dfmod, self.b_json, self.b_snd, self.json_out, self.sound_out, self.app.out, *self.app.tw.values()):
+        for v in (self.b_split, self.b_sub, self.b_dfmod, self.b_json, self.b_snd, self.json_out, self.sound_out, self.app.out, *self.app.tw.values()):
             v.trace_add("write", keep)
 
         def folder(parent_, text, var, tip, on_pick=None):
@@ -3222,10 +3223,15 @@ class Editor:
         olab(P, "Outputs", fg=DIM).pack(anchor="w", pady=(12, 0))
         OCheck(P, "Build .dfmod", self.b_dfmod).pack(anchor="w", pady=(4, 0))
         folder(P, ".dfmod folder", self.app.out,
-               lambda: "Where the .dfmod is written (same as the Projects page Output folder). Empty = ModBuilds next to the Unity project.")
+               lambda: "Where the .dfmod is written (same as the Projects page Output folder), e.g. your game's "
+                       "StreamingAssets\\Mods folder while testing. Empty = ModBuilds next to the Unity project.")
         r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(4, 0))
         for k, t in (("win", "Windows"), ("osx", "macOS"), ("linux", "Linux")):
             OCheck(r, t, self.app.tw[k]).pack(side="left", padx=(0, 8))
+        sb_ = OCheck(P, "Platform subfolders", self.b_sub); sb_.pack(anchor="w", pady=(4, 0))
+        Tip(sb_, lambda e: "Ticked: StandaloneWindows / StandaloneOSX / StandaloneLinux64 folders inside the .dfmod folder (for "
+                           "releases). Unticked: the Windows .dfmod goes straight into the .dfmod folder, replacing the old one, "
+                           "so you can point it at your Mods folder while testing (macOS/Linux keep their subfolders if ticked).")
         sp = OCheck(P, "Split into Sprites + Portraits", self.b_split); sp.pack(anchor="w", pady=(4, 0))
         Tip(sp, lambda e: "Build '<mod> Sprites.dfmod' (everything except CifRci) and '<mod> Portraits.dfmod' (CifRci), each "
                           "with its own title + GUID. Needed when the textures pass Unity 2019's 4 GB per-.dfmod limit. "

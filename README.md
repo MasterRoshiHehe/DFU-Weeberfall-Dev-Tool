@@ -115,7 +115,7 @@ The **Build** button under the file list swaps the right menu for the Build pane
 - **NPCFR JSONs**: copied to the JSON folder (empty = StreamingAssets/FlatReplacements). NPCFR only reads loose JSONs, never from a .dfmod.
 - **Sounds**: the mod's Sound/PortraitSounds and Sound/SpriteSounds WAV/JSON files go into those subfolders of the sound folder (empty = StreamingAssets/Sound).
 
-**Save & build** saves all changed files, adds new / drops missing files in the `.dfmod.json` file list, builds, then copies (only changed files).
+Untick **Platform subfolders** to have the Windows .dfmod written straight into the **.dfmod folder** (e.g. your game's `StreamingAssets\Mods` while testing), replacing the old one. **Save & build** saves all changed files, adds new / drops missing files in the `.dfmod.json` file list, builds, then copies (only changed files).
 
 ### Right-click menus
 Click one of the 6 Up/Down portrait boxes, then **Ctrl+C** copies its image and **Ctrl+V** pastes the clipboard into it (an image from any program, or PNG files copied in Explorer: several files = all frames in name order; one image onto an animated portrait replaces frame 0). Replaced files go to the Recycle Bin. Also in the box's right-click menu.
