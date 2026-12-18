@@ -1741,7 +1741,7 @@ class Editor:
                 Tip(fb, lambda e: "Set Width/Height from the replacement PNG: 320 px tall = the original NPC's in-game height, "
                                   "width from the PNG's aspect ratio (taller PNGs get taller). The XML scale is taken into account.")
             if key == "Height":
-                sb_ = btn(cell, "Copy", self.copy_size_to_twins); sb_.pack(side="right", padx=(3, 0))
+                sb_ = btn(cell, "Copy", lambda: self.copy_size_menu(sb_)); sb_.pack(side="right", padx=(3, 0))
                 Tip(sb_, lambda e: self.twins_tip())
             var.trace_add("write", lambda *a, k=key: self.on_change(k))
             self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional, cell=cell)
@@ -3180,7 +3180,6 @@ class Editor:
     def flip_right(self, on=None):
         on = (not self.br.on) if on is None else on
         if on and self.build_on: self.toggle_build(False)
-        if on and getattr(self, "game_on", False): self.toggle_game(False)
         if on == self.br.on: return
         if on:
             self.br.frame.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
@@ -3303,7 +3302,6 @@ class Editor:
         on = (not self.build_on) if on is None else on
         if on == self.build_on: return
         if on:
-            if self.game_on: self.toggle_game(False)
             if self.br.on: self.flip_right(False)
             self.bpanel.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
         else:
@@ -3327,61 +3325,52 @@ class Editor:
         for v in (self.gl_conn, self.gl_follow, self.gl_rec, self.gl_img, self.gl_port): v.trace_add("write", keep)
         self.gl_conn.trace_add("write", lambda *a: self.gl_connect())
 
-        olab(P, "Game link", size=16).pack(anchor="w")
-        olab(P, "Needs the Weeberfall Dev Tool Link mod in the game. Works only on this PC (127.0.0.1); nothing in the game "
-                "or on disk is changed for good: restart the game to undo everything.", fg=DIM, wraplength=300,
-             justify="left").pack(anchor="w", fill="x", pady=(2, 0))
-        c = OCheck(P, "Connect to the game", self.gl_conn); c.pack(anchor="w", pady=(6, 0))
+        hd = tk.Frame(P, bg=PANEL); hd.pack(fill="x")
+        hl = olab(hd, "Game link", size=16); hl.pack(side="left")
+        Tip(hl, lambda e: "Needs the Weeberfall Dev Tool Link mod in the game. Works only on this PC (127.0.0.1); nothing in the "
+                          "game or on disk is changed for good: restart the game to undo everything.")
+        btn(hd, "Close", lambda: self.toggle_game(False)).pack(side="right")
+        c = OCheck(hd, "Connect", self.gl_conn); c.pack(side="right", padx=(0, 6))
         Tip(c, lambda e: "Keeps trying to connect while the game is not running, so you can leave it on")
-        self.gl_state = olab(P, "Not connected.", fg=DIM, wraplength=300, justify="left"); self.gl_state.pack(anchor="w", fill="x", pady=(2, 0))
-
-        olab(P, "Looking at", fg=DIM).pack(anchor="w", pady=(8, 0))
-        self.gl_look = olab(P, "Nothing", wraplength=300, justify="left"); self.gl_look.pack(anchor="w", fill="x")
-        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(4, 0))
+        self.gl_state = olab(P, "Not connected.", fg=DIM, wraplength=300, justify="left"); self.gl_state.pack(anchor="w", fill="x")
+        self.gl_look = olab(P, "Looking at: nothing", wraplength=300, justify="left"); self.gl_look.pack(anchor="w", fill="x", pady=(2, 0))
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(2, 0))
         b = btn(r, "Open it here", lambda: self.gl_send({"t": "pick"})); b.pack(side="left")
         Tip(b, lambda e: "Open the record of the NPC you look at (or talk to) in the game. Same as the pick key in game.")
         b = btn(r, "Set pick key", self.gl_bind_key); b.pack(side="left", padx=(3, 0))
         Tip(b, lambda e: "Then press the key you want in the game (Escape cancels). The tool remembers it and sets it again "
                          "every time it connects. Default: Numpad 0 (mod setting Link > PickKey).")
-        c = OCheck(P, "Follow my aim", self.gl_follow); c.pack(anchor="w", pady=(4, 0))
-        Tip(c, lambda e: "Open the record of every NPC you look at in the game, without pressing the pick key")
-
-        olab(P, "Records it could be", fg=DIM).pack(anchor="w", pady=(8, 0))
-        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="x", pady=(2, 0))
-        self.gl_lb = tk.Listbox(lf, height=4, bg=BG, fg=FG, selectbackground=ACCENT, relief="sunken", bd=2, highlightthickness=0,
+        c = OCheck(r, "Follow", self.gl_follow); c.pack(side="left", padx=(6, 0))
+        Tip(c, lambda e: "Follow my aim: open the record of every NPC you look at in the game, without pressing the pick key")
+        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="x", pady=(3, 0))
+        self.gl_lb = tk.Listbox(lf, height=3, bg=BG, fg=FG, selectbackground=ACCENT, relief="sunken", bd=2, highlightthickness=0,
                                 exportselection=False, activestyle="none")
         self.gl_lb.pack(fill="x"); self.gl_lb.bind("<<ListboxSelect>>", lambda e: self.gl_pick_cand())
-        Tip(self.gl_lb, lambda e: "Records with this NPC's flat, replacement and portrait. Best first: the ones whose "
-                                  "conditions fit where you are, your own files, highest Priority. Click one to open it.")
-
-        olab(P, "Live changes", fg=DIM).pack(anchor="w", pady=(8, 0))
-        c = OCheck(P, "Send record edits to the game", self.gl_rec); c.pack(anchor="w")
+        Tip(self.gl_lb, lambda e: "Records it could be: same flat, replacement and portrait as the picked NPC. Best first: the "
+                                  "ones whose conditions fit where you are, your own files, highest Priority. Click one to open it.")
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(3, 0))
+        c = OCheck(r, "Live records", self.gl_rec); c.pack(side="left")
         Tip(c, lambda e: "Each changed JSON file goes to the game about once a second while you edit (saved or not). The game "
                          "rebuilds NPC Flat Replacer's records and replaces the NPCs around you again.")
-        c = OCheck(P, "Send image edits to the game", self.gl_img); c.pack(anchor="w")
+        c = OCheck(r, "Live images", self.gl_img); c.pack(side="left", padx=(8, 0))
         Tip(c, lambda e: "When a PNG of the shown record changes (paste, drop, your image editor), the game loads it at once. "
-                         "Images that are not in the .dfmod yet need the Harmony mod in the game.")
-        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(4, 0))
+                         "New portrait files reach Dynamic Portraits too (reopen the conversation).")
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(3, 0))
         b = btn(r, "Send now", self.gl_send_now); b.pack(side="left")
         Tip(b, lambda e: "Send this record's file and all its images (sprite frames + every portrait) to the game now")
         b = btn(r, "Refresh", lambda: self.gl_send({"t": "refresh"})); b.pack(side="left", padx=(3, 0))
         Tip(b, lambda e: "Replace the NPCs around you again")
         b = btn(r, "Undo", self.gl_forget); b.pack(side="left", padx=(3, 0))
         Tip(b, lambda e: "Make the game forget every record and image sent from here (back to its own files)")
-
-        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(8, 0))
-        olab(r, "Port", fg=DIM).pack(side="left")
-        e = tk.Entry(r, textvariable=self.gl_port, width=7, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
-        e.pack(side="left", padx=(4, 0), ipady=1); e.bind("<Return>", lambda ev: self.gl_connect(restart=True))
-        Tip(e, lambda ev: "Must match the mod's setting Link > Port (default 47630). Enter reconnects.")
-        btn(r, "Close", lambda: self.toggle_game(False)).pack(side="right")
-
-        olab(P, "Log", fg=DIM).pack(anchor="w", pady=(6, 0))
-        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="both", expand=True, pady=(2, 0))
-        self.gl_log_t = tk.Text(lf, height=6, bg=BG, fg=FG, relief="sunken", bd=2, wrap="word", font=("Consolas", 9),
+        e = tk.Entry(r, textvariable=self.gl_port, width=6, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
+        e.pack(side="right", ipady=1); e.bind("<Return>", lambda ev: self.gl_connect(restart=True))
+        Tip(e, lambda ev: "Port: must match the mod's setting Link > Port (default 47630). Enter reconnects.")
+        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="x", pady=(3, 0))
+        self.gl_log_t = tk.Text(lf, height=2, bg=BG, fg=FG, relief="sunken", bd=2, wrap="word", font=("Consolas", 9),
                                 state="disabled", highlightthickness=0)
         sb = ttk.Scrollbar(lf, command=self.gl_log_t.yview, style="Stone.Vertical.TScrollbar"); self.gl_log_t.config(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y"); self.gl_log_t.pack(side="left", fill="both", expand=True)
+        Tip(self.gl_log_t, lambda e: "Log of what went to and came from the game")
         self.gl_log_t.tag_configure("err", foreground="#ff6060")
         self.cv.after(300, self.gl_connect); self.cv.after(400, self.gl_pump)
         return P
@@ -3389,12 +3378,11 @@ class Editor:
     def toggle_game(self, on=None):
         on = (not self.game_on) if on is None else on
         if on == self.game_on: return
-        if on:
-            if self.build_on: self.toggle_build(False)
-            if self.br.on: self.flip_right(False)
-            self.gpanel.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
+        if on:      # docked at the bottom of the right column, under the record form (which keeps the rest)
+            first = self.gpanel.master.pack_slaves()
+            self.gpanel.pack(side="bottom", fill="x", pady=(6, 0), **({"before": first[0]} if first else {}))
         else:
-            self.rform.pack(fill="both", expand=True, before=self.gpanel); self.gpanel.pack_forget()
+            self.gpanel.pack_forget()
         self.game_on = on; self.repaint()
 
     def gl_log(self, text, err=False):
@@ -3445,7 +3433,7 @@ class Editor:
         elif t == "_disconnected":
             self.gl_hello = None
             self.gl_state.config(text="Not connected. Start the game with the Weeberfall Dev Tool Link mod enabled.")
-            self.gl_look.config(text="Nothing")
+            self.gl_look.config(text="Looking at: nothing")
             self.gl_log("Game disconnected.")
         elif t == "hello":
             self.gl_hello = m
@@ -3464,11 +3452,11 @@ class Editor:
                 self.gl_hello["key"] = m.get("key")
                 self.gl_state.config(text=re.sub(r"Pick key in game: .*$", f"Pick key in game: {m.get('key')}.", self.gl_state.cget("text")))
         elif t == "look":
-            self.gl_look.config(text=GL.describe(m))
+            self.gl_look.config(text="Looking at: " + GL.describe(m))
             if self.gl_follow.get() and not m.get("none") and m.get("static"): self.gl_jump(m, quiet=True)
         elif t == "pick":
             if m.get("none"): self.gl_log("Pick: no NPC in sight."); return
-            self.gl_look.config(text=GL.describe(m)); self.gl_jump(m)
+            self.gl_look.config(text="Looking at: " + GL.describe(m)); self.gl_jump(m)
         elif t in ("applied", "texdone", "log"):
             msg = m.get("msg", ""); self.gl_log(msg, msg.startswith(("Error", "Could not", "NPC Flat Replacer not")))
             self.say("Game: " + msg)
@@ -4326,6 +4314,68 @@ class Editor:
         return (f"Copy Width / Height / Exact dimensions to the {len(tw)} other record(s) with the same original NPC and replacement PNG"
                 f" ({diff} differ now): " + ", ".join(names[:8]) + (" ..." if len(names) > 8 else "")
                 + ". Shift/Ctrl-click several records to copy each one's size to its own duplicates.")
+
+    def sprite_twins(self, r):
+        """Every other record (your files) that shows the same replacement PNG, whatever NPC it replaces."""
+        ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+        if not isinstance(ra, int) or not isinstance(rr, int) or ra <= 0: return []
+        return [(fi, i) for fi, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch")
+                for i, x in enumerate(f.records)
+                if x is not r and (x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord")) == (ra, rr)]
+
+    def xml_scale_of(self, x):
+        """The XML scale the game multiplies this record's Width/Height by: the replacement's XML, else (when the
+        replacement has none) the replaced original NPC's."""
+        def xml(a_, r_):
+            if not isinstance(a_, int) or not isinstance(r_, int): return None
+            xp = self.xml_index.get(f"{a_}_{r_}-0", ".xml") or self.xml_index.get(f"{a_:03d}_{r_}-0", ".xml")
+            return D.read_xml_scale(xp) if xp else None
+        ra, rr, ta, tr = (x.get(k) for k in ("ReplaceTextureArchive", "ReplaceTextureRecord", "TextureArchive", "TextureRecord"))
+        sc = xml(ra, rr)
+        if not sc and (ta, tr) != (ra, rr): sc = xml(ta, tr)
+        return sc or (1.0, 1.0)
+
+    def copy_size_menu(self, w):
+        r = self.cur()
+        if r is None: return
+        m = tk.Menu(self.cv, tearoff=0, bg=BG, fg=FG, activebackground=ACCENT, activeforeground="#ffffff")
+        same = [(r, tw) for r, tw in self.copy_sources() if tw]
+        m.add_command(label=f"Same original NPC + same sprite ({sum(len(t) for _, t in same)})", command=self.copy_size_to_twins,
+                      state="normal" if same else "disabled")
+        sp = self.sprite_twins(r)
+        m.add_command(label=f"Every record with this sprite, same size in game ({len(sp)})",
+                      command=lambda: self.copy_size_visual(sp), state="normal" if sp else "disabled")
+        groups = {}
+        for fi, i in sp:
+            x = self.files[fi].records[i]; groups.setdefault((x.get("TextureArchive"), x.get("TextureRecord")), []).append((fi, i))
+        if len(groups) > 1:
+            m.add_separator()
+            for (ta, tr), tw in sorted(groups.items(), key=lambda kv: str(kv[0])):
+                m.add_command(label=f"Only where it replaces {ta}_{tr} ({len(tw)})", command=lambda tw=tw: self.copy_size_visual(tw))
+        try: m.tk_popup(w.winfo_rootx(), w.winfo_rooty() + w.winfo_height())
+        finally: m.grab_release()
+
+    def copy_size_visual(self, targets):
+        """Give the target records the same in-game size as the shown record: Width/Height are world units in game,
+        divided by each target's own XML scale (that can come from the NPC it replaces), so they look the same."""
+        r = self.cur()
+        if r is None or not targets: return
+        world = getattr(self.views["repl"]["flat"], "world", None)
+        if not world: return self.say("This record's in-game size is unknown (no replacement PNG found).")
+        w, h = world
+        fis = sorted({self.fi} | {fi for fi, _ in targets}); self.snap(fi=fis)
+        changed = 0
+        for fi, i in targets:
+            x = self.files[fi].records[i]; sx, sy = self.xml_scale_of(x)
+            nw, nh = round(w / sx, 3), round(h / sy, 3)
+            if (x.get("Width"), x.get("Height")) != (nw, nh):
+                N.set_field(x, "Width", nw); N.set_field(x, "Height", nh); self.files[fi].dirty = True; changed += 1
+        rows = self.rlb.curselection(); ytop = self.rlb.yview()[0]
+        self._iss_cache = {}; self.fill_files(); self.fill_records()
+        for row in rows: self.rlb.selection_set(row)
+        self.rlb.yview_moveto(ytop)
+        self.say(f"In-game size {w:.2f}x{h:.2f} copied to {changed} of {len(targets)} record(s) in {len(fis)} file(s) "
+                 "(Width/Height adjusted for each one's XML scale; not saved yet, Ctrl+Z undoes).")
 
     def copy_size_to_twins(self):
         srcs = [(r, tw) for r, tw in self.copy_sources() if tw]
