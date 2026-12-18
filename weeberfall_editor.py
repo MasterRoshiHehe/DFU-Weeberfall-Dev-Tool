@@ -62,15 +62,17 @@ FIELDS = [
 # Not free text: one picker per group below, built from TAG_GROUPS (the tags Conversation Mode knows). To add a group (e.g.
 # Age), add a line here; each record gets at most one tag of each group. Unknown tags already in a file are kept.
 TAG_GROUPS = [
-    ("Khajiit form", ["Ohmes", "Ohmes-raht"],
-     "Ohmes = elf-like with cat ears and tail (cat girls), Ohmes-raht = Ohmes with more fur. - = cat-folk (Cathay etc.) "
+    ("Khajiit form", ["Ohmes"],
+     "Ohmes = elf-like with cat ears and tail (cat girls). - = cat-folk (Cathay etc.) "
      "or not a Khajiit. Conversation Mode: NYA voice and appearance lines."),
 ]
+# Groups that only make sense for some records: the picker row is hidden unless this test passes (or a tag is already set).
+TAG_GROUP_SHOW = {"Khajiit form": lambda r: r.get("NameBank") == 6}
 for _g, _vals, _tip in TAG_GROUPS:
     FIELDS.append(("NpcTag:" + _g, _g, "taggroup", _vals, False))
 # NpcTags: our own list of plain words on a record (NPC Flat Replacer ignores it); Conversation Mode reads each word as
-# the web condition NpcTag:<word>, case-insensitive. Khajiit forms for now: Ohmes, Ohmes-raht; untagged Khajiit = cat-folk.
-KHAJIIT_FORMS = ("Ohmes", "Ohmes-raht")
+# the web condition NpcTag:<word>, case-insensitive. Khajiit forms for now: Ohmes; untagged Khajiit = cat-folk.
+KHAJIIT_FORMS = ("Ohmes",)
 TAG_NONE = "-"
 
 
@@ -1750,7 +1752,7 @@ class Editor:
             if optional:
                 OCheck(form, text, use, command=lambda k=key: self.on_change(k)).grid(row=row, column=0, sticky="w")
             else:
-                olab(form, text).grid(row=row, column=0, sticky="w", padx=(OText.BOX + 6, 0))
+                lab_ = olab(form, text); lab_.grid(row=row, column=0, sticky="w", padx=(OText.BOX + 6, 0))
             var = tk.StringVar(); cell = tk.Frame(form, bg=PANEL); cell.grid(row=row, column=1, sticky="ew", pady=1)
             if kind == "bool":
                 var = tk.BooleanVar(); widget = OCheck(cell, "", var)
@@ -1786,7 +1788,8 @@ class Editor:
                 sb_ = btn(cell, "Copy", lambda: self.copy_size_menu(sb_)); sb_.pack(side="right", padx=(3, 0))
                 Tip(sb_, lambda e: self.twins_tip())
             var.trace_add("write", lambda *a, k=key: self.on_change(k))
-            self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional, cell=cell)
+            self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional, cell=cell,
+                               label=None if optional else lab_)
             Tip(widget, lambda e, k=key: "\n".join(getattr(self, "_field_msgs", {}).get(k, [])))
         row = len(FIELDS)
         olab(form, "Other fields (JSON)").grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
@@ -2258,7 +2261,19 @@ class Editor:
             self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
         finally:
             self._loading = False
+        self.tag_rows(r)
         self.show_msgs(); self.refresh_preview(); self.pod_btn_text()
+
+    def tag_rows(self, r):
+        """Show a tag group's picker only where it applies (TAG_GROUP_SHOW), e.g. Khajiit form only for the Khajiit name bank."""
+        for g, test in TAG_GROUP_SHOW.items():
+            w = self.w.get("NpcTag:" + g)
+            if not w: continue
+            show = r is not None and (test(r) or group_tag(r, g) is not None)
+            for wid in (w["label"], w["cell"]):
+                if wid is None: continue
+                if show: wid.grid()
+                else: wid.grid_remove()
 
     def regions_text(self, v):
         if not isinstance(v, list) or not v: return "(blank)"
@@ -2305,6 +2320,7 @@ class Editor:
             f.dirty = True; self.fill_files()
             if self.ri in self.rmap:
                 row = self.rmap.index(self.ri); self.rlb.delete(row); self.rlb.insert(row, self.rec_label(self.ri, r)); self.rlb.selection_set(row)
+        if key == "NameBank": self.tag_rows(r)
         self.show_msgs()
         if key in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait",
                    "Width", "Height", "UseExactDimensions"):
@@ -3899,7 +3915,7 @@ class Editor:
 
     FLAGS = ("Any record", "Has lower portrait", "No lower portrait", "Has portrait spots", "No portrait spots",
              "Has Down tags", "Lower portrait, no tags", "Has mouth overlay", "No mouth overlay", "Mouth differs per portrait", "Missing portrait files", "Missing sprite files", "Unsaved file",
-             "Khajiit: Ohmes", "Khajiit: Ohmes-raht", "Khajiit: Cathay / no form", "Khajiit name bank, no form")
+             "Khajiit: Ohmes", "Khajiit: Cathay / no form", "Khajiit name bank, no form")
 
     def flag_match(self, r, flag, fi=None):
         if flag == self.FLAGS[0]: return True
@@ -3928,7 +3944,6 @@ class Editor:
         if flag.startswith("Khajiit"):
             form = self.khajiit_form(r)
             if flag == "Khajiit: Ohmes": return form == "Ohmes"
-            if flag == "Khajiit: Ohmes-raht": return form == "Ohmes-raht"
             if flag == "Khajiit: Cathay / no form": return form in (None, "", "Cathay") and r.get("NameBank") == 6
             return r.get("NameBank") == 6 and not form
         if flag == "Unsaved file": return fi is not None and bool(getattr(self.files[fi], "dirty", False))
@@ -4440,10 +4455,12 @@ class Editor:
         rows = self.selected_records()
         if len(rows) < 2: return self.say("Select several records first (Shift/Ctrl-click in Records), then click Selected.")
         form = group_tag(r, group); key = "NpcTags"
-        recs = self.files[self.fi].records; self.snap(fi=[self.fi]); n = 0
+        recs = self.files[self.fi].records; self.snap(fi=[self.fi]); n = skipped = 0
         for i in rows:
             x = recs[i]
             if x is r: continue
+            test = TAG_GROUP_SHOW.get(group)
+            if form and test and not test(x): skipped += 1; continue
             before = json.dumps(x.get(key))
             set_group_tag(x, group, form)
             if json.dumps(x.get(key)) != before: n += 1
@@ -4452,7 +4469,8 @@ class Editor:
         self.fill_files(); self.fill_records()
         for row in sel: self.rlb.selection_set(row)
         self.rlb.yview_moveto(ytop)
-        self.say(f"{group}: {form or 'none'} set on {n} of {len(rows) - 1} other selected record(s) (not saved yet; Ctrl+Z undoes).")
+        self.say(f"{group}: {form or 'none'} set on {n} of {len(rows) - 1} other selected record(s)"
+                 + (f", {skipped} skipped (not this name bank)" if skipped else "") + " (not saved yet; Ctrl+Z undoes).")
 
     def copy_size_to_twins(self):
         srcs = [(r, tw) for r, tw in self.copy_sources() if tw]
