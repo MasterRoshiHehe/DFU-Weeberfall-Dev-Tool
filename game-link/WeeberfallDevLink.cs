@@ -33,7 +33,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         static Mod mod;
         public static DevLink Instance;
 
@@ -352,6 +352,12 @@ namespace WeeberfallDevLink
             string report = Npcfr.Rebuild();
             if (report == null) { SendLog("Could not rebuild NPC Flat Replacer's records: " + Npcfr.Why); return; }
             report += DpBridge.FeedRecords(Npcfr.Overlay.Values);
+            if (!Npcfr.LastChangedNpcfr)
+            {
+                Send(new J().S("t", "applied").S("msg", report + " Only portrait data changed, so the NPCs were not replaced again "
+                    + "(reopen the conversation to see it).").I("npcs", -1).End());
+                return;
+            }
             StartCoroutine(Refresh(report));
         }
 
@@ -400,6 +406,7 @@ namespace WeeberfallDevLink
                 files++;
                 live += TexOverride.Set(name, bytes);
                 if (DpBridge.Inject(name, TexOverride.Get(name))) dp++;
+                DpBridge.MarkLowArt(name);
                 if (SpriteName.IsMatch(name)) sprites = true;
             }
             HarmonyHook.Wanted = true;
@@ -419,7 +426,7 @@ namespace WeeberfallDevLink
         public static string Why;
         public static readonly Dictionary<string, string> Overlay = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static Type frType, recType, entryType;
-        static FieldInfo dictField, reqField, timeField, entryRecord, entryFrames;
+        static FieldInfo dictField, reqField, timeField, entryRecord, entryFrames, specField;
         static bool searched, ok;
 
         public static bool Find()
@@ -441,6 +448,8 @@ namespace WeeberfallDevLink
             {
                 entryRecord = entryType.GetField("Record", F);
                 entryFrames = entryType.GetField("AnimationFrames", F);
+                specField = entryType.GetField("Specificity", F);
+                if (specField != null && specField.FieldType != typeof(byte)) specField = null;
             }
             ok = recType != null && dictField != null && reqField != null && entryType != null && entryRecord != null;
             if (!ok) Why = "this NPC Flat Replacer version is different from the one the link was written for (missing "
@@ -488,44 +497,36 @@ namespace WeeberfallDevLink
                 texts[kv.Key] = kv.Value;
             }
 
-            var serializer = new fsSerializer();
             var listType = typeof(List<>).MakeGenericType(recType);
             var byKey = new Dictionary<uint, List<object>>();
             var order = new List<uint>();
-            int records = 0; var badFiles = new List<string>();
-            var cache = new Dictionary<string, Texture2D>();
+            int records = 0, parsed = 0; var badFiles = new List<string>();
+            bool npcfrChanged = !everBuilt; everBuilt = true;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             foreach (var n in names)
             {
-                fsData data;
-                if (fsJsonParser.Parse(texts[n], out data).Failed) { badFiles.Add(n); continue; }
-                object list = null;
-                if (serializer.TryDeserialize(data, listType, ref list).Failed || list == null) { badFiles.Add(n); continue; }
-                foreach (var rec in (IList)list)
+                // v1.2: a file whose text did not change since the last rebuild keeps its parsed records (parsing all
+                // ~70 files took ~130 ms per edit).
+                Parsed pf;
+                if (!parsedFiles.TryGetValue(n, out pf) || pf.Text != texts[n])
                 {
-                    int ta = GetInt(rec, "TextureArchive", -1), tr = GetInt(rec, "TextureRecord", -1);
-                    if (ta == -1 || tr == -1) continue;
-                    int ra = GetInt(rec, "ReplaceTextureArchive", -1), rr = GetInt(rec, "ReplaceTextureRecord", -1);
-                    string ftn = Get(rec, "FlatTextureName") as string;
-                    bool vanilla = ra > 0 && rr > -1, named = !string.IsNullOrEmpty(ftn), custom = true;
-                    Texture2D[] frames = null;
-                    if (!vanilla && named)
-                    {
-                        var l = new List<Texture2D>();
-                        Texture2D t;
-                        while (TryTex(ftn + l.Count, cache, out t)) { t.filterMode = DaggerfallUI.Instance.GlobalFilterMode; l.Add(t); }
-                        if (l.Count < 1) custom = false; else frames = l.ToArray();
-                    }
-                    if (!(custom || vanilla)) continue;
-                    var e = Activator.CreateInstance(entryType, true);
-                    entryRecord.SetValue(e, rec);
-                    if (entryFrames != null) entryFrames.SetValue(e, (!vanilla && named) ? frames : null);
-                    uint key = ((uint)ta << 16) + (uint)tr;
+                    var old = pf;
+                    pf = Parse(n, texts[n], listType);
+                    parsedFiles[n] = pf; parsed++;
+                    if (old == null || old.Sig != pf.Sig) npcfrChanged = true;
+                }
+                if (pf.Bad) { badFiles.Add(n); continue; }
+                foreach (var kv in pf.Entries)
+                {
+                    if (specField != null) specField.SetValue(kv.Value, (byte)0);
                     List<object> bucket;
-                    if (!byKey.TryGetValue(key, out bucket)) { byKey[key] = bucket = new List<object>(); order.Add(key); }
-                    bucket.Add(e);
+                    if (!byKey.TryGetValue(kv.Key, out bucket)) { byKey[kv.Key] = bucket = new List<object>(); order.Add(kv.Key); }
+                    bucket.Add(kv.Value);
                     records++;
                 }
             }
+ LastChangedNpcfr = npcfrChanged;
+            Debug.Log("[DevLink] NPCFR rebuild: " + (npcfrChanged ? "" : "no NPC Flat Replacer field changed, ") + + records + " records, " + parsed + " file(s) parsed, " + sw.ElapsedMilliseconds + " ms.");
 
             var dict = (IDictionary)Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(typeof(uint), entryType.MakeArrayType()));
             foreach (var key in order)
@@ -540,6 +541,60 @@ namespace WeeberfallDevLink
             return "Records: " + records + " from " + names.Count + " file(s); the tool's version of " + replaced + " file(s) used"
                 + (added > 0 ? ", " + added + " file(s) the game does not have added" : "")
                 + (badFiles.Count > 0 ? "; NOT read (bad JSON): " + string.Join(", ", badFiles.ToArray()) : "") + ".";
+        }
+
+        public static bool LastChangedNpcfr;
+        class Parsed { public string Text, Sig; public bool Bad; public List<KeyValuePair<uint, object>> Entries = new List<KeyValuePair<uint, object>>(); }
+        static readonly Dictionary<string, Parsed> parsedFiles = new Dictionary<string, Parsed>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<string, Texture2D> texCache = new Dictionary<string, Texture2D>();
+        static readonly fsSerializer serializer = new fsSerializer();
+        static bool everBuilt;
+
+        static Parsed Parse(string n, string text, Type listType)
+        {
+            var pf = new Parsed { Text = text };
+            var cache = texCache;
+            fsData data;
+            object list = null;
+            if (fsJsonParser.Parse(text, out data).Failed || serializer.TryDeserialize(data, listType, ref list).Failed || list == null)
+            {
+                pf.Bad = true; return pf;
+            }
+            foreach (var rec in (IList)list)
+            {
+                    int ta = GetInt(rec, "TextureArchive", -1), tr = GetInt(rec, "TextureRecord", -1);
+                if (ta == -1 || tr == -1) continue;
+                int ra = GetInt(rec, "ReplaceTextureArchive", -1), rr = GetInt(rec, "ReplaceTextureRecord", -1);
+                string ftn = Get(rec, "FlatTextureName") as string;
+                bool vanilla = ra > 0 && rr > -1, named = !string.IsNullOrEmpty(ftn), custom = true;
+                Texture2D[] frames = null;
+                if (!vanilla && named)
+                {
+                    var l = new List<Texture2D>();
+                    Texture2D t;
+                    while (TryTex(ftn + l.Count, cache, out t)) { t.filterMode = DaggerfallUI.Instance.GlobalFilterMode; l.Add(t); }
+                    if (l.Count < 1) custom = false; else frames = l.ToArray();
+                }
+                if (!(custom || vanilla)) continue;
+                var e = Activator.CreateInstance(entryType, true);
+                entryRecord.SetValue(e, rec);
+                if (entryFrames != null) entryFrames.SetValue(e, (!vanilla && named) ? frames : null);
+                pf.Entries.Add(new KeyValuePair<uint, object>(((uint)ta << 16) + (uint)tr, e));
+            }
+            // What NPC Flat Replacer itself reads (its record fields), so edits of other keys (PortraitFocus, tags,
+            // mouth...) don't make the NPCs around the player get replaced again.
+            var sb = new StringBuilder();
+            foreach (var rec in (IList)list)
+                foreach (var f in recType.GetFields())
+                {
+                    var v = f.GetValue(rec);
+                    var arr = v as Array;
+                    if (arr != null) foreach (var x in arr) sb.Append(x).Append(',');
+                    else sb.Append(v);
+                    sb.Append('|');
+                }
+            pf.Sig = sb.ToString();
+            return pf;
         }
 
         static bool TryTex(string name, Dictionary<string, Texture2D> cache, out Texture2D t)
@@ -802,14 +857,50 @@ namespace WeeberfallDevLink
                 var parse = t.GetMethod("ParseClickJson", S);
                 var fc = t.GetField("clickRecords", S); var fp = t.GetField("portraitRecords", S);
                 if (load == null || parse == null || fc == null || fp == null) return "";
-                load.Invoke(null, null);
                 var c = fc.GetValue(null) as IList; var p = fp.GetValue(null) as IList;
+                if (baseClick == null || c == null || p == null || c != lastC || p != lastP)
+                {
+                    // the files' squares, read once (DP's own load parses every NPCFR JSON: slow)
+                    load.Invoke(null, null);
+                    c = fc.GetValue(null) as IList; p = fp.GetValue(null) as IList;
+                    baseClick = new List<object>(); foreach (var o in c) baseClick.Add(o);
+                    basePortrait = new List<object>(); foreach (var o in p) basePortrait.Add(o);
+                }
+                c.Clear(); foreach (var o in baseClick) c.Add(o);
+                p.Clear(); foreach (var o in basePortrait) p.Add(o);
+                lastC = c; lastP = p;
                 int c0 = c.Count, p0 = p.Count;
                 foreach (var text in texts) parse.Invoke(null, new object[] { text });
                 MoveToFront(c, c0); MoveToFront(p, p0);   // the tool's versions win over the files on disk
                 return " Dynamic Portraits' Lower click squares updated.";
             }
             catch (Exception e) { Debug.LogWarning("[DevLink] Dynamic Portraits click squares: " + e.Message); return ""; }
+        }
+
+        static List<object> baseClick, basePortrait;
+        static IList lastC, lastP;
+
+        // Conversation Mode remembers per portrait whether it has any _Low art (files / .dfmod only) and frames the
+        // Upper spot when not. A _Low frame sent from the tool counts as art.
+        public static void MarkLowArt(string name)
+        {
+            int us = name.IndexOf(".RCI_", StringComparison.OrdinalIgnoreCase);
+            if (us < 0 || name.IndexOf("_Low", StringComparison.OrdinalIgnoreCase) < 0) return;
+            int end = us + 5;
+            while (end < name.Length && char.IsDigit(name[end])) end++;
+            try
+            {
+                Type cm = null;
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    try { cm = asm.GetType("ConversationMode.ConversationModeMain", false); } catch { }
+                    if (cm != null) break;
+                }
+                var f = cm == null ? null : cm.GetField("lowArt", S);
+                var d = f == null ? null : f.GetValue(null) as Dictionary<string, bool>;
+                if (d != null) d[name.Substring(0, end)] = true;
+            }
+            catch { }
         }
 
         static void MoveToFront(IList l, int from)
