@@ -10,7 +10,7 @@ import dfdata as D
 import weeberfall_editor
 
 APP = "DFMod Packer + Weeberfall Editor"
-VERSION = "0.3.0"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
+VERSION = "0.4.0"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
 REPO = "MasterRoshiHehe/DFU-Weeberfall-Dev-Tool"
 DEFAULT_MODS = r"D:\Modding\DFU\mods\DFU Source Codes\daggerfall-unity-1.1.1-cve-2025\Assets\Game\Mods"
 CFG = Path(os.environ.get("APPDATA", Path.home())) / "DfmodPacker" / "settings.json"

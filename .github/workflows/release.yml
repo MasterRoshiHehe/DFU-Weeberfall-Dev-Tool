@@ -38,8 +38,15 @@ jobs:
             --add-data "src/PillarL.png;src" --add-data "src/PillarR.png;src" --add-data "src/Platform.png;src" \
             --add-data "src/daggerfall.otf;src" --add-data "src/portrait_bg.png;src" --add-data "src/tray.png;src" \
             --add-data "src/PlayerArrow.png;src" --add-data "src/dfui;src/dfui" \
-            --add-data "src/icon.ico;src" --add-data "src/Icon.png;src" \
+            --add-data "src/icon.ico;src" --add-data "src/Icon.png;src" --add-data "src/mouth;src/mouth" \
             --icon "src/icon.ico" --collect-data UnityPy --collect-all tkinterdnd2 dfmod_pack_gui.py
+
+      - name: Pack the game link mod (weeberfall dev tool link.dfmod)
+        shell: bash
+        run: |
+          python game-link/build_dfmod.py --out linkdist
+          mkdir -p release
+          cp "linkdist/StandaloneWindows/weeberfall dev tool link.dfmod" "release/weeberfall dev tool link.dfmod"
 
       - name: Package
         shell: pwsh
@@ -53,7 +60,7 @@ jobs:
           Copy-Item dist/DfmodPacker.exe, README.md, LICENSE $zipDir
           Compress-Archive -Path "$zipDir/*" -DestinationPath "release/DfmodPacker-$v.zip"
           Set-Location release
-          Get-ChildItem DfmodPacker.exe, "DfmodPacker-$v.zip" | ForEach-Object {
+          Get-ChildItem DfmodPacker.exe, "DfmodPacker-$v.zip", "weeberfall dev tool link.dfmod" | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
           } | Set-Content -Encoding ascii SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
@@ -75,7 +82,7 @@ jobs:
 
           **Windows may warn.** The exe is not code-signed, so SmartScreen can show "Windows protected your PC / unknown publisher" (More info > Run anyway), and a few antivirus engines may flag it with a generic heuristic. It is a PyInstaller bundle that checks GitHub for updates, which is what those heuristics tend to react to. Check the file against \`SHA256SUMS.txt\` if you want to be sure it is untouched.
 
-          Files: \`DfmodPacker.exe\` (the app; the in-app updater uses this one), \`DfmodPacker-$v.zip\` (same exe + README + LICENSE), \`SHA256SUMS.txt\`.
+          Files: \`DfmodPacker.exe\` (the app; the in-app updater uses this one), \`DfmodPacker-$v.zip\` (same exe + README + LICENSE), \`weeberfall dev tool link.dfmod\` (the in-game companion for the Game link panel: copy it into DFU's StreamingAssets/Mods), \`SHA256SUMS.txt\`.
 
           See "Is this safe?" in the README for what the app does and where it writes.
           NOTES
