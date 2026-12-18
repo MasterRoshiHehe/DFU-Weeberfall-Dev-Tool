@@ -5,7 +5,7 @@ from pathlib import Path
 FIELD_ORDER = ["Replacement", "Category", "Description", "Original", "Regions", "Locations", "Location", "FactionId",
                "BuildingType", "LocationTypes", "QualityMin", "QualityMax", "NameBank", "Gender", "SocialGroup",
                "TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatTextureName",
-               "UseExactDimensions", "Width", "Height", "FlatPortrait", "Priority"]
+               "UseExactDimensions", "Width", "Height", "FlatPortrait", "Priority", "NpcTags"]
 REQUIRED = ["Regions", "FactionId", "BuildingType", "QualityMin", "QualityMax", "TextureArchive", "TextureRecord",
             "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatTextureName", "UseExactDimensions", "FlatPortrait", "Priority"]
 INT_FIELDS = ["FactionId", "BuildingType", "LocationTypes", "QualityMin", "QualityMax", "NameBank", "Gender", "SocialGroup",

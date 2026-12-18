@@ -57,7 +57,15 @@ FIELDS = [
     ("Width", "Width", "float", None, True),
     ("Height", "Height", "float", None, True),
     ("Priority", "Priority", "combo_int", [(p, str(p)) for p in D.PRIORITIES], False),
+    ("NpcTags", "NPC tags", "tags", None, True),
 ]
+# NpcTags: our own list of plain words on a record (NPC Flat Replacer ignores it); Conversation Mode reads each word as
+# the web condition NpcTag:<word>, case-insensitive. Khajiit forms for now: Ohmes, Ohmes-raht; untagged Khajiit = cat-folk.
+KHAJIIT_FORMS = ("Ohmes", "Ohmes-raht")
+NPC_TAGS_TIP = ("NPC tags: plain words, comma separated, saved as \"NpcTags\": [...] (NPC Flat Replacer ignores it). Conversation "
+                "Mode reads each one as NpcTag:<word>. Khajiit: Ohmes = elf-like with cat ears/tail (cat girls), Ohmes-raht = "
+                "Ohmes with more fur; no tag = cat-folk (Cathay etc.). Form sets the Khajiit tag and keeps the others; "
+                "Selected gives every selected record this record's Khajiit form.")
 SPEC_KEYS = {f[0] for f in FIELDS}
 NEW_RECORD = {"Replacement": "", "Category": "", "Description": "", "Regions": [-1], "FactionId": -1, "BuildingType": -1,
               "QualityMin": 1, "QualityMax": 20, "NameBank": 0, "Gender": 1, "TextureArchive": 182, "TextureRecord": 0,
@@ -1726,7 +1734,8 @@ class Editor:
                 widget = tk.Label(cell, textvariable=var, bg=BG, fg=FG, anchor="w"); widget.pack(side="left", fill="x", expand=True, ipady=2)
                 btn(cell, "…", self.regions_dialog).pack(side="right", padx=(3, 0))
             elif kind.startswith("combo"):
-                vals = [D.label(choices, v) for v, _ in choices] if choices else []
+                vals = (list(choices) if choices and isinstance(choices[0], str)
+                        else [D.label(choices, v) for v, _ in choices] if choices else [])
                 widget = ttk.Combobox(cell, textvariable=var, values=vals, height=20, style="Stone.TCombobox")
                 widget.pack(side="left", fill="x", expand=True)
             else:
@@ -1740,6 +1749,10 @@ class Editor:
                 Tip(xb, lambda e: self.xml_tip())
                 Tip(fb, lambda e: "Set Width/Height from the replacement PNG: 320 px tall = the original NPC's in-game height, "
                                   "width from the PNG's aspect ratio (taller PNGs get taller). The XML scale is taken into account.")
+            if key == "NpcTags":
+                kb = btn(cell, "Selected", self.form_on_selection); kb.pack(side="right", padx=(3, 0))
+                fb2 = btn(cell, "Form", lambda: self.form_menu(fb2)); fb2.pack(side="right", padx=(3, 0))
+                for w_ in (kb, fb2, widget): Tip(w_, lambda e: NPC_TAGS_TIP)
             if key == "Height":
                 sb_ = btn(cell, "Copy", lambda: self.copy_size_menu(sb_)); sb_.pack(side="right", padx=(3, 0))
                 Tip(sb_, lambda e: self.twins_tip())
@@ -2208,6 +2221,7 @@ class Editor:
                 present = key in r; w["use"].set(present or not w["optional"]); v = r.get(key)
                 if w["kind"] == "bool": w["var"].set(bool(v))
                 elif w["kind"] == "regions": w["var"].set(self.regions_text(v))
+                elif w["kind"] == "tags": w["var"].set(", ".join(str(t) for t in v) if isinstance(v, list) else "" if v is None else str(v))
                 elif w["kind"] == "combo_int": w["var"].set("" if v is None else D.label(FIELDS_BY[key][3] or [], v) if key != "FactionId" else D.label([(-1, "Any")] + D.FACTIONS, v))
                 else: w["var"].set("" if v is None else str(v))
                 if type(w["widget"]) is tk.Entry: w["widget"].config(bg=BG)
@@ -2253,7 +2267,8 @@ class Editor:
                 ok, val = self.parse(w)
                 if type(w["widget"]) is tk.Entry: w["widget"].config(bg=BG if ok else BAD)
                 if not ok: self.msg.config(text=f"{key}: not a valid value"); return
-                N.set_field(r, key, val)
+                if w["kind"] == "tags" and not val: r.pop(key, None)
+                else: N.set_field(r, key, val)
         if pm is not None:
             pm["items"][pm["sel"]]["edited"] = True; self.pm_fill_items()
         else:
@@ -2372,6 +2387,7 @@ class Editor:
         if kind == "bool": return True, bool(raw)
         s = str(raw).strip()
         if kind in ("str", "combo_str"): return True, s
+        if kind == "tags": return True, [t for t in (x.strip() for x in re.split(r"[,;]", s)) if t]
         if kind in ("int", "combo_int"):
             v = D.parse_label(s); return (v is not None), v
         if kind == "float":
@@ -3853,7 +3869,8 @@ class Editor:
         return nr
 
     FLAGS = ("Any record", "Has lower portrait", "No lower portrait", "Has portrait spots", "No portrait spots",
-             "Has Down tags", "Lower portrait, no tags", "Has mouth overlay", "No mouth overlay", "Mouth differs per portrait", "Missing portrait files", "Missing sprite files", "Unsaved file")
+             "Has Down tags", "Lower portrait, no tags", "Has mouth overlay", "No mouth overlay", "Mouth differs per portrait", "Missing portrait files", "Missing sprite files", "Unsaved file",
+             "Khajiit: Ohmes", "Khajiit: Ohmes-raht", "Khajiit: Cathay / no form", "Khajiit name bank, no form")
 
     def flag_match(self, r, flag, fi=None):
         if flag == self.FLAGS[0]: return True
@@ -3879,6 +3896,12 @@ class Editor:
         if flag == "Missing sprite files":
             k = self.sprite_key(r, "repl")
             return isinstance(k, tuple) and isinstance(k[0], int) and not self.index.flat_frames(*k)
+        if flag.startswith("Khajiit"):
+            form = self.khajiit_form(r)
+            if flag == "Khajiit: Ohmes": return form == "Ohmes"
+            if flag == "Khajiit: Ohmes-raht": return form == "Ohmes-raht"
+            if flag == "Khajiit: Cathay / no form": return form in (None, "", "Cathay") and r.get("NameBank") == 6
+            return r.get("NameBank") == 6 and not form
         if flag == "Unsaved file": return fi is not None and bool(getattr(self.files[fi], "dirty", False))
         return True
 
@@ -4376,6 +4399,64 @@ class Editor:
         self.rlb.yview_moveto(ytop)
         self.say(f"In-game size {w:.2f}x{h:.2f} copied to {changed} of {len(targets)} record(s) in {len(fis)} file(s) "
                  "(Width/Height adjusted for each one's XML scale; not saved yet, Ctrl+Z undoes).")
+
+    @staticmethod
+    def khajiit_form(r):
+        tags = r.get("NpcTags") if r else None
+        for t in tags if isinstance(tags, list) else []:
+            for f in KHAJIIT_FORMS:
+                if str(t).lower() == f.lower(): return f
+        return None
+
+    @staticmethod
+    def with_form(r, form):
+        """r's NpcTags with the Khajiit form set to form (None = no form tag), other tags kept. Removes the key when empty."""
+        tags = [t for t in (r.get("NpcTags") or []) if str(t).lower() not in {f.lower() for f in KHAJIIT_FORMS}] \
+            if isinstance(r.get("NpcTags"), list) else []
+        if form: tags.append(form)
+        if tags: N.set_field(r, "NpcTags", tags)
+        else: r.pop("NpcTags", None)
+
+    def form_menu(self, w):
+        r = self.cur()
+        if r is None: return
+        m = tk.Menu(self.cv, tearoff=0, bg=BG, fg=FG, activebackground=ACCENT, activeforeground="#ffffff")
+        cur = self.khajiit_form(r)
+        for f, lab in (("Ohmes", "Ohmes (cat girl: elf-like, ears + tail)"), ("Ohmes-raht", "Ohmes-raht (Ohmes with more fur)"),
+                       (None, "No form tag (cat-folk / not Khajiit)")):
+            m.add_command(label=("> " if f == cur else "   ") + lab, command=lambda f=f: self.set_form(f))
+        try: m.tk_popup(w.winfo_rootx(), w.winfo_rooty() + w.winfo_height())
+        finally: m.grab_release()
+
+    def set_form(self, form):
+        r = self.cur()
+        if r is None: return
+        if getattr(self, "pm", None) is None: self.snap(("field", self.fi, self.ri, "NpcTags"))
+        self.with_form(r, form); self.load_fields(r)
+        if getattr(self, "pm", None) is None and self.fi is not None:
+            self.files[self.fi].dirty = True; self.fill_files()
+        self.say(f"Khajiit form: {form or 'none'} (not saved yet).")
+
+    def form_on_selection(self):
+        """Give every selected record (Shift/Ctrl-click in Records) the shown record's Khajiit form; other tags are kept."""
+        r = self.cur()
+        if r is None or self.fi is None: return
+        rows = self.selected_records()
+        if len(rows) < 2: return self.say("Select several records first (Shift/Ctrl-click in Records), then click Selected.")
+        form = self.khajiit_form(r); key = "NpcTags"
+        recs = self.files[self.fi].records; self.snap(fi=[self.fi]); n = 0
+        for i in rows:
+            x = recs[i]
+            if x is r: continue
+            before = json.dumps(x.get(key))
+            self.with_form(x, form)
+            if json.dumps(x.get(key)) != before: n += 1
+        if n: self.files[self.fi].dirty = True
+        sel = self.rlb.curselection(); ytop = self.rlb.yview()[0]
+        self.fill_files(); self.fill_records()
+        for row in sel: self.rlb.selection_set(row)
+        self.rlb.yview_moveto(ytop)
+        self.say(f"Khajiit form {form or 'none'} set on {n} of {len(rows) - 1} other selected record(s) (not saved yet; Ctrl+Z undoes).")
 
     def copy_size_to_twins(self):
         srcs = [(r, tw) for r, tw in self.copy_sources() if tw]
