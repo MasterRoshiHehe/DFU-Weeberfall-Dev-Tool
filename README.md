@@ -92,6 +92,12 @@ Second tab of the same exe. Edits NPC Flat Replacer JSON (`Weeberfall-NPCFR-json
 [game-link/](game-link/README.md): press the pick key (Numpad 0, settable) on an NPC in game to open its record here, and see record and image edits
 in game live, without restarting.
 
+**Test room** (under the Game link panel, link mod 1.3+): fake where you are (region, building type, building faction,
+quality), spawn the open record's original NPC in front of you, remove or hide NPCs, and teleport into a building of a
+chosen type in Daggerfall, Wayrest, Sentinel or Orsinium. **Test this record** does all of it from the record's own
+conditions. Nothing is saved: leaving the building, loading a save or switching Test mode off undoes it (the real building
+data is also put back around every save). The region override needs Harmony.
+
 ## Is this safe?
 
 - **What runs:** `DfmodPacker.exe` is a Python app (PyInstaller bundle). It reads and writes only the folders you set in it (your mods, NPCFR JSON, output folder) and its own settings and projects in `%APPDATA%\DfmodPacker`. Files it replaces or removes go to the Recycle Bin.

@@ -3,6 +3,8 @@
 //   1. pick: press the pick key (default Keypad0, settable from the tool) while looking at / talking to an NPC -> the tool jumps to its NPCFR record.
 //   2. records: the tool sends NPC Flat Replacer JSON files -> NPCFR's record list is rebuilt and the NPCs in the
 //      current building / dungeon are replaced again, without restarting.
+//   4. test room: fake the place's region / building faction / type / quality, spawn and despawn any NPC, teleport
+//      into a building of a chosen type. Never saved: undone on leaving, reloading or switching test mode off.
 //   3. tex: the tool sends changed PNGs -> loaded textures with that name are updated in place, and (with Harmony)
 //      later texture loads get the new image too, also for images that are not in any .dfmod yet.
 // Nothing is written to disk. Everything is undone by restarting the game.
@@ -26,14 +28,16 @@ using DaggerfallWorkshop.Game.UserInterface;
 using DaggerfallWorkshop.Game.Utility.ModSupport;
 using DaggerfallWorkshop.Utility;
 using DaggerfallWorkshop.Utility.AssetInjection;
+using DaggerfallConnect;
 using DaggerfallConnect.Arena2;
+using DaggerfallConnect.Utility;
 using FullSerializer;
 
 namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.2.0";
+        public const string Version = "1.3.0";
         static Mod mod;
         public static DevLink Instance;
 
@@ -213,6 +217,11 @@ namespace WeeberfallDevLink
                 case "records": ApplyRecords(d); break;
                 case "refresh": StartCoroutine(Refresh("Refreshed")); break;
                 case "tex": ApplyTextures(d); break;
+                case "ctx": TestRoom.SetContext(d); break;
+                case "spawn": TestRoom.Spawn(d); break;
+                case "despawn": TestRoom.Despawn(Str(d, "what") ?? "aim"); break;
+                case "goto": StartCoroutine(TestRoom.Goto(d)); break;
+                case "back": StartCoroutine(TestRoom.Back()); break;
                 case "forget":
                     Npcfr.Overlay.Clear(); TexOverride.Clear();
                     if (Npcfr.Find())
@@ -225,7 +234,7 @@ namespace WeeberfallDevLink
             }
         }
 
-        static string Str(Dictionary<string, fsData> d, string k)
+        public static string Str(Dictionary<string, fsData> d, string k)
         {
             fsData v;
             return d.TryGetValue(k, out v) && v.IsString ? v.AsString : null;
@@ -245,7 +254,7 @@ namespace WeeberfallDevLink
             }
         }
 
-        void SendLog(string msg) { Send(new J().S("t", "log").S("msg", msg).End()); }
+        public void SendLog(string msg) { Send(new J().S("t", "log").S("msg", msg).End()); }
 
         // ---------------------------------------------------------------- 1. pick
         void Pick(bool fromKey)
@@ -271,7 +280,7 @@ namespace WeeberfallDevLink
             return m ? m.NameNPC : go.name;
         }
 
-        GameObject FindTarget(out string how)
+        public GameObject FindTarget(out string how)
         {
             how = "";
             if (GameManager.Instance == null) return null;
@@ -301,7 +310,7 @@ namespace WeeberfallDevLink
             var pe = gm.PlayerEnterExit;
             j.I("region", gps.CurrentRegionIndex).S("regionName", gps.CurrentRegionName ?? "");
             string loc = pe.IsPlayerInsideDungeon || pe.IsPlayerInsideDungeonCastle ? "Dungeon" : pe.IsPlayerInsideBuilding ? "Building" : "Exterior";
-            j.S("loc", loc);
+            j.S("loc", loc).B("test", TestRoom.On).B("spawned", TestRoom.IsSpawned(go));
             if (loc == "Building")
             {
                 var b = pe.BuildingDiscoveryData;
@@ -361,7 +370,7 @@ namespace WeeberfallDevLink
             StartCoroutine(Refresh(report));
         }
 
-        IEnumerator Refresh(string what)
+        public IEnumerator Refresh(string what)
         {
             var gm = GameManager.Instance;
             if (gm == null || !(gm.IsPlayerInsideBuilding || gm.IsPlayerInsideDungeon || gm.IsPlayerInsideCastle))
@@ -780,6 +789,35 @@ namespace WeeberfallDevLink
             catch (Exception e) { Patched = true; Debug.LogError("[DevLink] Harmony patch failed: " + e); }
         }
 
+        // Generic patch helper for the test room (region override, save guard). Returns false without Harmony.
+        public static bool PatchWith(MethodBase target, MethodInfo prefix, MethodInfo postfix)
+        {
+            try
+            {
+                Assembly h = null;
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                    try { if (asm.GetType("HarmonyLib.Harmony", false) != null) { h = asm; break; } } catch { }
+                if (h == null || target == null) return false;
+                var harmony = Activator.CreateInstance(h.GetType("HarmonyLib.Harmony"), "com.weeberfall.devlink.test");
+                var hmType = h.GetType("HarmonyLib.HarmonyMethod");
+                MethodInfo patch = null;
+                foreach (var m in harmony.GetType().GetMethods())
+                {
+                    if (m.Name != "Patch") continue;
+                    var ps = m.GetParameters();
+                    if (ps.Length >= 3 && ps[0].ParameterType == typeof(MethodBase) && ps[1].ParameterType == hmType && ps[2].ParameterType == hmType) { patch = m; break; }
+                }
+                if (patch == null) return false;
+                var args = new object[patch.GetParameters().Length];
+                args[0] = target;
+                if (prefix != null) args[1] = Activator.CreateInstance(hmType, prefix);
+                if (postfix != null) args[2] = Activator.CreateInstance(hmType, postfix);
+                patch.Invoke(harmony, args);
+                return true;
+            }
+            catch (Exception e) { Debug.LogError("[DevLink] Test room patch failed on " + target + ": " + e); return false; }
+        }
+
         public static bool DpPrefix(string texName, ref Texture2D __result)
         {
             if (!TexOverride.Any) return true;
@@ -909,6 +947,343 @@ namespace WeeberfallDevLink
             for (int i = from; i < l.Count; i++) added.Add(l[i]);
             for (int i = l.Count - 1; i >= from; i--) l.RemoveAt(i);
             for (int i = 0; i < added.Count; i++) l.Insert(i, added[i]);
+        }
+    }
+
+
+    // ==================================================================== 4. test room
+    // Context override: NPC Flat Replacer reads the region (PlayerGPS.CurrentRegionIndex), the building
+    // (PlayerEnterExit.BuildingDiscoveryData: factionID, buildingType, quality) and the NPC's own faction (social group).
+    // Region needs Harmony (postfix on the getter); the building data has a public setter. The real building data is
+    // put back around every save (Harmony on SerializablePlayer.GetSaveData), when test mode goes off, and on leaving.
+    public static class TestRoom
+    {
+        public static bool On;
+        public static int Region = -1, BType = -1, BFaction = -1, Quality = -1;
+        static bool patched, havePatch, haveReal;
+        static PlayerGPS.DiscoveredBuilding real;
+        static readonly List<GameObject> spawned = new List<GameObject>();
+        static readonly List<GameObject> hidden = new List<GameObject>();
+        static DFPosition backPixel; static bool haveBack;
+        static int spawnCount;
+        static readonly System.Random rng = new System.Random();
+
+        static DevLink L { get { return DevLink.Instance; } }
+
+        static int Int(Dictionary<string, fsData> d, string k, int def)
+        {
+            fsData v;
+            if (!d.TryGetValue(k, out v)) return def;
+            if (v.IsInt64) return (int)v.AsInt64;
+            if (v.IsDouble) return (int)v.AsDouble;
+            return def;
+        }
+
+        public static bool IsSpawned(GameObject go) { return go && spawned.Contains(go); }
+
+        static void EnsurePatches()
+        {
+            if (patched) return;
+            patched = true;
+            var getter = typeof(PlayerGPS).GetProperty("CurrentRegionIndex").GetGetMethod();
+            havePatch = HarmonyHook.PatchWith(getter, null, typeof(TestRoom).GetMethod("RegionPostfix"));
+            if (havePatch)
+            {
+                var gsd = typeof(DaggerfallWorkshop.Game.Serialization.SerializablePlayer).GetMethod("GetSaveData");
+                HarmonyHook.PatchWith(gsd, typeof(TestRoom).GetMethod("SavePrefix"), typeof(TestRoom).GetMethod("SavePostfix"));
+            }
+            PlayerEnterExit.OnTransitionInterior += OnInterior;
+            PlayerEnterExit.OnTransitionExterior += OnLeave;
+            PlayerEnterExit.OnTransitionDungeonInterior += OnInterior;
+            PlayerEnterExit.OnTransitionDungeonExterior += OnLeave;
+            DaggerfallWorkshop.Game.Serialization.SaveLoadManager.OnStartLoad += OnLoadStart;
+        }
+
+        public static void RegionPostfix(ref int __result) { if (On && Region >= 0) __result = Region; }
+        public static void SavePrefix() { if (On) PutRealBack(); }
+        public static void SavePostfix() { if (On) ApplyBuilding(); }
+
+        static void OnInterior(PlayerEnterExit.TransitionEventArgs args)
+        {
+            spawned.Clear(); hidden.Clear(); haveReal = false;
+            if (On) ApplyBuilding();
+        }
+        static void OnLeave(PlayerEnterExit.TransitionEventArgs args) { spawned.Clear(); hidden.Clear(); haveReal = false; }
+        static void OnLoadStart(DaggerfallWorkshop.Game.Serialization.SaveData_v1 data)
+        {
+            spawned.Clear(); hidden.Clear(); haveReal = false;
+            if (On) { On = false; L.Send(new J().S("t", "ctx").B("on", false).S("msg", "Test mode switched off: a save was loaded.").End()); }
+        }
+
+        static bool InBuilding { get { var gm = GameManager.Instance; return gm != null && gm.IsPlayerInsideBuilding; } }
+
+        static void ApplyBuilding()
+        {
+            if (!InBuilding) return;
+            var pe = GameManager.Instance.PlayerEnterExit;
+            if (!haveReal) { real = pe.BuildingDiscoveryData; haveReal = true; }
+            var b = real;
+            if (BFaction >= 0) b.factionID = BFaction;
+            if (BType >= 0) b.buildingType = (DFLocation.BuildingTypes)BType;
+            if (Quality >= 0) b.quality = Quality;
+            pe.BuildingDiscoveryData = b;
+        }
+
+        static void PutRealBack()
+        {
+            if (!haveReal || !InBuilding) return;
+            var pe = GameManager.Instance.PlayerEnterExit;
+            if (pe.BuildingDiscoveryData.buildingKey == real.buildingKey) pe.BuildingDiscoveryData = real;
+        }
+
+        public static void SetContext(Dictionary<string, fsData> d)
+        {
+            EnsurePatches();
+            fsData on;
+            bool want = d.TryGetValue("on", out on) && on.IsBool ? on.AsBool : true;
+            Region = Int(d, "region", -1); BType = Int(d, "btype", -1); BFaction = Int(d, "bfaction", -1); Quality = Int(d, "quality", -1);
+            if (!want)
+            {
+                PutRealBack(); haveReal = false; On = false;
+                foreach (var g in hidden) if (g) g.SetActive(true);
+                hidden.Clear();
+            }
+            else { On = true; ApplyBuilding(); }
+            string msg = !On ? "Test mode off: the real region and building are back."
+                : "Test mode on." + (Region >= 0 && !havePatch ? " Harmony is not loaded, so the region can't be faked (the rest works)." : "")
+                  + (InBuilding ? "" : " Building values apply once you are inside a building.");
+            var gm = GameManager.Instance;
+            var j = new J().S("t", "ctx").B("on", On).S("msg", msg).B("regionOk", havePatch);
+            if (gm != null)
+            {
+                var pe0 = gm.PlayerEnterExit;
+                j.S("loc", pe0.IsPlayerInsideDungeon || pe0.IsPlayerInsideDungeonCastle ? "Dungeon" : pe0.IsPlayerInsideBuilding ? "Building" : "Exterior");
+                j.I("region", gm.PlayerGPS.CurrentRegionIndex);
+                if (InBuilding)
+                {
+                    var b = gm.PlayerEnterExit.BuildingDiscoveryData;
+                    j.I("btype", (int)b.buildingType).I("bfaction", b.factionID).I("quality", b.quality);
+                }
+            }
+            L.Send(j.End());
+            if (gm != null && (gm.IsPlayerInsideBuilding || gm.IsPlayerInsideDungeon || gm.IsPlayerInsideCastle) && Npcfr.Find())
+                L.StartCoroutine(L.Refresh(On ? "Test context set." : "Test context cleared."));
+        }
+
+        // ---- spawn / despawn
+        static Transform PeopleNode(out bool dungeon)
+        {
+            dungeon = false;
+            var gm = GameManager.Instance;
+            if (gm.IsPlayerInsideBuilding)
+            {
+                foreach (Transform t in gm.InteriorParent.transform)
+                    if (t.name.StartsWith("DaggerfallInterior"))
+                    {
+                        var n = t.Find("People Flats");
+                        if (!n) { n = new GameObject("People Flats").transform; n.parent = t; }
+                        return n;
+                    }
+                return null;
+            }
+            if (gm.IsPlayerInsideDungeon || gm.IsPlayerInsideCastle)
+            {
+                dungeon = true;
+                Transform best = null; float bd = float.MaxValue;
+                var p = gm.PlayerObject.transform.position;
+                foreach (Transform t in gm.DungeonParent.transform)
+                {
+                    if (!t.name.StartsWith("DaggerfallDungeon")) continue;
+                    foreach (Transform block in t)
+                    {
+                        var f = block.Find("Flats");
+                        if (!f) continue;
+                        float dist = (block.position - p).sqrMagnitude;
+                        if (dist < bd) { bd = dist; best = f; }
+                    }
+                }
+                return best;
+            }
+            return null;
+        }
+
+        static int FactionFor(int sgroup, int npcFaction)
+        {
+            if (npcFaction >= 0) return npcFaction;
+            var fd = GameManager.Instance.PlayerEntity.FactionData;
+            FactionFile.FactionData f;
+            var bdata = GameManager.Instance.PlayerEnterExit.BuildingDiscoveryData;
+            if (sgroup < 0) return InBuilding && bdata.factionID > 0 ? bdata.factionID : 0;   // like the room's own NPCs
+            if (InBuilding && bdata.factionID > 0 && fd.GetFactionData(bdata.factionID, out f) && f.sgroup == sgroup) return bdata.factionID;
+            foreach (var kv in fd.FactionDict)
+                if (kv.Value.sgroup == sgroup && kv.Value.type == (int)FactionFile.FactionTypes.Group) return kv.Key;
+            foreach (var kv in fd.FactionDict)
+                if (kv.Value.sgroup == sgroup) return kv.Key;
+            return 0;
+        }
+
+        public static void Spawn(Dictionary<string, fsData> d)
+        {
+            var gm = GameManager.Instance;
+            bool dungeon = false;
+            var node = gm == null ? null : PeopleNode(out dungeon);
+            if (!node) { L.SendLog("Spawn: go inside a building or dungeon first (NPC Flat Replacer only works there)."); return; }
+            int ta = Int(d, "ta", -1), tr = Int(d, "tr", 0), count = Math.Max(1, Math.Min(20, Int(d, "count", 1)));
+            if (ta < 0) { L.SendLog("Spawn: no texture archive given."); return; }
+            int faction = FactionFor(Int(d, "sgroup", -1), Int(d, "faction", -1));
+            int gender = Int(d, "gender", -1);   // 0 male, 1 female, -1 from the sprite's FLATS.CFG
+            if (gender < 0)
+            {
+                FlatsFile.FlatData cfg;
+                gender = DaggerfallUnity.Instance.ContentReader.FlatsFileReader.GetFlatData(FlatsFile.GetFlatID(ta, tr), out cfg) && cfg.gender.Contains("2") ? 1 : 0;
+            }
+            int seed = Int(d, "seed", -1);
+            var cam = gm.MainCamera.transform;
+            var fwd = Vector3.ProjectOnPlane(cam.forward, Vector3.up).normalized;
+            if (fwd.sqrMagnitude < 0.01f) fwd = gm.PlayerObject.transform.forward;
+            var right = Vector3.Cross(Vector3.up, fwd);
+            int made = 0;
+            for (int i = 0; i < count; i++)
+            {
+                float side = (i - (count - 1) / 2f) * 1.1f;
+                Vector3 at = gm.PlayerObject.transform.position + fwd * 2.2f + right * side;
+                RaycastHit hit;
+                if (Physics.Raycast(at + Vector3.up * 1.5f, Vector3.down, out hit, 6f, ~0, QueryTriggerInteraction.Ignore)) at = hit.point;
+
+                var rec = new DaggerfallConnect.DFBlock.RmbBlockPeopleRecord();
+                rec.TextureArchive = ta; rec.TextureRecord = tr; rec.FactionID = (short)faction;
+                rec.Flags = (byte)(gender == 1 ? 32 : 0);
+                rec.Position = seed >= 0 && count == 1 ? seed : rng.Next(1, int.MaxValue);
+                Vector3 local = node.InverseTransformPoint(at);
+                rec.XPos = (int)(local.x / MeshReader.GlobalScale); rec.YPos = (int)(-local.y / MeshReader.GlobalScale); rec.ZPos = (int)(local.z / MeshReader.GlobalScale);
+
+                var go = GameObjectHelper.CreateDaggerfallBillboardGameObject(ta, tr, node);
+                if (!go) continue;
+                go.name = "DevLink test NPC " + (++spawnCount) + " [" + ta + "_" + tr + "]";
+                if (!go.GetComponent<Collider>()) { var col = go.AddComponent<BoxCollider>(); col.isTrigger = true; }
+                var bb = go.GetComponent<Billboard>();
+                go.transform.position = at + new Vector3(0, bb.Summary.Size.y / 2, 0);
+                bb.SetRMBPeopleData(rec);
+                var npc = go.AddComponent<StaticNPC>();
+                if (dungeon) npc.SetLayoutData(rec, 0); else npc.SetLayoutData(rec, gm.PlayerEnterExit.BuildingDiscoveryData.buildingKey);
+                spawned.Add(go);
+                made++;
+            }
+            FactionFile.FactionData fdat; string fname = gm.PlayerEntity.FactionData.GetFactionData(faction, out fdat) ? fdat.name : "?";
+            L.SendLog("Spawned " + made + " x " + ta + "_" + tr + " (faction " + faction + " " + fname + ", social group " + fdat.sgroup + ", "
+                + (gender == 1 ? "female" : "male") + ").");
+            if (Npcfr.Find()) L.StartCoroutine(L.Refresh("Spawned."));
+        }
+
+        public static void Despawn(string what)
+        {
+            int n = 0;
+            if (what == "aim")
+            {
+                string how;
+                var go = L.FindTarget(out how);
+                if (!go || !go.GetComponent<StaticNPC>()) { L.SendLog("Despawn: look at an NPC first."); return; }
+                if (spawned.Remove(go)) UnityEngine.Object.Destroy(go); else { go.SetActive(false); hidden.Add(go); }
+                n = 1;
+            }
+            else if (what == "spawned")
+            {
+                foreach (var g in spawned) if (g) { UnityEngine.Object.Destroy(g); n++; }
+                spawned.Clear();
+            }
+            else if (what == "clear")   // hide the room's own NPCs
+            {
+                foreach (var sn in UnityEngine.Object.FindObjectsOfType<StaticNPC>())
+                {
+                    var g = sn.gameObject;
+                    if (spawned.Contains(g) || !g.activeSelf) continue;
+                    g.SetActive(false); hidden.Add(g); n++;
+                }
+            }
+            else if (what == "restore")
+            {
+                foreach (var g in hidden) if (g) { g.SetActive(true); n++; }
+                hidden.Clear();
+            }
+            L.SendLog(what == "restore" ? "Brought back " + n + " hidden NPC(s)." : what == "clear" ? "Hid " + n + " of the room's own NPC(s) (Restore brings them back)."
+                : "Removed " + n + " NPC(s).");
+        }
+
+        // ---- teleport into a building of a chosen type
+        public static IEnumerator Goto(Dictionary<string, fsData> d)
+        {
+            var gm = GameManager.Instance;
+            int x = Int(d, "x", -1), y = Int(d, "y", -1), want = Int(d, "type", -1);
+            if (gm == null || x < 0 || y < 0) { L.SendLog("Teleport: no place given."); yield break; }
+            var pe = gm.PlayerEnterExit; var gps = gm.PlayerGPS; var world = gm.StreamingWorld;
+            if (!haveBack) { backPixel = gps.CurrentMapPixel; haveBack = true; }   // Back = where you were before the first teleport
+            if (pe.IsPlayerInsideDungeon || pe.IsPlayerInsideDungeonCastle) { pe.TransitionDungeonExteriorImmediate(); }
+            else if (pe.IsPlayerInside) { pe.TransitionExterior(); }
+            for (int i = 0; i < 10; i++) yield return null;
+            L.SendLog("Teleporting...");
+            world.TeleportToCoordinates(x, y, StreamingWorld.RepositionMethods.RandomStartMarker);
+            float until = Time.realtimeSinceStartup + 40f;
+            BuildingDirectory dir = null;
+            while (Time.realtimeSinceStartup < until)
+            {
+                yield return null;
+                if (world.IsInit || world.IsRepositioningPlayer || !world.IsReady) continue;
+                if (!world.CurrentPlayerLocationObject) continue;
+                dir = world.GetCurrentBuildingDirectory();
+                if (dir) break;
+            }
+            if (!dir) { L.SendLog("Teleport: the town did not finish loading (or this map pixel has no town)."); yield break; }
+            for (int i = 0; i < 10; i++) yield return null;
+
+            var picks = new List<KeyValuePair<DaggerfallStaticDoors, StaticDoor>>();
+            var fallback = new List<KeyValuePair<DaggerfallStaticDoors, StaticDoor>>();
+            foreach (var sd in world.CurrentPlayerLocationObject.GetComponentsInChildren<DaggerfallStaticDoors>())
+            {
+                if (sd.Doors == null) continue;
+                foreach (var door in sd.Doors)
+                {
+                    if (door.doorType != DoorTypes.Building) continue;
+                    BuildingSummary bs;
+                    if (!dir.GetBuildingSummary(door.buildingKey, out bs)) continue;
+                    var kv = new KeyValuePair<DaggerfallStaticDoors, StaticDoor>(sd, door);
+                    if (want < 0 || (int)bs.BuildingType == want) picks.Add(kv);
+                    else if (RMBLayout.IsTavern(bs.BuildingType)) fallback.Add(kv);
+                }
+            }
+            var list = picks.Count > 0 ? picks : fallback;
+            if (list.Count == 0) { L.SendLog("Teleport: arrived, but found no building to enter here."); yield break; }
+            var pick = list[rng.Next(list.Count)];
+            gps.DiscoverBuilding(pick.Value.buildingKey);
+            PlayerGPS.DiscoveredBuilding db;
+            if (!gps.GetDiscoveredBuilding(pick.Value.buildingKey, out db)) { L.SendLog("Teleport: could not read the building."); yield break; }
+            pe.BuildingDiscoveryData = db;
+            pe.IsPlayerInsideOpenShop = RMBLayout.IsShop(db.buildingType);   // test room: shops always open
+            pe.IsPlayerInsideTavern = RMBLayout.IsTavern(db.buildingType);
+            pe.IsPlayerInsideResidence = RMBLayout.IsResidence(db.buildingType);
+            pe.TransitionInterior(pick.Key.transform, pick.Value, true, false);
+            fsData then;
+            if (d.TryGetValue("spawn", out then) && then.IsDictionary)
+            {
+                float t0 = Time.realtimeSinceStartup + 15f;
+                while (!GameManager.Instance.IsPlayerInsideBuilding && Time.realtimeSinceStartup < t0) yield return null;
+                for (int i = 0; i < 30; i++) yield return null;
+                Spawn(then.AsDictionary);
+            }
+            L.SendLog("Entered " + (string.IsNullOrEmpty(db.displayName) ? db.buildingType.ToString() : db.displayName) + " (" + db.buildingType + ")"
+                + (picks.Count == 0 && want >= 0 ? ": no building of the wanted type in this town, took a tavern." : "."));
+        }
+
+        public static IEnumerator Back()
+        {
+            var gm = GameManager.Instance;
+            if (!haveBack || gm == null) { L.SendLog("Back: nothing to go back to."); yield break; }
+            var pe = gm.PlayerEnterExit;
+            if (pe.IsPlayerInsideDungeon || pe.IsPlayerInsideDungeonCastle) pe.TransitionDungeonExteriorImmediate();
+            else if (pe.IsPlayerInside) pe.TransitionExterior();
+            for (int i = 0; i < 10; i++) yield return null;
+            gm.StreamingWorld.TeleportToCoordinates(backPixel.X, backPixel.Y, StreamingWorld.RepositionMethods.RandomStartMarker);
+            haveBack = false;
+            L.SendLog("Back outside where you came from.");
         }
     }
 

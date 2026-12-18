@@ -3433,8 +3433,157 @@ class Editor:
         sb.pack(side="right", fill="y"); self.gl_log_t.pack(side="left", fill="both", expand=True)
         Tip(self.gl_log_t, lambda e: "Log of what went to and came from the game")
         self.gl_log_t.tag_configure("err", foreground="#ff6060")
+        self.test_room_ui(P)
         self.cv.after(300, self.gl_connect); self.cv.after(400, self.gl_pump)
         return P
+
+    # ---------- Game link: test room (fake region / building, spawn NPCs, teleport into a building)
+    TEST_CITIES = [("Daggerfall", 207, 213, 17), ("Wayrest", 859, 244, 23), ("Sentinel", 397, 343, 20), ("Orsinium", 892, 146, 26)]
+    REAL = "Real"
+
+    def test_room_ui(self, P):
+        cfg = self.app.cfg
+        self.tr_show = tk.BooleanVar(value=cfg.get("tr_show", True))
+        self.tr_on = tk.BooleanVar(value=False)
+        self.tr_region = tk.StringVar(value=self.REAL); self.tr_btype = tk.StringVar(value=self.REAL)
+        self.tr_fac = tk.StringVar(value=self.REAL); self.tr_q = tk.StringVar(value="")
+        self.tr_city = tk.StringVar(value=cfg.get("tr_city", "Daggerfall"))
+        self._tr_job = None; self._tr_after = None; self._tr_loading = False
+        hd = tk.Frame(P, bg=PANEL); hd.pack(fill="x", pady=(4, 0))
+        c = OCheck(hd, "Test room", self.tr_show); c.pack(side="left")
+        Tip(c, lambda e: "Test room: fake where you are in the game (region, building type, building faction, quality), spawn and "
+                         "remove NPCs, and teleport into a building of a type. Nothing is saved: leaving, loading or Test mode off undoes it.")
+        b = btn(hd, "Test this record", self.tr_test_record); b.pack(side="right")
+        Tip(b, lambda e: "Send this record to the game, fake exactly the place its conditions ask for and spawn its original NPC "
+                         "in front of you. Outside, it teleports you into a fitting building first (town below).")
+        body = tk.Frame(P, bg=PANEL); self.tr_body = body
+        def show(*a):
+            cfg["tr_show"] = self.tr_show.get(); self.save_cfg_soon()
+            body.pack(fill="x") if self.tr_show.get() else body.pack_forget(); self.repaint()
+        self.tr_show.trace_add("write", show)
+        r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
+        c = OCheck(r, "Test mode", self.tr_on, command=self.tr_send_ctx); c.pack(side="left")
+        Tip(c, lambda e: "On: the game uses the values below instead of the real ones (Real = keep the game's own). Off: everything real again, "
+                         "hidden NPCs come back.")
+        q = tk.Entry(r, textvariable=self.tr_q, width=4, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2); q.pack(side="right", ipady=1)
+        Tip(q, lambda e: "Building quality 1-20 (empty = real)")
+        olab(r, "Quality").pack(side="right", padx=(0, 3))
+        g = tk.Frame(body, bg=PANEL); g.pack(fill="x", pady=(2, 0)); g.columnconfigure(1, weight=1)
+        regs = [self.REAL] + [f"{i} {n}" for i, n in enumerate(D.REGIONS)]
+        bts = [self.REAL] + [D.label(D.BUILDING_TYPES, v) for v, _ in D.BUILDING_TYPES if v >= 0]
+        facs = [self.REAL] + [D.label(D.FACTIONS, v) for v, _ in D.FACTIONS if v >= 0]
+        for row, (lab, var, vals) in enumerate((("Region", self.tr_region, regs), ("Building", self.tr_btype, bts), ("Faction", self.tr_fac, facs))):
+            olab(g, lab).grid(row=row, column=0, sticky="w")
+            cb = ttk.Combobox(g, textvariable=var, values=vals, state="readonly", height=20, style="Stone.TCombobox", width=10)
+            cb.grid(row=row, column=1, sticky="ew", pady=1)
+        for v in (self.tr_region, self.tr_btype, self.tr_fac, self.tr_q): v.trace_add("write", lambda *a: self.tr_changed())
+        r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
+        for it in (("Spawn", self.tr_spawn, "Spawn this record's ORIGINAL NPC (Original archive/record, its Social group) in front of "
+                                                         "you; NPC Flat Replacer then replaces it like any NPC here"),
+                               ("Remove", lambda: self.gl_send({"t": "despawn", "what": "aim"}), "Remove the NPC you look at (the room's own NPCs are hidden "
+                                                                                              "until Restore or Test mode off)"),
+                               ("Remove spawned", lambda: self.gl_send({"t": "despawn", "what": "spawned"}), "Remove every NPC you spawned here"),
+                               None,
+                               ("Hide room", lambda: self.gl_send({"t": "despawn", "what": "clear"}), "Hide the room's own NPCs"),
+                               ("Restore", lambda: self.gl_send({"t": "despawn", "what": "restore"}), "Bring the hidden NPCs back")):
+            text, cmd, tip = it if it else (None, None, None)
+            if text is None:
+                r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0)); continue
+            b = btn(r, text, cmd); b.pack(side="left", padx=(0, 3)); Tip(b, lambda e, t=tip: t)
+        r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
+        olab(r, "Town").pack(side="left")
+        cb = ttk.Combobox(r, textvariable=self.tr_city, values=[c[0] for c in self.TEST_CITIES], state="readonly", width=10, style="Stone.TCombobox")
+        cb.pack(side="left", padx=(3, 3))
+        self.tr_city.trace_add("write", lambda *a: (cfg.update(tr_city=self.tr_city.get()), self.save_cfg_soon()))
+        b = btn(r, "Go inside", self.tr_goto); b.pack(side="left")
+        Tip(b, lambda e: "Teleport to this town and walk into a building of the Building type above (Real = a tavern). "
+                         "This is a real teleport (like the console's): save before if you care where you stand.")
+        b = btn(r, "Back", lambda: self.gl_send({"t": "back"})); b.pack(side="left", padx=(3, 0))
+        Tip(b, lambda e: "Teleport back outside where you were before the first Go inside")
+        show()
+
+    def tr_values(self):
+        def num(v):
+            m = re.match(r"\s*(-?\d+)", v or ""); return int(m.group(1)) if m and v != self.REAL else -1
+        try: q = int(self.tr_q.get().strip()); q = max(1, min(20, q))
+        except ValueError: q = -1
+        return dict(region=num(self.tr_region.get()), btype=num(self.tr_btype.get()), bfaction=num(self.tr_fac.get()), quality=q)
+
+    def tr_changed(self):
+        if self._tr_loading or not self.tr_on.get(): return
+        if self._tr_job: self.cv.after_cancel(self._tr_job)
+        self._tr_job = self.cv.after(400, self.tr_send_ctx)
+
+    def tr_send_ctx(self):
+        self._tr_job = None
+        self.gl_send(dict(t="ctx", on=bool(self.tr_on.get()), **self.tr_values()))
+
+    def tr_spawn_msg(self, r):
+        ta, tr_ = r.get("TextureArchive"), r.get("TextureRecord")
+        if not isinstance(ta, int) or not isinstance(tr_, int): return None
+        m = {"t": "spawn", "ta": ta, "tr": tr_}
+        sg = r.get("SocialGroup")
+        if isinstance(sg, int) and sg >= 0: m["sgroup"] = sg
+        return m
+
+    def tr_spawn(self):
+        r = self.cur()
+        m = r and self.tr_spawn_msg(r)
+        if not m: return self.say("Spawn: this record has no Original archive/record.")
+        self.gl_send(m)
+
+    def tr_city_xy(self, region=-1):
+        for c in self.TEST_CITIES:
+            if region >= 0 and c[3] == region: return c
+        return next((c for c in self.TEST_CITIES if c[0] == self.tr_city.get()), self.TEST_CITIES[0])
+
+    def tr_goto(self, spawn=None):
+        v = self.tr_values(); c = self.tr_city_xy()
+        m = {"t": "goto", "x": c[1], "y": c[2], "type": v["btype"]}
+        if spawn: m["spawn"] = spawn
+        self.gl_send(m)
+
+    def tr_test_record(self):
+        r = self.cur()
+        if r is None: return self.say("Open a record first.")
+        if not (self.gl and self.gl_hello): return self.say("Test this record: the game is not connected (Game link).")
+        spawn = self.tr_spawn_msg(r)
+        if not spawn: return self.say("Test this record: it has no Original archive/record.")
+        self.gl_send_now()
+        regs = r.get("Regions") if isinstance(r.get("Regions"), list) else []
+        region = next((x for x in regs if isinstance(x, int) and 0 <= x < len(D.REGIONS)), -1)
+        bt, fac = r.get("BuildingType", -1), r.get("FactionId", -1)
+        qmin, qmax = r.get("QualityMin", 1), r.get("QualityMax", 20)
+        q = (int(qmin) + int(qmax)) // 2 if isinstance(qmin, int) and isinstance(qmax, int) and (qmin, qmax) != (1, 20) else -1
+        self._tr_loading = True
+        try:
+            self.tr_region.set(f"{region} {D.REGIONS[region]}" if region >= 0 else self.REAL)
+            self.tr_btype.set(D.label(D.BUILDING_TYPES, bt) if isinstance(bt, int) and bt >= 0 else self.REAL)
+            self.tr_fac.set(D.label(D.FACTIONS, fac) if isinstance(fac, int) and fac >= 0 and any(fac == x for x, _ in D.FACTIONS) else self.REAL)
+            self.tr_q.set(str(q) if q > 0 else "")
+            self.tr_on.set(True)
+        finally: self._tr_loading = False
+        if isinstance(fac, int) and fac >= 0 and not any(fac == x for x, _ in D.FACTIONS):
+            self.gl_log(f"Faction {fac} is not in the tool's faction list; using the real building faction.", True)
+        city = self.tr_city_xy(region)
+        self._tr_after = (spawn, city)
+        self.tr_send_ctx()
+        self.gl_log(f"Testing record: region {self.tr_region.get()}, building {self.tr_btype.get()}, faction {self.tr_fac.get()}, "
+                    f"quality {self.tr_q.get() or 'real'}; spawning {spawn['ta']}_{spawn['tr']}.")
+
+    def tr_on_ctx(self, m):
+        self._tr_loading = True
+        try: self.tr_on.set(bool(m.get("on")))
+        finally: self._tr_loading = False
+        after, self._tr_after = self._tr_after, None
+        if not after: return
+        spawn, city = after
+        if m.get("loc") in ("Building", "Dungeon"):
+            self.gl_send(spawn)
+        else:
+            v = self.tr_values()
+            self.gl_send({"t": "goto", "x": city[1], "y": city[2], "type": v["btype"], "spawn": spawn})
+            self.gl_log(f"Outside: teleporting into a building in {city[0]} first.")
 
     def toggle_game(self, on=None):
         on = (not self.game_on) if on is None else on
@@ -3518,6 +3667,8 @@ class Editor:
         elif t == "pick":
             if m.get("none"): self.gl_log("Pick: no NPC in sight."); return
             self.gl_look.config(text="Looking at: " + GL.describe(m)); self.gl_jump(m)
+        elif t == "ctx":
+            msg = m.get("msg", ""); self.gl_log(msg); self.say("Game: " + msg); self.tr_on_ctx(m)
         elif t in ("applied", "texdone", "log"):
             msg = m.get("msg", ""); self.gl_log(msg, msg.startswith(("Error", "Could not", "NPC Flat Replacer not")))
             self.say("Game: " + msg)

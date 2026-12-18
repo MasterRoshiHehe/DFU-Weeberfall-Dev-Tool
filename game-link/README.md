@@ -22,3 +22,12 @@ Mode reads PortraitFocus from the files on disk, so its zoom spots follow after 
 
 Build: `python build_dfmod.py --out <folder>` packs the committed `prebuilt/WeeberfallDevLink.dll.bytes`;
 `--compile --managed <DaggerfallUnity_Data\Managed>` recompiles it with `mcs` first.
+
+## Test room (1.3.0)
+
+Messages `ctx` (on, region, btype, bfaction, quality; -1 = real), `spawn` (ta, tr, sgroup or faction, gender, seed, count),
+`despawn` (what: aim / spawned / clear / restore), `goto` (x, y map pixel, type = building type, optional spawn) and `back`.
+NPC Flat Replacer reads `PlayerGPS.CurrentRegionIndex` (overridden by a Harmony postfix) and
+`PlayerEnterExit.BuildingDiscoveryData` (set directly; restored around `SerializablePlayer.GetSaveData`, on test mode off,
+and dropped on every transition). Spawned NPCs are normal `StaticNPC`s under the room's `People Flats`, so NPCFR, Dynamic
+Portraits and Conversation Mode treat them like the room's own. They are never saved.
