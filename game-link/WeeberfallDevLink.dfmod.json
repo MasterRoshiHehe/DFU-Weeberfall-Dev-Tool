@@ -1,0 +1,21 @@
+{
+    "ModTitle": "Weeberfall Dev Tool Link",
+    "ModVersion": "1.0.0",
+    "ModAuthor": "MasterRoshiHehe",
+    "ContactInfo": "https://github.com/MasterRoshiHehe/DFU-Weeberfall-Dev-Tool",
+    "DFUnity_Version": "1.1.1",
+    "ModDescription": "Companion for the DFU Weeberfall Dev Tool: pick an NPC in game to open its NPC Flat Replacer record in the tool, and see record and image edits in game live. Localhost only, writes nothing.",
+    "GUID": "abc8059e-0dbd-528d-9e86-d3009b7f3562",
+    "Files": [
+        "Assets/Game/Mods/WeeberfallDevLink/WeeberfallDevLink.dll.bytes",
+        "Assets/Game/Mods/WeeberfallDevLink/WeeberfallDevLink.dfmod.json",
+        "Assets/Game/Mods/WeeberfallDevLink/modsettings.json"
+    ],
+    "Dependencies": [
+        {
+            "Name": "daggerfall.harmony",
+            "IsOptional": true,
+            "IsPeer": false
+        }
+    ]
+}

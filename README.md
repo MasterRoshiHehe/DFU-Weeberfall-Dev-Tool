@@ -86,6 +86,12 @@ Second tab of the same exe. Edits NPC Flat Replacer JSON (`Weeberfall-NPCFR-json
 - Look: portrait controls sit on a parchment tray (`src\tray.png`, 9-sliced) under the platforms. The scene is built at runtime from `src\Editor background NEW.png` (tavern), `PillarL/PillarR.png` (only the brick shaft, scaled to fill each menu; the menus are written on it) and two `Platform.png`. Text uses `src\daggerfall.otf`; buttons and frames come from `src\dfui`; portraits sit in a gold frame on `portrait_bg.png`.
 - Previews: the original and replacement sprites stand on the two platforms (portraits and controls in the tray below), animated at the game rates (static flats 5 fps; mobile NPCs 4 fps walking, 1 fps idle; DynamicPortraits 0.2 s per frame). Up/Down (`_Low`), Neutral/Happy/Angry, and Greeting/Win/Lose follow DynamicPortraits' lookup and fallback order, overlays and sounds included. "Portrait files…" lists which DynamicPortraits files exist for the portrait.
 
+### Game link
+
+**Game link** (top right of the record menu) connects to a running game through the companion mod in
+[game-link/](game-link/README.md): press F10 on an NPC in game to open its record here, and see record and image edits
+in game live, without restarting.
+
 ## Is this safe?
 
 - **What runs:** `DfmodPacker.exe` is a Python app (PyInstaller bundle). It reads and writes only the folders you set in it (your mods, NPCFR JSON, output folder) and its own settings and projects in `%APPDATA%\DfmodPacker`. Files it replaces or removes go to the Recycle Bin.

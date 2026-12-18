@@ -12,6 +12,7 @@ import dfdata as D
 WEEB_DEFAULT = r"D:\Modding\DFU\mods\WeeberfallMain"
 ARENA2_DEFAULT = r"E:\SteamLibrary\steamapps\common\The Elder Scrolls Daggerfall\DF\DAGGER\ARENA2"
 import npcfr as N
+import game_link as GL
 
 # Daggerfall UI theme: marble panels in gold frames, lighter grey boxes, yellow menu text, red/stone buttons (dfui.py)
 import dfui
@@ -1694,9 +1695,14 @@ class Editor:
         self.br = SpriteBrowser(self, outer, "br_right_mode", self.br_pick, lambda k: self.br_frame0(k, "repl"),
                                 tip=lambda it: self.br_tip(it, "repl"), on_double=lambda it: self.flip_right(False))
         self.bpanel = self.build_panel(outer); self.build_on = False
+        self.gpanel = self.game_panel(outer); self.game_on = False
         self.br_all_btn = btn(self.br.bar, "Show all", self.br_show_all)
         Tip(self.br_all_btn, lambda e: "Show every replacer in the view, not only the ones for the NPC picked on the left")
-        olab(RF, "Record", size=16).pack(anchor="w")
+        hr = tk.Frame(RF, bg=PANEL); hr.pack(fill="x")
+        olab(hr, "Record", size=16).pack(side="left")
+        sg = btn(hr, "Game link", self.toggle_game); sg.pack(side="right")
+        Tip(sg, lambda e: "Game link: pick an NPC in the running game to open its record here, and see record and image "
+                          "edits in game live (needs the Weeberfall Dev Tool Link mod)")
         cvs = tk.Canvas(RF, bg=PANEL, highlightthickness=0); sb = ttk.Scrollbar(RF, command=cvs.yview, style="Stone.Vertical.TScrollbar")
         cvs._glass_item = cvs.create_image(0, 0, anchor="nw")
         cvs.config(yscrollcommand=lambda a, b: (sb.set(a, b), self.repaint())); sb.pack(side="right", fill="y"); cvs.pack(side="left", fill="both", expand=True)
@@ -3174,6 +3180,7 @@ class Editor:
     def flip_right(self, on=None):
         on = (not self.br.on) if on is None else on
         if on and self.build_on: self.toggle_build(False)
+        if on and getattr(self, "game_on", False): self.toggle_game(False)
         if on == self.br.on: return
         if on:
             self.br.frame.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
@@ -3296,11 +3303,257 @@ class Editor:
         on = (not self.build_on) if on is None else on
         if on == self.build_on: return
         if on:
+            if self.game_on: self.toggle_game(False)
             if self.br.on: self.flip_right(False)
             self.bpanel.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
         else:
             self.rform.pack(fill="both", expand=True, before=self.bpanel); self.bpanel.pack_forget()
         self.build_on = on; self.repaint()
+
+    # ---------- Game link (companion mod "Weeberfall Dev Tool Link", source in game-link/): replaces the right menu
+    def game_panel(self, parent):
+        cfg = self.app.cfg
+        P = tk.Frame(parent, bg=PANEL)
+        self.gl = None; self.gl_info = None; self.gl_cands = []; self.gl_hello = None
+        self._gl_sent = {}; self._gl_watch = set(); self._gl_img = (None, {}); self._gl_next = 0.0
+        self.gl_conn = tk.BooleanVar(value=cfg.get("gl_on", True))
+        self.gl_follow = tk.BooleanVar(value=cfg.get("gl_follow", False))
+        self.gl_rec = tk.BooleanVar(value=cfg.get("gl_rec", True))
+        self.gl_img = tk.BooleanVar(value=cfg.get("gl_img", True))
+        self.gl_port = tk.StringVar(value=str(cfg.get("gl_port", GL.DEFAULT_PORT)))
+        def keep(*a):
+            cfg.update(gl_on=self.gl_conn.get(), gl_follow=self.gl_follow.get(), gl_rec=self.gl_rec.get(), gl_img=self.gl_img.get(),
+                       gl_port=self.gl_port.get().strip()); self.save_cfg_soon()
+        for v in (self.gl_conn, self.gl_follow, self.gl_rec, self.gl_img, self.gl_port): v.trace_add("write", keep)
+        self.gl_conn.trace_add("write", lambda *a: self.gl_connect())
+
+        olab(P, "Game link", size=16).pack(anchor="w")
+        olab(P, "Needs the Weeberfall Dev Tool Link mod in the game. Works only on this PC (127.0.0.1); nothing in the game "
+                "or on disk is changed for good: restart the game to undo everything.", fg=DIM, wraplength=300,
+             justify="left").pack(anchor="w", fill="x", pady=(2, 0))
+        c = OCheck(P, "Connect to the game", self.gl_conn); c.pack(anchor="w", pady=(6, 0))
+        Tip(c, lambda e: "Keeps trying to connect while the game is not running, so you can leave it on")
+        self.gl_state = olab(P, "Not connected.", fg=DIM, wraplength=300, justify="left"); self.gl_state.pack(anchor="w", fill="x", pady=(2, 0))
+
+        olab(P, "Looking at", fg=DIM).pack(anchor="w", pady=(8, 0))
+        self.gl_look = olab(P, "Nothing", wraplength=300, justify="left"); self.gl_look.pack(anchor="w", fill="x")
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(4, 0))
+        b = btn(r, "Open it here", lambda: self.gl_send({"t": "pick"})); b.pack(side="left")
+        Tip(b, lambda e: "Open the record of the NPC you look at (or talk to) in the game. Same as the pick key in game (F10).")
+        c = OCheck(P, "Follow my aim", self.gl_follow); c.pack(anchor="w", pady=(4, 0))
+        Tip(c, lambda e: "Open the record of every NPC you look at in the game, without pressing the pick key")
+
+        olab(P, "Records it could be", fg=DIM).pack(anchor="w", pady=(8, 0))
+        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="x", pady=(2, 0))
+        self.gl_lb = tk.Listbox(lf, height=4, bg=BG, fg=FG, selectbackground=ACCENT, relief="sunken", bd=2, highlightthickness=0,
+                                exportselection=False, activestyle="none")
+        self.gl_lb.pack(fill="x"); self.gl_lb.bind("<<ListboxSelect>>", lambda e: self.gl_pick_cand())
+        Tip(self.gl_lb, lambda e: "Records with this NPC's flat, replacement and portrait. Best first: the ones whose "
+                                  "conditions fit where you are, your own files, highest Priority. Click one to open it.")
+
+        olab(P, "Live changes", fg=DIM).pack(anchor="w", pady=(8, 0))
+        c = OCheck(P, "Send record edits to the game", self.gl_rec); c.pack(anchor="w")
+        Tip(c, lambda e: "Each changed JSON file goes to the game about once a second while you edit (saved or not). The game "
+                         "rebuilds NPC Flat Replacer's records and replaces the NPCs around you again.")
+        c = OCheck(P, "Send image edits to the game", self.gl_img); c.pack(anchor="w")
+        Tip(c, lambda e: "When a PNG of the shown record changes (paste, drop, your image editor), the game loads it at once. "
+                         "Images that are not in the .dfmod yet need the Harmony mod in the game.")
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(4, 0))
+        b = btn(r, "Send now", self.gl_send_now); b.pack(side="left")
+        Tip(b, lambda e: "Send this record's file and all its images (sprite frames + every portrait) to the game now")
+        b = btn(r, "Refresh", lambda: self.gl_send({"t": "refresh"})); b.pack(side="left", padx=(3, 0))
+        Tip(b, lambda e: "Replace the NPCs around you again")
+        b = btn(r, "Undo", self.gl_forget); b.pack(side="left", padx=(3, 0))
+        Tip(b, lambda e: "Make the game forget every record and image sent from here (back to its own files)")
+
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(8, 0))
+        olab(r, "Port", fg=DIM).pack(side="left")
+        e = tk.Entry(r, textvariable=self.gl_port, width=7, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
+        e.pack(side="left", padx=(4, 0), ipady=1); e.bind("<Return>", lambda ev: self.gl_connect(restart=True))
+        Tip(e, lambda ev: "Must match the mod's setting Link > Port (default 47630). Enter reconnects.")
+        btn(r, "Close", lambda: self.toggle_game(False)).pack(side="right")
+
+        olab(P, "Log", fg=DIM).pack(anchor="w", pady=(6, 0))
+        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="both", expand=True, pady=(2, 0))
+        self.gl_log_t = tk.Text(lf, height=6, bg=BG, fg=FG, relief="sunken", bd=2, wrap="word", font=("Consolas", 9),
+                                state="disabled", highlightthickness=0)
+        sb = ttk.Scrollbar(lf, command=self.gl_log_t.yview, style="Stone.Vertical.TScrollbar"); self.gl_log_t.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y"); self.gl_log_t.pack(side="left", fill="both", expand=True)
+        self.gl_log_t.tag_configure("err", foreground="#ff6060")
+        self.cv.after(300, self.gl_connect); self.cv.after(400, self.gl_pump)
+        return P
+
+    def toggle_game(self, on=None):
+        on = (not self.game_on) if on is None else on
+        if on == self.game_on: return
+        if on:
+            if self.build_on: self.toggle_build(False)
+            if self.br.on: self.flip_right(False)
+            self.gpanel.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
+        else:
+            self.rform.pack(fill="both", expand=True, before=self.gpanel); self.gpanel.pack_forget()
+        self.game_on = on; self.repaint()
+
+    def gl_log(self, text, err=False):
+        try:
+            self.gl_log_t.config(state="normal")
+            self.gl_log_t.insert("end", time.strftime("%H:%M:%S ") + text + "\n", ("err",) if err else ())
+            self.gl_log_t.see("end"); self.gl_log_t.config(state="disabled")
+        except Exception: pass
+
+    def gl_connect(self, restart=False):
+        try: port = int(self.gl_port.get().strip())
+        except ValueError: port = GL.DEFAULT_PORT
+        if self.gl and (restart or not self.gl_conn.get() or self.gl.port != port):
+            self.gl.stop(); self.gl = None
+        if self.gl_conn.get() and not self.gl:
+            self.gl = GL.LinkClient(port); self.gl.start()
+            self.gl_state.config(text=f"Looking for the game on port {port}…")
+        elif not self.gl_conn.get():
+            self.gl_state.config(text="Off.")
+
+    def gl_send(self, obj):
+        if not (self.gl and self.gl.connected and self.gl.send(obj)):
+            self.say("The game is not connected: start it with the Weeberfall Dev Tool Link mod (Game panel).")
+            return False
+        return True
+
+    def gl_pump(self):
+        try:
+            if self.gl:
+                for m in self.gl.poll(): self.gl_handle(m)
+                if self.gl.connected and time.time() >= self._gl_next:
+                    self._gl_next = time.time() + 1.0
+                    if self.gl_rec.get(): self.gl_live_records()
+                    if self.gl_img.get(): self.gl_live_images()
+        except Exception as ex:
+            self.gl_log(f"Link error: {ex}", True)
+        self.cv.after(150, self.gl_pump)
+
+    def gl_handle(self, m):
+        t = m.get("t")
+        if t == "_connected":
+            self.gl_state.config(text="Connected, waiting for the game…")
+        elif t == "_disconnected":
+            self.gl_hello = None
+            self.gl_state.config(text="Not connected. Start the game with the Weeberfall Dev Tool Link mod enabled.")
+            self.gl_look.config(text="Nothing")
+            self.gl_log("Game disconnected.")
+        elif t == "hello":
+            self.gl_hello = m
+            fr = "NPC Flat Replacer OK" if m.get("npcfr") else f"NPC Flat Replacer: {m.get('npcfrWhy') or 'not ready'}"
+            self.gl_state.config(text=f"Connected (link {m.get('version')}). {fr}. Harmony: {'yes' if m.get('harmony') else 'no'}. "
+                                      f"Pick key in game: {m.get('key')}.")
+            self.gl_log("Game connected.")
+            if self.gl_rec.get() and self._gl_watch:     # the game started from its files: give it this session's edits again
+                self._gl_sent = {}; self.gl_live_records()
+        elif t == "look":
+            self.gl_look.config(text=GL.describe(m))
+            if self.gl_follow.get() and not m.get("none") and m.get("static"): self.gl_jump(m, quiet=True)
+        elif t == "pick":
+            if m.get("none"): self.gl_log("Pick: no NPC in sight."); return
+            self.gl_look.config(text=GL.describe(m)); self.gl_jump(m)
+        elif t in ("applied", "texdone", "log"):
+            msg = m.get("msg", ""); self.gl_log(msg, msg.startswith(("Error", "Could not", "NPC Flat Replacer not")))
+            self.say("Game: " + msg)
+
+    def gl_jump(self, info, quiet=False):
+        cands = GL.find_records(self.files, info)
+        if quiet and self.gl_cands and cands and cands[0][:2] == self.gl_cands[0][:2] and self.gl_info \
+                and self.gl_info.get("object") == info.get("object"): return
+        self.gl_info = info; self.gl_cands = cands
+        self.gl_lb.delete(0, "end")
+        for fi, ri, fits, why in cands:
+            r = self.files[fi].records[ri]
+            self.gl_lb.insert("end", f"{self.files[fi].name}: {self.rec_label(ri, r)}" + ("" if fits else f"  (not here: {', '.join(why)})"))
+            if not fits: self.gl_lb.itemconfig("end", fg=DIM)
+        who = GL.describe(info)
+        if not info.get("static"):
+            return self.gl_log(f"{who}") if not quiet else None
+        if not cands:
+            msg = f"No record in the loaded files for {who}."
+            if not quiet: self.gl_log(msg); self.say(msg)
+            return
+        self.gl_lb.selection_set(0); self.gl_open(0)
+        msg = f"Opened {self.files[cands[0][0]].name} record {cands[0][1] + 1} for {who}" + \
+              ("" if info.get("npcfr") else ". In game this NPC is NOT replaced (no record fits there, or it is a quest NPC)") + \
+              (f". {len(cands)} records could be it, see the Game panel." if len(cands) > 1 else ".")
+        if not quiet: self.gl_log(msg)
+        self.say(msg)
+
+    def gl_pick_cand(self):
+        s = self.gl_lb.curselection()
+        if s: self.gl_open(s[0])
+
+    def gl_open(self, i):
+        if not 0 <= i < len(self.gl_cands): return
+        fi, ri = self.gl_cands[i][:2]
+        if getattr(self, "pm", None) is not None: return self.say("Leave Patch mod mode to open game picks.")
+        self.select_file(fi); self.select_rec(ri)
+
+    def gl_own_files(self):
+        return [f for f in self.files if getattr(f, "source", None) in (None, "Patch")]
+
+    def gl_live_records(self, force=()):
+        out = {}
+        for f in self.gl_own_files():
+            k = str(f.path)
+            if f.dirty: self._gl_watch.add(k)
+            if k not in self._gl_watch and k not in force: continue
+            try: text = f.to_text()
+            except Exception as ex:
+                self.gl_log(f"{f.name}: could not write it ({ex})", True); continue
+            h = hash(text)
+            if self._gl_sent.get(k) == h and k not in force: continue
+            self._gl_sent[k] = h; out[f.name] = text
+        if out and self.gl_send({"t": "records", "files": out}):
+            self.gl_log("Sent " + ", ".join(out) + ".")
+
+    def gl_rec_images(self, r):
+        if not r: return []
+        out = []
+        ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+        if isinstance(ra, int) and isinstance(rr, int) and ra > 0: out += self.index.flat_frames(ra, rr)
+        fp = r.get("FlatPortrait")
+        if isinstance(fp, int) and fp >= 0:
+            heads = [f"{c.lower()}_{fp}" for c in D.CIF_CANDIDATES]
+            for (stem, ext), p in self.index.files.items():
+                if ext == ".png" and any(stem.startswith(h) and stem[len(h):len(h) + 1] in ("_", "-") for h in heads): out.append(p)
+        return out
+
+    def gl_live_images(self):
+        r = self.cur()
+        key = (self.fi, self.ri, r.get("ReplaceTextureArchive") if r else None, r.get("ReplaceTextureRecord") if r else None,
+               r.get("FlatPortrait") if r else None)
+        snap = {}
+        for p in self.gl_rec_images(r):
+            try: snap[str(p)] = Path(p).stat().st_mtime
+            except OSError: pass
+        old_key, old = self._gl_img
+        self._gl_img = (key, snap)
+        if old_key != key: return
+        changed = [p for p, m in snap.items() if old.get(p) != m]
+        if changed: self.gl_send_images(changed)
+
+    def gl_send_images(self, paths):
+        items = [{"name": Path(p).stem, "path": str(Path(p).resolve())} for p in paths]
+        if items and self.gl_send({"t": "tex", "items": items}):
+            self.gl_log(f"Sent {len(items)} image(s): " + ", ".join(i["name"] for i in items[:4]) + (" …" if len(items) > 4 else ""))
+
+    def gl_send_now(self):
+        if not (self.gl and self.gl.connected):
+            return self.say("The game is not connected: start it with the Weeberfall Dev Tool Link mod.")
+        if self.fi is not None:
+            f = self.files[self.fi]
+            if getattr(f, "source", None) in (None, "Patch"):
+                self._gl_watch.add(str(f.path)); self.gl_live_records(force=(str(f.path),))
+        imgs = self.gl_rec_images(self.cur())
+        if imgs: self.gl_send_images(imgs)
+
+    def gl_forget(self):
+        if self.gl_send({"t": "forget"}):
+            self._gl_sent = {}; self._gl_watch = set()
+            self.gl_log("Asked the game to forget the live changes (images it already shows stay until you restart it or send them again).")
 
     def build_say(self, text):
         self.say(text)

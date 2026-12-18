@@ -1,0 +1,34 @@
+{
+  "Version": "1.0",
+  "Sections": [
+    {
+      "$version": "v1",
+      "Name": "Link",
+      "Description": "",
+      "IsAdvanced": false,
+      "Keys": [
+        {
+          "$version": "v1",
+          "$type": "DaggerfallWorkshop.Game.Utility.ModSupport.ModSettings.TextKey",
+          "Value": "F10",
+          "Name": "PickKey",
+          "Description": "Key that sends the NPC you look at (or talk to) to the Dev Tool. A Unity KeyCode name, e.g. F10, F12, Backslash."
+        },
+        {
+          "$version": "v1",
+          "$type": "DaggerfallWorkshop.Game.Utility.ModSupport.ModSettings.ToggleKey",
+          "Value": true,
+          "Name": "SendAim",
+          "Description": "Keep telling the Dev Tool which NPC you look at, so its Game link panel shows it live."
+        },
+        {
+          "$version": "v1",
+          "$type": "DaggerfallWorkshop.Game.Utility.ModSupport.ModSettings.TextKey",
+          "Value": "47630",
+          "Name": "Port",
+          "Description": "Local port the Dev Tool connects to (127.0.0.1 only). Change it in the tool too."
+        }
+      ]
+    }
+  ]
+}
