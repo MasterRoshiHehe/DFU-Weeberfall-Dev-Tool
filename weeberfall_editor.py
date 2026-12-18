@@ -3339,7 +3339,10 @@ class Editor:
         self.gl_look = olab(P, "Nothing", wraplength=300, justify="left"); self.gl_look.pack(anchor="w", fill="x")
         r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(4, 0))
         b = btn(r, "Open it here", lambda: self.gl_send({"t": "pick"})); b.pack(side="left")
-        Tip(b, lambda e: "Open the record of the NPC you look at (or talk to) in the game. Same as the pick key in game (F10).")
+        Tip(b, lambda e: "Open the record of the NPC you look at (or talk to) in the game. Same as the pick key in game.")
+        b = btn(r, "Set pick key", self.gl_bind_key); b.pack(side="left", padx=(3, 0))
+        Tip(b, lambda e: "Then press the key you want in the game (Escape cancels). The tool remembers it and sets it again "
+                         "every time it connects. Default: Numpad 0 (mod setting Link > PickKey).")
         c = OCheck(P, "Follow my aim", self.gl_follow); c.pack(anchor="w", pady=(4, 0))
         Tip(c, lambda e: "Open the record of every NPC you look at in the game, without pressing the pick key")
 
@@ -3412,6 +3415,11 @@ class Editor:
         elif not self.gl_conn.get():
             self.gl_state.config(text="Off.")
 
+    def gl_bind_key(self):
+        if self.gl_send({"t": "bindkey"}):
+            self.gl_log("Press the key you want in the game (Escape cancels).")
+            self.say("Switch to the game and press the key you want for picking NPCs.")
+
     def gl_send(self, obj):
         if not (self.gl and self.gl.connected and self.gl.send(obj)):
             self.say("The game is not connected: start it with the Weeberfall Dev Tool Link mod (Game panel).")
@@ -3445,8 +3453,16 @@ class Editor:
             self.gl_state.config(text=f"Connected (link {m.get('version')}). {fr}. Harmony: {'yes' if m.get('harmony') else 'no'}. "
                                       f"Pick key in game: {m.get('key')}.")
             self.gl_log("Game connected.")
+            if self.app.cfg.get("gl_key"): self.gl.send({"t": "key", "key": self.app.cfg["gl_key"]})
             if self.gl_rec.get() and self._gl_watch:     # the game started from its files: give it this session's edits again
                 self._gl_sent = {}; self.gl_live_records()
+        elif t == "key":
+            if m.get("bound"):
+                self.app.cfg["gl_key"] = m.get("key"); self.save_cfg_soon()
+                self.gl_log(f"Pick key is now {m.get('key')}."); self.say(f"Game pick key: {m.get('key')}.")
+            if self.gl_hello is not None:
+                self.gl_hello["key"] = m.get("key")
+                self.gl_state.config(text=re.sub(r"Pick key in game: .*$", f"Pick key in game: {m.get('key')}.", self.gl_state.cget("text")))
         elif t == "look":
             self.gl_look.config(text=GL.describe(m))
             if self.gl_follow.get() and not m.get("none") and m.get("static"): self.gl_jump(m, quiet=True)

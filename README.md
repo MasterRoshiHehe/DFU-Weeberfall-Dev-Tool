@@ -89,7 +89,7 @@ Second tab of the same exe. Edits NPC Flat Replacer JSON (`Weeberfall-NPCFR-json
 ### Game link
 
 **Game link** (top right of the record menu) connects to a running game through the companion mod in
-[game-link/](game-link/README.md): press F10 on an NPC in game to open its record here, and see record and image edits
+[game-link/](game-link/README.md): press the pick key (Numpad 0, settable) on an NPC in game to open its record here, and see record and image edits
 in game live, without restarting.
 
 ## Is this safe?

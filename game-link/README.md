@@ -3,7 +3,7 @@
 Companion mod for the Weeberfall Editor tab of the DFU Weeberfall Dev Tool. Install `weeberfall dev tool link.dfmod`
 like any mod (Harmony mod recommended, optional). In the tool, open **Game link** (top right of the record menu).
 
-- **Pick:** look at an NPC (or talk to one) and press **F10** (mod setting Link > PickKey). The tool opens the NPC
+- **Pick:** look at an NPC (or talk to one) and press **Numpad 0** (mod setting Link > PickKey, or **Set pick key** in the Game link panel: press the key in game). The tool opens the NPC
   Flat Replacer record the game used. The match uses the flat, the replacement and the portrait the game shows, then
   the region / building / faction / quality conditions. When several records fit, the panel lists them.
 - **Follow my aim:** the tool opens the record of every NPC you look at.
@@ -15,8 +15,10 @@ like any mod (Harmony mod recommended, optional). In the tool, open **Game link*
   come from the tool too.
 
 Localhost only (127.0.0.1, port 47630, setting Link > Port). Nothing is written to disk; restart the game to undo.
-Known limits: name bank / race / gender changes from an earlier record stay on the NPC until you re-enter; Dynamic
-Portraits shows brand-new portrait variants (e.g. a new `_Low` file) only after Save & build.
+New portrait files (e.g. a first `_Low` portrait) work live with Dynamic Portraits: the mod puts them into its frame
+cache (reopen the conversation). Lower click squares (PortraitFocus) sent from the tool update in Dynamic Portraits too.
+Known limits: name bank / race / gender changes from an earlier record stay on the NPC until you re-enter; Conversation
+Mode reads PortraitFocus from the files on disk, so its zoom spots follow after Save.
 
 Build: `python build_dfmod.py --out <folder>` packs the committed `prebuilt/WeeberfallDevLink.dll.bytes`;
 `--compile --managed <DaggerfallUnity_Data\Managed>` recompiles it with `mcs` first.

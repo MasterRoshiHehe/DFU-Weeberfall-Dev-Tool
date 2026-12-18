@@ -10,9 +10,9 @@
         {
           "$version": "v1",
           "$type": "DaggerfallWorkshop.Game.Utility.ModSupport.ModSettings.TextKey",
-          "Value": "F10",
+          "Value": "Keypad0",
           "Name": "PickKey",
-          "Description": "Key that sends the NPC you look at (or talk to) to the Dev Tool. A Unity KeyCode name, e.g. F10, F12, Backslash."
+          "Description": "Key that sends the NPC you look at (or talk to) to the Dev Tool. A Unity KeyCode name, e.g. Keypad0, F12, Backslash. The tool's Game link panel can also set it (Set pick key)."
         },
         {
           "$version": "v1",

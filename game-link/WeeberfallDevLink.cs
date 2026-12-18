@@ -1,6 +1,6 @@
 // Weeberfall Dev Tool Link: companion mod for the DFU Weeberfall Dev Tool (DfmodPacker.exe).
 // Opens a localhost-only connection the tool's Weeberfall Editor connects to:
-//   1. pick: press the pick key (default F10) while looking at / talking to an NPC -> the tool jumps to its NPCFR record.
+//   1. pick: press the pick key (default Keypad0, settable from the tool) while looking at / talking to an NPC -> the tool jumps to its NPCFR record.
 //   2. records: the tool sends NPC Flat Replacer JSON files -> NPCFR's record list is rebuilt and the NPCs in the
 //      current building / dungeon are replaced again, without restarting.
 //   3. tex: the tool sends changed PNGs -> loaded textures with that name are updated in place, and (with Harmony)
@@ -33,12 +33,13 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         static Mod mod;
         public static DevLink Instance;
 
         int port = 47630;
-        KeyCode pickKey = KeyCode.F10;
+        KeyCode pickKey = KeyCode.Keypad0;
+        bool binding;
         bool sendAim = true;
 
         TcpListener listener;
@@ -67,7 +68,7 @@ namespace WeeberfallDevLink
                 if (!string.IsNullOrEmpty(k))
                 {
                     try { Instance.pickKey = (KeyCode)Enum.Parse(typeof(KeyCode), k.Trim(), true); }
-                    catch { Debug.LogWarning("[DevLink] Unknown PickKey '" + k + "', using F10."); }
+                    catch { Debug.LogWarning("[DevLink] Unknown PickKey '" + k + "', using Keypad0."); }
                 }
                 int p;
                 if (int.TryParse(s.GetValue<string>("Link", "Port"), out p) && p > 1024 && p < 65536) Instance.port = p;
@@ -155,6 +156,7 @@ namespace WeeberfallDevLink
                 catch (Exception e) { Debug.LogError("[DevLink] " + e); SendLog("Error: " + e.Message); }
             }
 
+            if (binding) { CatchKey(); return; }
             if (Input.GetKeyDown(pickKey) && GameManager.Instance != null
                 && (GameManager.Instance.IsPlayingGame() || DaggerfallUI.UIManager.TopWindow is DaggerfallTalkWindow))
                 Pick(true);
@@ -194,6 +196,18 @@ namespace WeeberfallDevLink
                         .B("npcfr", Npcfr.Find()).S("npcfrWhy", Npcfr.Why ?? "").B("harmony", HarmonyHook.Available()).End());
                     break;
                 case "ping": Send("{\"t\":\"pong\"}"); break;
+                case "key":
+                    {
+                        string k = Str(d, "key");
+                        try { pickKey = (KeyCode)Enum.Parse(typeof(KeyCode), k, true); }
+                        catch { SendLog("Unknown key name: " + k); }
+                        Send(new J().S("t", "key").S("key", pickKey.ToString()).End());
+                        break;
+                    }
+                case "bindkey":
+                    binding = true;
+                    DaggerfallUI.AddHUDText("Dev Tool: press the key you want for picking NPCs (Escape cancels)", 4f);
+                    break;
                 case "pick": Pick(false); break;
                 case "aim": if (d.ContainsKey("on") && d["on"].IsBool) { sendAim = d["on"].AsBool; lastAimId = int.MinValue; } break;
                 case "records": ApplyRecords(d); break;
@@ -215,6 +229,20 @@ namespace WeeberfallDevLink
         {
             fsData v;
             return d.TryGetValue(k, out v) && v.IsString ? v.AsString : null;
+        }
+
+        void CatchKey()
+        {
+            if (!Input.anyKeyDown) return;
+            foreach (KeyCode k in Enum.GetValues(typeof(KeyCode)))
+            {
+                if (k == KeyCode.None || k == KeyCode.Mouse0 || k == KeyCode.Mouse1 || !Input.GetKeyDown(k)) continue;
+                binding = false;
+                if (k != KeyCode.Escape) pickKey = k;
+                DaggerfallUI.AddHUDText(k == KeyCode.Escape ? "Dev Tool: pick key unchanged (" + pickKey + ")" : "Dev Tool pick key: " + pickKey);
+                Send(new J().S("t", "key").S("key", pickKey.ToString()).B("bound", k != KeyCode.Escape).End());
+                return;
+            }
         }
 
         void SendLog(string msg) { Send(new J().S("t", "log").S("msg", msg).End()); }
@@ -323,6 +351,7 @@ namespace WeeberfallDevLink
                     if (kv.Value.IsString) Npcfr.Overlay[kv.Key] = kv.Value.AsString;
             string report = Npcfr.Rebuild();
             if (report == null) { SendLog("Could not rebuild NPC Flat Replacer's records: " + Npcfr.Why); return; }
+            report += DpBridge.FeedRecords(Npcfr.Overlay.Values);
             StartCoroutine(Refresh(report));
         }
 
@@ -358,7 +387,7 @@ namespace WeeberfallDevLink
         {
             fsData items;
             if (!d.TryGetValue("items", out items) || !items.IsList) return;
-            int files = 0, live = 0; bool sprites = false;
+            int files = 0, live = 0, dp = 0; bool sprites = false;
             var bad = new List<string>();
             foreach (var it in items.AsList)
             {
@@ -370,10 +399,12 @@ namespace WeeberfallDevLink
                 catch (Exception e) { bad.Add(name + " (" + e.Message + ")"); continue; }
                 files++;
                 live += TexOverride.Set(name, bytes);
+                if (DpBridge.Inject(name, TexOverride.Get(name))) dp++;
                 if (SpriteName.IsMatch(name)) sprites = true;
             }
             HarmonyHook.Wanted = true;
             string msg = "Images: " + files + " sent, " + live + " loaded texture(s) updated in place."
+ + (dp > 0 ? " Dynamic Portraits: " + dp + " portrait frame(s) ready (reopen the conversation to see new ones)." : "")
                 + (bad.Count > 0 ? " Could not read: " + string.Join(", ", bad.ToArray()) + "." : "")
                 + (HarmonyHook.Patched ? "" : HarmonyHook.Available() ? "" : " Harmony is not installed, so images that are not loaded yet show after Save & build.");
             Send(new J().S("t", "texdone").S("msg", msg).I("files", files).I("live", live).End());
@@ -682,9 +713,25 @@ namespace WeeberfallDevLink
                 var args = new object[patch.GetParameters().Length];
                 args[0] = target; args[1] = prefix;
                 patch.Invoke(harmony, args);
+                var dpRaw = DpBridge.LoadFrameRawMethod();
+                if (dpRaw != null)
+                {
+                    var args2 = new object[patch.GetParameters().Length];
+                    args2[0] = dpRaw; args2[1] = Activator.CreateInstance(hmType, typeof(HarmonyHook).GetMethod("DpPrefix", BindingFlags.Static | BindingFlags.Public));
+                    patch.Invoke(harmony, args2);
+                }
                 Debug.Log("[DevLink] Texture override hook applied (Harmony " + h.GetName().Version + ").");
             }
             catch (Exception e) { Patched = true; Debug.LogError("[DevLink] Harmony patch failed: " + e); }
+        }
+
+        public static bool DpPrefix(string texName, ref Texture2D __result)
+        {
+            if (!TexOverride.Any) return true;
+            var t = TexOverride.Get(texName);
+            if (!t) return true;
+            __result = t;
+            return false;
         }
 
         public static bool Prefix(string name, ref Texture2D tex, ref bool __result)
@@ -694,6 +741,83 @@ namespace WeeberfallDevLink
             if (!t) return true;
             tex = t; __result = true;
             return false;
+        }
+    }
+
+    // ==================================================================== Dynamic Portraits (optional, reflection)
+    // DP keeps every portrait frame it looked for in a cache, misses included, so a new file (e.g. a first _Low portrait)
+    // stays "missing" for the session. We put the sent frames into that cache, and feed sent NPCFR files to its
+    // Lower click squares (PortraitFocus).
+    static class DpBridge
+    {
+        static Type dp; static bool searched;
+        const BindingFlags S = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+
+        static Type Find()
+        {
+            if (searched) return dp;
+            searched = true;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                try { dp = asm.GetType("DynamicPortraits.DynamicPortraitsMain", false); } catch { }
+                if (dp != null) break;
+            }
+            return dp;
+        }
+
+        public static MethodInfo LoadFrameRawMethod()
+        {
+            var t = Find();
+            return t == null ? null : t.GetMethod("LoadFrameRaw", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, new[] { typeof(string) }, null);
+        }
+
+        public static bool Inject(string name, Texture2D tex)
+        {
+            if (tex == null || name.IndexOf(".RCI_", StringComparison.OrdinalIgnoreCase) < 0 && name.IndexOf(".CIF_", StringComparison.OrdinalIgnoreCase) < 0) return false;
+            var t = Find();
+            if (t == null) return false;
+            try
+            {
+                var miss = t.GetField("frameMiss", S)?.GetValue(null) as HashSet<string>;
+                var cache = t.GetField("frameCache", S)?.GetValue(null) as Dictionary<string, Texture2D>;
+                var names = t.GetField("frameNames", S)?.GetValue(null) as Dictionary<Texture, string>;
+                if (miss != null) miss.Remove(name);
+                if (cache == null) return false;
+                Texture2D old;
+                if (cache.TryGetValue(name, out old) && old != null && old != tex) return true;   // DP's own copy was updated in place
+                cache[name] = tex;
+                if (names != null) names[tex] = name;
+                return true;
+            }
+            catch (Exception e) { Debug.LogWarning("[DevLink] Dynamic Portraits cache: " + e.Message); return false; }
+        }
+
+        public static string FeedRecords(IEnumerable<string> texts)
+        {
+            var t = Find();
+            if (t == null) return "";
+            try
+            {
+                var load = t.GetMethod("LoadClickRecords", S);
+                var parse = t.GetMethod("ParseClickJson", S);
+                var fc = t.GetField("clickRecords", S); var fp = t.GetField("portraitRecords", S);
+                if (load == null || parse == null || fc == null || fp == null) return "";
+                load.Invoke(null, null);
+                var c = fc.GetValue(null) as IList; var p = fp.GetValue(null) as IList;
+                int c0 = c.Count, p0 = p.Count;
+                foreach (var text in texts) parse.Invoke(null, new object[] { text });
+                MoveToFront(c, c0); MoveToFront(p, p0);   // the tool's versions win over the files on disk
+                return " Dynamic Portraits' Lower click squares updated.";
+            }
+            catch (Exception e) { Debug.LogWarning("[DevLink] Dynamic Portraits click squares: " + e.Message); return ""; }
+        }
+
+        static void MoveToFront(IList l, int from)
+        {
+            var added = new List<object>();
+            for (int i = from; i < l.Count; i++) added.Add(l[i]);
+            for (int i = l.Count - 1; i >= from; i--) l.RemoveAt(i);
+            for (int i = 0; i < added.Count; i++) l.Insert(i, added[i]);
         }
     }
 
