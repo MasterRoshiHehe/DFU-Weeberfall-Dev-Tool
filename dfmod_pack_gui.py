@@ -5,6 +5,24 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk
 
+# Crash log: the exe has no console, so errors would vanish. Everything goes to %APPDATA%\DfmodPacker\crash.log
+# (Python errors, Tk callback errors and hard crashes); send that file when reporting a crash.
+CRASH_LOG = Path(os.environ.get("APPDATA", Path.home())) / "DfmodPacker" / "crash.log"
+try:
+    CRASH_LOG.parent.mkdir(parents=True, exist_ok=True)
+    if CRASH_LOG.exists() and CRASH_LOG.stat().st_size > 2_000_000: CRASH_LOG.unlink()
+    _crash_f = open(CRASH_LOG, "a", encoding="utf-8", buffering=1)
+    _crash_f.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} start, Python {sys.version.split()[0]}, {sys.platform}\n")
+    import faulthandler; faulthandler.enable(_crash_f)
+    if sys.stderr is None: sys.stderr = _crash_f
+    def _log_exc(et, ev, tb):
+        _crash_f.write(time.strftime("%H:%M:%S ") + "".join(traceback.format_exception(et, ev, tb)))
+    sys.excepthook = _log_exc
+    threading.excepthook = lambda a: _log_exc(a.exc_type, a.exc_value, a.exc_traceback)
+    tk.Tk.report_callback_exception = lambda self, et, ev, tb: _log_exc(et, ev, tb)
+except Exception:
+    pass
+
 import dfmod_pack
 import dfdata as D
 import weeberfall_editor
