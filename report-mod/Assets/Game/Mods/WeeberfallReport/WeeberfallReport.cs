@@ -6,6 +6,8 @@
 // Report 2: every row also names the mod whose WorldData (building / block / location override) made that interior
 // ("" = untouched), and a second pass with asset injection off lists the same for vanilla ("vanillaRows"), so a
 // patch can be checked against both the vanilla and the modded interiors. Variants are not followed.
+// Report 4: "places" = every location with its region and map pixel ([name, region, x, y]), and "factionTowns" = for every
+// non-zero building faction (as loaded, mods applied) the full list of towns that have such a building (rows keep 3 examples).
 // MIT licence (see the repository). Written against DFU 1.1.1.
 using System;
 using System.Collections.Generic;
@@ -14,6 +16,7 @@ using System.Text;
 using UnityEngine;
 using DaggerfallConnect;
 using DaggerfallConnect.Arena2;
+using DaggerfallConnect.Utility;
 using DaggerfallWorkshop;
 using DaggerfallWorkshop.Game;
 using DaggerfallWorkshop.Game.Utility.ModSupport;
@@ -160,6 +163,8 @@ namespace WeeberfallReport
             var data = new Dictionary<Key, Val>();
             int locations = 0, failed = 0;
             provider.Clear();
+            var places = new List<string>();
+            var facTowns = new SortedDictionary<int, SortedDictionary<string, bool>>();
             for (int r = 0; r < cr.MapFileReader.RegionCount; r++)
             {
                 if (only >= 0 && r != only) continue;
@@ -169,6 +174,8 @@ namespace WeeberfallReport
                     DFLocation loc;
                     if (!cr.GetLocation(r, l, out loc) || !loc.Loaded) continue;
                     locations++;
+                    DFPosition px = MapsFile.LongitudeLatitudeToMapPixel(loc.MapTableData.Longitude, loc.MapTableData.Latitude);
+                    places.Add(string.Format("[\"{0}\",{1},{2},{3}]", Esc(loc.Name), r, px.X, px.Y));
                     DFBlock[] blocks;
                     try { blocks = RMBLayout.GetLocationBuildingData(ref loc); }
                     catch (Exception) { failed++; continue; }
@@ -180,7 +187,14 @@ namespace WeeberfallReport
                         for (int i = 0; i < block.RmbBlock.SubRecords.Length; i++)
                         {
                             string m = Provider(WorldDataReplacement.GetBuildingReplacementFilename(block.Name, block.Index, i)) ?? blockMod ?? locMod;
-                            Add(data, r, loc, block.RmbBlock.FldHeader.BuildingDataList[i], block.RmbBlock.SubRecords[i], m);
+                            var bdi = block.RmbBlock.FldHeader.BuildingDataList[i];
+                            Add(data, r, loc, bdi, block.RmbBlock.SubRecords[i], m);
+                            if (bdi.FactionId != 0)
+                            {
+                                SortedDictionary<string, bool> towns;
+                                if (!facTowns.TryGetValue(bdi.FactionId, out towns)) facTowns[bdi.FactionId] = towns = new SortedDictionary<string, bool>();
+                                towns[loc.Name] = true;
+                            }
                         }
                     }
                 }
@@ -194,7 +208,7 @@ namespace WeeberfallReport
             finally { DaggerfallUnity.Settings.AssetInjection = injection; }
 
             var sb = new StringBuilder();
-            sb.Append("{\n\"tool\": \"WeeberfallReport 3\",\n\"date\": \"").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append("\",\n");
+            sb.Append("{\n\"tool\": \"WeeberfallReport 4\",\n\"date\": \"").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append("\",\n");
             sb.Append("\"dfu\": \"").Append(Esc(VersionInfo.DaggerfallUnityVersion)).Append("\",\n\"loadOrder\": [");
             bool first = true;
             if (ModManager.Instance != null)
@@ -208,6 +222,16 @@ namespace WeeberfallReport
             if (vanillaError != null) sb.Append("\"vanillaError\": \"").Append(Esc(vanillaError)).Append("\",\n");
             sb.Append("\"fields\": [\"region\", \"locationType\", \"buildingType\", \"quality\", \"faction\", \"archive\", \"record\", \"count\", \"examples\", \"mod\", \"npcFaction\"],\n");
             Roles(sb, data, vanilla);
+            sb.Append("\"places\": [").Append(string.Join(",\n", places.ToArray())).Append("],\n\"factionTowns\": {");
+            bool ff = true;
+            foreach (var kv in facTowns)
+            {
+                sb.Append(ff ? "\n" : ",\n").Append('"').Append(kv.Key).Append("\": [");
+                bool ft = true;
+                foreach (string t in kv.Value.Keys) { sb.Append(ft ? "" : ",").Append('"').Append(Esc(t)).Append('"'); ft = false; }
+                sb.Append(']'); ff = false;
+            }
+            sb.Append("\n},\n");
             sb.Append("\"rows\": ["); Rows(sb, data); sb.Append("],\n\"vanillaRows\": ["); Rows(sb, vanilla); sb.Append("]\n}\n");
             string path = Path.Combine(Application.persistentDataPath, "WeeberfallReport.json");
             File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
