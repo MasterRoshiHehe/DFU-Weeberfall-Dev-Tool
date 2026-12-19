@@ -1,8 +1,10 @@
 name: Release
 
-# Push a tag like v0.3.0 (must equal VERSION in dfmod_pack_gui.py) to build and publish.
+# Releases publish themselves: a push to main whose VERSION (dfmod_pack_gui.py) has no GitHub release yet builds the exe
+# and creates release v<VERSION> (and its tag) on that commit. Pushing a tag v<VERSION> by hand still works too.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -19,17 +21,29 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Check tag matches VERSION
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Decide (version, skip when that release exists)
+        id: decide
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          v=$(grep -m1 -oP '^VERSION = "\K[^"]+' dfmod_pack_gui.py)
-          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME != VERSION v$v"; exit 1; }
+          v="v$(grep -m1 -oP '^VERSION = "\K[^"]+' dfmod_pack_gui.py)"
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            [ "$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME != VERSION $v"; exit 1; }
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif gh release view "$v" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $v already exists: nothing to do (bump VERSION to release)."; echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install dependencies
+        if: steps.decide.outputs.skip != 'true'
         run: python -m pip install pyinstaller UnityPy numpy pillow tkinterdnd2
 
       - name: Build exe
+        if: steps.decide.outputs.skip != 'true'
         shell: bash
         run: |
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name DfmodPacker \
@@ -42,6 +56,7 @@ jobs:
             --icon "src/icon.ico" --collect-data UnityPy --collect-all tkinterdnd2 dfmod_pack_gui.py
 
       - name: Pack the game link mod (weeberfall dev tool link.dfmod)
+        if: steps.decide.outputs.skip != 'true'
         shell: bash
         run: |
           python game-link/build_dfmod.py --out linkdist
@@ -49,10 +64,10 @@ jobs:
           cp "linkdist/StandaloneWindows/weeberfall dev tool link.dfmod" "release/weeberfall dev tool link.dfmod"
 
       - name: Package
+        if: steps.decide.outputs.skip != 'true'
         shell: pwsh
         run: |
-          $v = "${{ github.ref_name }}"
-          if ($v -notmatch '^v\d') { $v = "dev" }
+          $v = "${{ steps.decide.outputs.tag }}"
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item dist/DfmodPacker.exe release/DfmodPacker.exe
           $zipDir = "zip"
@@ -69,17 +84,18 @@ jobs:
           Get-Content SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
+        if: steps.decide.outputs.skip != 'true'
         with:
           name: release
           path: release/*
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.decide.outputs.skip != 'true' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          v="$GITHUB_REF_NAME"
+          v="${{ steps.decide.outputs.tag }}"
           cat > notes.md <<NOTES
           Built by GitHub Actions from the tagged source: anyone can check that the exe comes from the code in this repo.
 
@@ -93,5 +109,8 @@ jobs:
           if gh release view "$v" >/dev/null 2>&1; then
             gh release upload "$v" release/* --clobber
           else
-            gh release create "$v" release/* --title "$v" --notes-file notes.md
+            # a leftover tag of this version on another commit (e.g. a failed run) has no release: put it on this commit
+            old=$(git ls-remote --tags origin "refs/tags/$v" | cut -f1)
+            if [ -n "$old" ] && [ "$old" != "$GITHUB_SHA" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$v"; fi
+            gh release create "$v" release/* --title "$v" --notes-file notes.md --target "$GITHUB_SHA"
           fi
