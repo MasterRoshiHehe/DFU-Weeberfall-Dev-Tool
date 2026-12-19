@@ -70,6 +70,19 @@ TAG_GROUPS = [
      "Elderly (60+). - = untagged = Adult. Conversation Mode: lines, voice pitch, what they say when asked their age. "
      "Child safety still comes from the faction, not this tag."),
 ]
+# Shown in the picker next to the stored word (the JSON keeps the plain word). Ages: human-equivalent years
+# (research/age-tag-spec.md: Young ~18, Adult 20-40, Mature 40-60, Elderly 60+; Conversation Mode scales by race lifespan).
+TAG_DISPLAY = {"Age": {"Young": "Young (18-19)", "Adult": "Adult (20-39)", "Mature": "Mature (40-59)", "Elderly": "Elderly (60+)"}}
+# Groups that follow the NPC: set on one record, copied to every record of the same replacement NPC in every file.
+TAG_FOLLOWS_NPC = ("Age",)
+
+
+def tag_show(group, word):
+    return TAG_DISPLAY.get(group, {}).get(word, word)
+
+
+def tag_word(text):
+    return (text or "").split(" (", 1)[0].strip()
 # Groups that only make sense for some records: the picker row is hidden unless this test passes (or a tag is already set).
 TAG_GROUP_SHOW = {"Khajiit form": lambda r: r.get("NameBank") == 6}
 for _g, _vals, _tip in TAG_GROUPS:
@@ -1799,10 +1812,10 @@ class Editor:
                 widget = tk.Label(cell, textvariable=var, bg=BG, fg=FG, anchor="w"); widget.pack(side="left", fill="x", expand=True, ipady=2)
                 btn(cell, "…", self.regions_dialog).pack(side="right", padx=(3, 0))
             elif kind == "taggroup":
-                widget = ttk.Combobox(cell, textvariable=var, values=[TAG_NONE] + list(choices), state="readonly", height=10, width=8,
-                                      style="Stone.TCombobox")
-                widget.pack(side="left", fill="x", expand=True)
                 g = key.split(":", 1)[1]; gtip = next(t for gg, _, t in TAG_GROUPS if gg == g)
+                widget = ttk.Combobox(cell, textvariable=var, values=[TAG_NONE] + [tag_show(g, c) for c in choices], state="readonly",
+                                      height=10, width=8, style="Stone.TCombobox")
+                widget.pack(side="left", fill="x", expand=True)
                 kb = btn(cell, "Selected", lambda g=g: self.group_on_selection(g)); kb.pack(side="right", padx=(3, 0))
                 Tip(kb, lambda e, g=g: f"Give every selected record (Shift/Ctrl-click in Records) this record's {g}.")
                 Tip(widget, lambda e, gtip=gtip: gtip + " Saved in \"NpcTags\" (NPC Flat Replacer ignores it).")
@@ -2291,7 +2304,8 @@ class Editor:
                 present = key in r; w["use"].set(present or not w["optional"]); v = r.get(key)
                 if w["kind"] == "bool": w["var"].set(bool(v))
                 elif w["kind"] == "regions": w["var"].set(self.regions_text(v))
-                elif w["kind"] == "taggroup": w["var"].set(group_tag(r, key.split(":", 1)[1]) or TAG_NONE)
+                elif w["kind"] == "taggroup":
+                    g = key.split(":", 1)[1]; t = group_tag(r, g); w["var"].set(tag_show(g, t) if t else TAG_NONE)
                 elif w["kind"] == "combo_int": w["var"].set("" if v is None else D.label(FIELDS_BY[key][3] or [], v) if key != "FactionId" else D.label([(-1, "Any")] + D.FACTIONS, v))
                 else: w["var"].set("" if v is None else str(v))
                 if type(w["widget"]) is tk.Entry: w["widget"].config(bg=BG)
@@ -2344,7 +2358,9 @@ class Editor:
         else:
             w = self.w[key]
             if w["kind"] == "taggroup":
-                v = w["var"].get(); set_group_tag(r, key.split(":", 1)[1], None if v in ("", TAG_NONE) else v)
+                g = key.split(":", 1)[1]; v = tag_word(w["var"].get()); v = None if v in ("", TAG_NONE) else v
+                set_group_tag(r, g, v)
+                if g in TAG_FOLLOWS_NPC and pm is None: self.tag_to_twins(r, g, v)
             elif not w["use"].get():
                 r.pop(key, None)
             elif w["kind"] != "regions":
@@ -4728,6 +4744,28 @@ class Editor:
         self.rlb.yview_moveto(ytop)
         self.say(f"{group}: {form or 'none'} set on {n} of {len(rows) - 1} other selected record(s)"
                  + (f", {skipped} skipped (not this name bank)" if skipped else "") + " (not saved yet; Ctrl+Z undoes).")
+
+    def npc_twins(self, r):
+        """(file index, record) of every other editable record of the same replacement NPC: same replacement sprite
+        (ReplaceTextureArchive/Record) and, when set, same FlatPortrait."""
+        ra, rr, fp = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait")
+        if not isinstance(ra, int) or not isinstance(rr, int) or ra <= 0: return []
+        hasfp = isinstance(fp, int) and fp >= 0
+        return [(i, x) for i, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch") for x in f.records
+                if x is not r and x.get("ReplaceTextureArchive") == ra and x.get("ReplaceTextureRecord") == rr
+                and (not hasfp or x.get("FlatPortrait") == fp)]
+
+    def tag_to_twins(self, r, group, value):
+        """The NPC's tag of this group follows it into every file where the same replacement NPC appears."""
+        tw = [(i, x) for i, x in self.npc_twins(r) if group_tag(x, group) != value]
+        if not tw: return
+        others = sorted({i for i, _ in tw} - {self.fi})
+        if others: self.snap(fi=others)
+        for i, x in tw:
+            set_group_tag(x, group, value); self.files[i].dirty = True
+        self.fill_files()
+        nf = len({i for i, _ in tw})
+        self.say(f"{group}: {value or 'none'} also set on {len(tw)} other record(s) of this NPC in {nf} file(s) (not saved yet).")
 
     def copy_size_to_twins(self):
         srcs = [(r, tw) for r, tw in self.copy_sources() if tw]
