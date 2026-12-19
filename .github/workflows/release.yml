@@ -58,6 +58,9 @@ jobs:
           $zipDir = "zip"
           New-Item -ItemType Directory -Force $zipDir | Out-Null
           Copy-Item dist/DfmodPacker.exe, README.md, LICENSE $zipDir
+          # the game link mod rides along, laid out like DFU's folder (StreamingAssets/Mods), so it can be copied straight in
+          New-Item -ItemType Directory -Force "$zipDir/StreamingAssets/Mods" | Out-Null
+          Copy-Item "release/weeberfall dev tool link.dfmod" "$zipDir/StreamingAssets/Mods/"
           Compress-Archive -Path "$zipDir/*" -DestinationPath "release/DfmodPacker-$v.zip"
           Set-Location release
           Get-ChildItem DfmodPacker.exe, "DfmodPacker-$v.zip", "weeberfall dev tool link.dfmod" | ForEach-Object {
@@ -82,7 +85,7 @@ jobs:
 
           **Windows may warn.** The exe is not code-signed, so SmartScreen can show "Windows protected your PC / unknown publisher" (More info > Run anyway), and a few antivirus engines may flag it with a generic heuristic. It is a PyInstaller bundle that checks GitHub for updates, which is what those heuristics tend to react to. Check the file against \`SHA256SUMS.txt\` if you want to be sure it is untouched.
 
-          Files: \`DfmodPacker.exe\` (the app; the in-app updater uses this one), \`DfmodPacker-$v.zip\` (same exe + README + LICENSE), \`weeberfall dev tool link.dfmod\` (the in-game companion for the Game link panel: copy it into DFU's StreamingAssets/Mods), \`SHA256SUMS.txt\`.
+          Files: \`DfmodPacker.exe\` (the app; the in-app updater uses this one), \`DfmodPacker-$v.zip\` (same exe + README + LICENSE + \`StreamingAssets/Mods/weeberfall dev tool link.dfmod\`), \`weeberfall dev tool link.dfmod\` (the in-game companion for the Game link panel: copy it into DFU's StreamingAssets/Mods), \`SHA256SUMS.txt\`.
 
           See "Is this safe?" in the README for what the app does and where it writes.
           NOTES
