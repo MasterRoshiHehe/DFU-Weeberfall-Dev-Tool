@@ -103,6 +103,41 @@ NEW_RECORD = {"Replacement": "", "Category": "", "Description": "", "Regions": [
 _BTN_IMGS = []
 
 
+# Every dropdown list opens where it fits: upward when there is no room below on the visible screen (the Windows work
+# area, i.e. above the taskbar), clamped so the whole list shows. Patched into every ttk.Combobox of the app.
+def _work_area_bottom(w):
+    try:
+        import ctypes
+        class R(ctypes.Structure): _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long), ("r", ctypes.c_long), ("b", ctypes.c_long)]
+        r = R()
+        if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0): return r.b
+    except Exception: pass
+    return w.winfo_screenheight()
+
+def _place_popdown(cb):
+    try:
+        pd = cb.tk.call("ttk::combobox::PopdownWindow", cb)
+        cb.tk.call("update", "idletasks")
+        h = int(cb.tk.call("winfo", "reqheight", pd)); x = cb.winfo_rootx()
+        below = cb.winfo_rooty() + cb.winfo_height(); bottom = _work_area_bottom(cb)
+        if below + h <= bottom: y = below
+        else:
+            above = cb.winfo_rooty() - h
+            y = above if above >= 0 else max(0, bottom - h)
+        cb.tk.call("wm", "geometry", pd, f"+{x}+{y}")
+    except Exception: pass
+
+_cb_init = ttk.Combobox.__init__
+def _cb_init_fit(self, master=None, **kw):
+    user_post = kw.pop("postcommand", None)
+    _cb_init(self, master, **kw)
+    def post():
+        if user_post: user_post()
+        self.after(1, lambda: _place_popdown(self))
+    ttk.Combobox.configure(self, postcommand=post)
+ttk.Combobox.__init__ = _cb_init_fit
+
+
 def btn_face(text, accent=False, size=12):
     """PhotoImage of a Daggerfall button with the text drawn in (stone, or red for main/active)."""
     from PIL import ImageDraw
