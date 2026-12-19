@@ -68,6 +68,8 @@ SRC = dfmod_pack.HERE / "src"
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
+        try: weeberfall_editor.fit_dropdowns(self)      # dropdown lists open upward near the bottom (taskbar / window edge)
+        except Exception: traceback.print_exc()
         self.title(APP); self.configure(bg=BG)
         self.geometry("1500x900"); self.minsize(1100, 680)
         try: self.state("zoomed")                       # Windows: open maximized (the layout is made for a big window)

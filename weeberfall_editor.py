@@ -114,28 +114,27 @@ def _work_area_bottom(w):
     except Exception: pass
     return w.winfo_screenheight()
 
-def _place_popdown(cb):
-    try:
-        pd = cb.tk.call("ttk::combobox::PopdownWindow", cb)
-        cb.tk.call("update", "idletasks")
-        h = int(cb.tk.call("winfo", "reqheight", pd)); x = cb.winfo_rootx()
-        below = cb.winfo_rooty() + cb.winfo_height(); bottom = _work_area_bottom(cb)
-        if below + h <= bottom: y = below
-        else:
-            above = cb.winfo_rooty() - h
-            y = above if above >= 0 else max(0, bottom - h)
-        cb.tk.call("wm", "geometry", pd, f"+{x}+{y}")
-    except Exception: pass
-
-_cb_init = ttk.Combobox.__init__
-def _cb_init_fit(self, master=None, **kw):
-    user_post = kw.pop("postcommand", None)
-    _cb_init(self, master, **kw)
-    def post():
-        if user_post: user_post()
-        self.after(1, lambda: _place_popdown(self))
-    ttk.Combobox.configure(self, postcommand=post)
-ttk.Combobox.__init__ = _cb_init_fit
+def fit_dropdowns(root):
+    """Replace Tk's own popdown placement (it only checks the full screen height, so on Windows lists open down behind the
+    taskbar or past the app's bottom edge). A list opens down only if it fits above the taskbar AND inside the app window;
+    otherwise it opens upward. Call once after the Tk root exists."""
+    root.tk.call("set", "::weeb_work_bottom", _work_area_bottom(root))
+    root.tk.eval(r"""
+proc ttk::combobox::PlacePopdown {cb popdown} {
+    set x [winfo rootx $cb]; set y [winfo rooty $cb]; set w [winfo width $cb]; set h [winfo height $cb]
+    set H [winfo reqheight $popdown]
+    set top [winfo toplevel $cb]
+    set limit [expr {min([winfo screenheight $popdown], $::weeb_work_bottom, [winfo rooty $top] + [winfo height $top])}]
+    if {$y + $h + $H > $limit && $y - $H >= 0} {
+        set Y [expr {$y - $H}]
+    } elseif {$y + $h + $H > $limit} {
+        set Y [expr {max(0, $limit - $H)}]
+    } else {
+        set Y [expr {$y + $h}]
+    }
+    wm geometry $popdown ${w}x${H}+${x}+${Y}
+}
+""")
 
 
 def btn_face(text, accent=False, size=12):
