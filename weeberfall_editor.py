@@ -66,13 +66,13 @@ TAG_GROUPS = [
      "Ohmes = elf-like with cat ears and tail (cat girls). - = cat-folk (Cathay etc.) "
      "or not a Khajiit. Conversation Mode: NYA voice and appearance lines."),
     ("Age", ["Child", "Young", "Adult", "Mature", "Elderly"],
-     "How old the NPC looks, relative to their race's lifespan: Child, Young (~18), Adult (20-40), Mature (40-60), "
+     "How old the NPC looks, relative to their race's lifespan: Child, Young (18-25), Adult (26-39), Mature (40-59), "
      "Elderly (60+). - = untagged = Adult. Conversation Mode: lines, voice pitch, what they say when asked their age. "
      "Child safety still comes from the faction, not this tag."),
 ]
 # Shown in the picker next to the stored word (the JSON keeps the plain word). Ages: human-equivalent years
-# (research/age-tag-spec.md: Young ~18, Adult 20-40, Mature 40-60, Elderly 60+; Conversation Mode scales by race lifespan).
-TAG_DISPLAY = {"Age": {"Young": "Young (18-19)", "Adult": "Adult (20-39)", "Mature": "Mature (40-59)", "Elderly": "Elderly (60+)"}}
+# (research/age-tag-spec.md: user 2026-12-19: Young 18-25, Adult 26-39, Mature 40-59, Elderly 60+; Conversation Mode scales by race lifespan).
+TAG_DISPLAY = {"Age": {"Young": "Young (18-25)", "Adult": "Adult (26-39)", "Mature": "Mature (40-59)", "Elderly": "Elderly (60+)"}}
 # Groups that follow the NPC: set on one record, copied to every record of the same replacement NPC in every file.
 TAG_FOLLOWS_NPC = ("Age",)
 
@@ -1787,6 +1787,9 @@ class Editor:
         hr = tk.Frame(RF, bg=PANEL); hr.pack(fill="x")
         olab(hr, "Record", size=16).pack(side="left")
         sg = btn(hr, "Game link", self.toggle_game); sg.pack(side="right")
+        sy = btn(hr, "Sync", self.sync_panel); sy.pack(side="right", padx=(0, 4))
+        Tip(sy, lambda e: "Sync across replacements: copy chosen JSON entries (Age, mouth, portrait spots, ...) to every other "
+                          "record of the same replacement NPC in other files. Shows what would change before anything does.")
         Tip(sg, lambda e: "Game link: pick an NPC in the running game to open its record here, and see record and image "
                           "edits in game live (needs the Weeberfall Dev Tool Link mod)")
         cvs = tk.Canvas(RF, bg=PANEL, highlightthickness=0); sb = ttk.Scrollbar(RF, command=cvs.yview, style="Stone.Vertical.TScrollbar")
@@ -4766,6 +4769,145 @@ class Editor:
         self.fill_files()
         nf = len({i for i, _ in tw})
         self.say(f"{group}: {value or 'none'} also set on {len(tw)} other record(s) of this NPC in {nf} file(s) (not saved yet).")
+
+    # ---------- Sync across replacements (in-window panel)
+    SYNC_FIRST = ["NpcTag:Age", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags"]
+    SYNC_NEVER = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "NpcTags"}
+
+    def sync_fields(self):
+        keys = set()
+        for f in self.files:
+            if getattr(f, "source", None) not in (None, "Patch"): continue
+            for x in f.records: keys |= set(x)
+        rest = sorted(k for k in keys - self.SYNC_NEVER if k not in self.SYNC_FIRST)
+        return self.SYNC_FIRST + [g for g in ("NpcTag:" + g for g, _, _ in TAG_GROUPS) if g not in self.SYNC_FIRST] + rest
+
+    @staticmethod
+    def sync_get(x, field):
+        if field.startswith("NpcTag:"): return group_tag(x, field.split(":", 1)[1])
+        v = x.get(field)
+        return None if v is None else json.dumps(v, sort_keys=True)
+
+    @staticmethod
+    def sync_put(x, field, v):
+        if field.startswith("NpcTag:"): set_group_tag(x, field.split(":", 1)[1], v)
+        else: N.set_field(x, field, json.loads(v))
+
+    def sync_groups(self, only=None):
+        """[(source record or None, [(file index, record), ...])]: one group per replacement NPC with records in 2+ places."""
+        if only is not None:
+            tw = self.npc_twins(only)
+            return [(only, [(self.fi, only)] + tw)] if tw else []
+        groups = {}
+        for i, f in enumerate(self.files):
+            if getattr(f, "source", None) not in (None, "Patch"): continue
+            for x in f.records:
+                ra, rr = x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord")
+                if not isinstance(ra, int) or not isinstance(rr, int) or ra <= 0: continue
+                groups.setdefault((ra, rr, x.get("FlatPortrait")), []).append((i, x))
+        return [(None, g) for g in groups.values() if len(g) > 1]
+
+    def sync_plan(self, fields, only=None):
+        """-> (changes [(file index, record, field, new value)], conflicts [text], groups looked at)."""
+        changes, conflicts = [], []
+        groups = self.sync_groups(only)
+        for src, recs in groups:
+            for field in fields:
+                if src is not None:
+                    val = self.sync_get(src, field)
+                    if val is None: continue          # the shown record has none: nothing is erased elsewhere
+                else:
+                    vals = {self.sync_get(x, field) for _, x in recs} - {None}
+                    if len(vals) != 1:
+                        if len(vals) > 1:
+                            x0 = recs[0][1]
+                            conflicts.append(f"{x0.get('Replacement') or str(x0.get('ReplaceTextureArchive')) + '_' + str(x0.get('ReplaceTextureRecord'))}: "
+                                             f"{field.replace('NpcTag:', '')} differs between its records")
+                        continue
+                    val = vals.pop()
+                for i, x in recs:
+                    if x is not src and self.sync_get(x, field) != val: changes.append((i, x, field, val))
+        return changes, conflicts, len(groups)
+
+    def sync_panel(self):
+        top = self.cv.winfo_toplevel()
+        if getattr(self, "_syncbox", None) is not None: return self._syncbox.lift()
+        dark = "#1a1612"
+        box = tk.Frame(top, bg=dark, highlightthickness=2, highlightbackground=TEXT, padx=14, pady=10); self._syncbox = box
+        ck = dict(CHK); ck.update(bg=dark, activebackground=dark)
+        lab(box, "Sync across replacements", bg=dark, font=("Georgia", 12, "bold")).pack(anchor="w")
+        lab(box, "Copies the ticked JSON entries to every other record of the same replacement NPC (same replacement "
+                 "sprite and portrait) in your other files. Nothing is saved until you save; Ctrl+Z undoes it.",
+            bg=dark, fg=FG, wraplength=620, justify="left").pack(anchor="w", pady=(2, 6))
+        r = self.cur()
+        scope = tk.StringVar(value="one" if r is not None else "all")
+        sr = tk.Frame(box, bg=dark); sr.pack(anchor="w")
+        tk.Radiobutton(sr, text="This NPC: the shown record wins", variable=scope, value="one", state="normal" if r is not None else "disabled",
+                       **ck).pack(side="left")
+        tk.Radiobutton(sr, text="All NPCs: copy a value where only one is set", variable=scope, value="all", **ck).pack(side="left", padx=(10, 0))
+        lab(box, "Entries", bg=dark).pack(anchor="w", pady=(8, 0))
+        fr = tk.Frame(box, bg=dark); fr.pack(anchor="w", fill="x")
+        saved = set(self.app.cfg.get("sync_fields", ["NpcTag:Age"]))
+        vars_ = {}
+        for n, field in enumerate(self.sync_fields()):
+            v = tk.BooleanVar(value=field in saved); vars_[field] = v
+            tk.Checkbutton(fr, text=field.replace("NpcTag:", ""), variable=v, **ck).grid(row=n // 4, column=n % 4, sticky="w", padx=(0, 10))
+        out = tk.Text(box, height=9, width=80, bg=BG, fg=FG, relief="sunken", bd=2, wrap="word", font=("Consolas", 9), highlightthickness=0)
+        out.pack(fill="x", pady=(8, 0))
+        plan = {"changes": []}
+
+        def chosen():
+            fs = [f for f, v in vars_.items() if v.get()]
+            self.app.cfg["sync_fields"] = fs; self.save_cfg_soon()
+            return fs
+
+        def preview(*a):
+            fs = chosen()
+            only = self.cur() if scope.get() == "one" else None
+            if scope.get() == "one" and only is None: scope.set("all"); return
+            ch, conf, ng = self.sync_plan(fs, only)
+            plan["changes"] = ch
+            out.config(state="normal"); out.delete("1.0", "end")
+            if not fs: out.insert("end", "Tick at least one entry.")
+            else:
+                nrec = len({id(x) for _, x, _, _ in ch}); nfile = len({i for i, _, _, _ in ch})
+                out.insert("end", f"{ng} replacement NPC(s) with records in 2+ places looked at. Would change {len(ch)} entr(ies) on "
+                                  f"{nrec} record(s) in {nfile} file(s).\n")
+                per = {}
+                for _, _, fld, _ in ch: per[fld] = per.get(fld, 0) + 1
+                for fld, c in per.items(): out.insert("end", f"  {fld.replace('NpcTag:', '')}: {c}\n")
+                for i, x, fld, val in ch[:40]:
+                    shown = val if fld.startswith("NpcTag:") else (val if len(val) < 60 else val[:57] + "...")
+                    out.insert("end", f"  {self.files[i].name}: {x.get('Replacement') or x.get('ReplaceTextureRecord')} "
+                                      f"{fld.replace('NpcTag:', '')} -> {shown}\n")
+                if len(ch) > 40: out.insert("end", f"  ... and {len(ch) - 40} more\n")
+                if conf:
+                    out.insert("end", f"Skipped, the records disagree ({len(conf)}): open one and use This NPC\n")
+                    for c in conf[:20]: out.insert("end", "  " + c + "\n")
+            out.config(state="disabled")
+
+        def apply():
+            preview(); ch = plan["changes"]
+            if not ch: return self.say("Sync: nothing to change.")
+            fis = sorted({i for i, _, _, _ in ch}); self.snap(fi=fis)
+            for i, x, fld, val in ch:
+                self.sync_put(x, fld, val); self.files[i].dirty = True
+            self.fill_files()
+            if self.cur() is not None: self.load_fields(self.cur())
+            self.say(f"Synced {len(ch)} entr(ies) on {len({id(x) for _, x, _, _ in ch})} record(s) in {len(fis)} file(s) (not saved yet; Ctrl+Z undoes).")
+            close()
+
+        def close():
+            self._syncbox = None; box.destroy()
+
+        scope.trace_add("write", preview)
+        for v in vars_.values(): v.trace_add("write", preview)
+        row = tk.Frame(box, bg=dark); row.pack(anchor="e", pady=(8, 0))
+        btn(row, "Apply", apply, accent=True).pack(side="left", padx=(6, 0))
+        btn(row, "Close", close).pack(side="left", padx=(6, 0))
+        box.place(relx=0.5, rely=0.45, anchor="center"); box.lift()
+        top.bind("<Escape>", lambda e: close() if getattr(self, "_syncbox", None) is not None else None, add="+")
+        preview()
 
     def copy_size_to_twins(self):
         srcs = [(r, tw) for r, tw in self.copy_sources() if tw]
