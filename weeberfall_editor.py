@@ -3440,6 +3440,8 @@ class Editor:
     # ---------- Game link: test room (fake region / building, spawn NPCs, teleport into a building)
     TEST_CITIES = [("Daggerfall", 207, 213, 17), ("Wayrest", 859, 244, 23), ("Sentinel", 397, 343, 20), ("Orsinium", 892, 146, 26)]
     REAL = "Real"
+    REROLLS = [("Room: game picks", "room", "game"), ("Room: fits here", "room", "fits"), ("Room: anything", "room", "all"),
+               ("Looked-at NPC: game picks", "aim", "game"), ("Looked-at NPC: fits here", "aim", "fits"), ("Looked-at NPC: anything", "aim", "all")]
 
     def test_room_ui(self, P):
         cfg = self.app.cfg
@@ -3491,6 +3493,18 @@ class Editor:
                 r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0)); continue
             b = btn(r, text, cmd); b.pack(side="left", padx=(0, 3)); Tip(b, lambda e, t=tip: t)
         r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
+        self.tr_reroll = tk.StringVar(value=cfg.get("tr_reroll", self.REROLLS[0][0]))
+        if self.tr_reroll.get() not in [x[0] for x in self.REROLLS]: self.tr_reroll.set(self.REROLLS[0][0])
+        b = btn(r, "Reroll", self.tr_do_reroll); b.pack(side="left")
+        Tip(b, lambda e: "Give NPCs another replacer, picked at random:\n"
+                         "Game picks = only records NPC Flat Replacer itself could choose here (highest Priority, most specific).\n"
+                         "Fits here = every record whose conditions fit this place, any Priority.\n"
+                         "Anything = every record for that NPC's sprite, ignoring region, building, faction, quality.\n"
+                         "Holds until the NPCs are replaced again (a record edit, Refresh or a Test room change).")
+        cb = ttk.Combobox(r, textvariable=self.tr_reroll, values=[x[0] for x in self.REROLLS], state="readonly", width=24, style="Stone.TCombobox")
+        cb.pack(side="left", padx=(3, 0), fill="x", expand=True)
+        self.tr_reroll.trace_add("write", lambda *a: (cfg.update(tr_reroll=self.tr_reroll.get()), self.save_cfg_soon()))
+        r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
         olab(r, "Town").pack(side="left")
         cb = ttk.Combobox(r, textvariable=self.tr_city, values=[c[0] for c in self.TEST_CITIES], state="readonly", width=10, style="Stone.TCombobox")
         cb.pack(side="left", padx=(3, 3))
@@ -3501,6 +3515,10 @@ class Editor:
         b = btn(r, "Back", lambda: self.gl_send({"t": "back"})); b.pack(side="left", padx=(3, 0))
         Tip(b, lambda e: "Teleport back outside where you were before the first Go inside")
         show()
+
+    def tr_do_reroll(self):
+        what, mode = next(((w, m) for n, w, m in self.REROLLS if n == self.tr_reroll.get()), ("room", "game"))
+        self.gl_send({"t": "reroll", "what": what, "mode": mode})
 
     def tr_values(self):
         def num(v):

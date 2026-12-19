@@ -37,7 +37,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.3.0";
+        public const string Version = "1.4.0";
         static Mod mod;
         public static DevLink Instance;
 
@@ -221,6 +221,7 @@ namespace WeeberfallDevLink
                 case "spawn": TestRoom.Spawn(d); break;
                 case "despawn": TestRoom.Despawn(Str(d, "what") ?? "aim"); break;
                 case "goto": StartCoroutine(TestRoom.Goto(d)); break;
+                case "reroll": DoReroll(Str(d, "what") ?? "room", Str(d, "mode") ?? "game"); break;
                 case "back": StartCoroutine(TestRoom.Back()); break;
                 case "forget":
                     Npcfr.Overlay.Clear(); TexOverride.Clear();
@@ -348,6 +349,33 @@ namespace WeeberfallDevLink
             var mr = go.GetComponent<MeshRenderer>();
             if (mr && mr.sharedMaterial && mr.sharedMaterial.mainTexture) j.S("texture", mr.sharedMaterial.mainTexture.name ?? "");
             return j.End();
+        }
+
+        void DoReroll(string what, string mode)
+        {
+            if (!Npcfr.Find()) { SendLog("NPC Flat Replacer not found: " + Npcfr.Why); return; }
+            var gm = GameManager.Instance;
+            if (gm == null || !(gm.IsPlayerInsideBuilding || gm.IsPlayerInsideDungeon || gm.IsPlayerInsideCastle))
+            { SendLog("Reroll: go inside a building or dungeon first."); return; }
+            string modeName = mode == "all" ? "any record for the sprite" : mode == "fits" ? "every record that fits here" : "what the game can pick here";
+            if (what == "aim")
+            {
+                string how;
+                var go = FindTarget(out how);
+                if (!go || !go.GetComponent<StaticNPC>()) { SendLog("Reroll: look at an NPC first."); return; }
+                SendLog("Reroll " + NameOf(go) + " (" + modeName + "): " + Npcfr.Reroll(go, mode) + ".");
+                lastAimId = int.MinValue;
+                return;
+            }
+            int done = 0, skipped = 0;
+            foreach (var sn in FindObjectsOfType<StaticNPC>())
+            {
+                if (!sn.gameObject.activeInHierarchy) continue;
+                string r = Npcfr.Reroll(sn.gameObject, mode);
+                if (r != null && r.StartsWith("now ")) done++; else skipped++;
+            }
+            SendLog("Rerolled " + done + " NPC(s) in the room (" + modeName + ")" + (skipped > 0 ? ", " + skipped + " had nothing to pick" : "") + ".");
+            lastAimId = int.MinValue;
         }
 
         // ---------------------------------------------------------------- 2. records
@@ -619,23 +647,135 @@ namespace WeeberfallDevLink
         {
             int n = 0;
             foreach (var sn in UnityEngine.Object.FindObjectsOfType<StaticNPC>())
-            {
-                var go = sn.gameObject;
-                var old = go.GetComponent<Billboard>();
-                if (!old || old.GetType().Name != "ReplacementBillboard") continue;
-                var d = sn.Data;
-                if (d.billboardArchiveIndex <= 0) continue;
-                UnityEngine.Object.DestroyImmediate(old);
-                go.transform.localScale = Vector3.one;
-                var db = go.AddComponent<DaggerfallBillboard>();
-                db.SetMaterial(d.billboardArchiveIndex, d.billboardRecordIndex);
-                db.SetRMBPeopleData(d.factionID, d.flags);
-                var col = go.GetComponent<BoxCollider>();
-                if (col) col.size = new Vector3(db.Summary.Size.x, db.Summary.Size.y, col.size.z);
-                GameObjectHelper.AlignBillboardToGround(go, db.Summary.Size, 8f);
-                n++;
-            }
+                if (ResetOne(sn.gameObject)) n++;
             return n;
+        }
+
+        // Puts a replaced NPC back on its original sprite. false when it was not replaced.
+        public static bool ResetOne(GameObject go)
+        {
+            var sn = go.GetComponent<StaticNPC>();
+            var old = go.GetComponent<Billboard>();
+            if (!sn || !old || old.GetType().Name != "ReplacementBillboard") return false;
+            var d = sn.Data;
+            if (d.billboardArchiveIndex <= 0) return false;
+            UnityEngine.Object.DestroyImmediate(old);
+            go.transform.localScale = Vector3.one;
+            var db = go.AddComponent<DaggerfallBillboard>();
+            db.SetMaterial(d.billboardArchiveIndex, d.billboardRecordIndex);
+            db.SetRMBPeopleData(d.factionID, d.flags);
+            var col = go.GetComponent<BoxCollider>();
+            if (col) col.size = new Vector3(db.Summary.Size.x, db.Summary.Size.y, col.size.z);
+            GameObjectHelper.AlignBillboardToGround(go, db.Summary.Size, 8f);
+            return true;
+        }
+
+        // ---- reroll: pick another record for an NPC. mode "game" = what NPC Flat Replacer itself can pick here
+        // (top Priority, then Specificity), "fits" = every record whose conditions fit here, "all" = every record for
+        // this sprite, conditions ignored. The pick holds until NPC Flat Replacer replaces the room again.
+        static readonly System.Random rr = new System.Random();
+        static MethodInfo replaceMethod;
+
+        static bool Fits(object rec, int sgroup, bool building, bool dungeon, out int spec)
+        {
+            spec = 0;
+            var gm = GameManager.Instance;
+            int lt = GetInt(rec, "LocationTypes", 0);
+            if (lt != 0) { if ((lt & (building ? 1 : dungeon ? 2 : 0)) == 0) return false; spec++; }
+            var regs = Get(rec, "Regions") as int[];
+            if (regs != null && regs.Length > 0 && regs[0] != -1)
+            {
+                int cur = gm.PlayerGPS.CurrentRegionIndex;
+                if (Array.IndexOf(regs, cur) < 0) return false;
+                spec += regs.Length == 1 ? 2 : 1;
+            }
+            int fac = GetInt(rec, "FactionId", -1), bt = GetInt(rec, "BuildingType", -1), sg = GetInt(rec, "SocialGroup", -1);
+            int qmin = GetInt(rec, "QualityMin", 1), qmax = GetInt(rec, "QualityMax", 20);
+            if (building)
+            {
+                var b = gm.PlayerEnterExit.BuildingDiscoveryData;
+                if ((fac != -1 && fac != b.factionID) || (bt != -1 && bt != (int)b.buildingType) || b.quality < qmin || b.quality > qmax) return false;
+            }
+            else if (fac != -1) return false;
+            if (sg != -1 && sg != sgroup) return false;
+            if (qmin != 1) spec++;
+            if (qmax != 20) spec++;
+            if (sg == sgroup) spec++;
+            if (fac != -1) spec++;
+            if (bt != -1) spec++;
+            return true;
+        }
+
+        public static string Reroll(GameObject go, string mode)
+        {
+            var sn = go.GetComponent<StaticNPC>();
+            if (!sn) return null;
+            if (go.GetComponent<QuestResourceBehaviour>()) return "quest NPC (NPC Flat Replacer never replaces those)";
+            var gm = GameManager.Instance;
+            var d = sn.Data;
+            int ta = d.billboardArchiveIndex, tr = d.billboardRecordIndex;
+            var bb = go.GetComponent<Billboard>();
+            if (ta <= 0 && bb) { ta = bb.Summary.Archive; tr = bb.Summary.Record; }
+            uint key = ((uint)ta << 16) + (uint)tr;
+            var dict = dictField.GetValue(Instance()) as IDictionary;
+            if (dict == null || !dict.Contains(key)) return "no record for " + ta + "_" + tr;
+            var arr = (Array)dict[key];
+            bool building = gm.IsPlayerInsideBuilding, dungeon = gm.IsPlayerInsideDungeon || gm.IsPlayerInsideCastle;
+            FactionFile.FactionData fd; gm.PlayerEntity.FactionData.GetFactionData(d.factionID, out fd);
+            var pool = new List<object>();
+            int bestP = int.MinValue, bestS = -1;
+            var specs = new List<int>();
+            foreach (var e in arr)
+            {
+                var rec = entryRecord.GetValue(e);
+                int spec = 0;
+                if (mode != "all" && !Fits(rec, fd.sgroup, building, dungeon, out spec)) continue;
+                pool.Add(e); specs.Add(spec);
+                bestP = Math.Max(bestP, GetInt(rec, "Priority", 0));
+            }
+            if (mode == "game" && pool.Count > 0)
+            {
+                var p2 = new List<object>(); var s2 = new List<int>();
+                for (int i = 0; i < pool.Count; i++)
+                    if (GetInt(entryRecord.GetValue(pool[i]), "Priority", 0) == bestP) { p2.Add(pool[i]); s2.Add(specs[i]); bestS = Math.Max(bestS, specs[i]); }
+                pool.Clear();
+                for (int i = 0; i < p2.Count; i++) if (s2[i] == bestS) pool.Add(p2[i]);
+            }
+            if (pool.Count == 0) return "no record fits here";
+            // don't pick the one it shows now, if there is another
+            int curA = -1, curR = -1;
+            if (bb && bb.GetType().Name == "ReplacementBillboard") { curA = bb.Summary.Archive; curR = bb.Summary.Record; }
+            var others = pool.FindAll(e => { var r = entryRecord.GetValue(e); return GetInt(r, "ReplaceTextureArchive", -2) != curA || GetInt(r, "ReplaceTextureRecord", -2) != curR; });
+            if (others.Count > 0) pool = others;
+            var chosen = pool[rr.Next(pool.Count)];
+            var crec = entryRecord.GetValue(chosen);
+            object useEntry = chosen;
+            if (mode == "all")
+            {
+                var clone = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(crec, null);
+                recType.GetField("Regions").SetValue(clone, new int[] { -1 });
+                foreach (var f in new[] { "FactionId", "BuildingType", "SocialGroup" }) recType.GetField(f).SetValue(clone, -1);
+                recType.GetField("QualityMin").SetValue(clone, 1); recType.GetField("QualityMax").SetValue(clone, 20);
+                recType.GetField("LocationTypes").SetValue(clone, 0);
+                useEntry = Activator.CreateInstance(entryType, true);
+                entryRecord.SetValue(useEntry, clone);
+                if (entryFrames != null) entryFrames.SetValue(useEntry, entryFrames.GetValue(chosen));
+            }
+            if (replaceMethod == null) replaceMethod = frType.GetMethod("ReplaceBillboard", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (replaceMethod == null) return "NPC Flat Replacer's ReplaceBillboard not found";
+            var ps = replaceMethod.GetParameters();
+            var one = Array.CreateInstance(entryType, 1); one.SetValue(useEntry, 0);
+            ResetOne(go);
+            dict[key] = one;
+            try
+            {
+                var lt = Enum.ToObject(ps[4].ParameterType.IsByRef ? ps[4].ParameterType.GetElementType() : ps[4].ParameterType, dungeon ? 2 : 1);
+                replaceMethod.Invoke(Instance(), new object[] { go.transform, gm.PlayerGPS, gm, gm.PlayerEnterExit.BuildingDiscoveryData, lt });
+            }
+            finally { dict[key] = arr; }
+            string label = recType.GetField("FlatTextureName") != null ? (Get(crec, "FlatTextureName") as string) : null;
+            return "now " + GetInt(crec, "ReplaceTextureArchive", 0) + "_" + GetInt(crec, "ReplaceTextureRecord", 0)
+                + (string.IsNullOrEmpty(label) ? "" : " (" + label + ")") + " (" + pool.Count + " choice(s))";
         }
 
         public static void RequestPass()
