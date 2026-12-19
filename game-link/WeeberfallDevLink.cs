@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.5.0";
+        public const string Version = "1.6.0";
         static Mod mod;
         public static DevLink Instance;
 
@@ -391,6 +391,7 @@ namespace WeeberfallDevLink
             string report = Npcfr.Rebuild();
             if (report == null) { SendLog("Could not rebuild NPC Flat Replacer's records: " + Npcfr.Why); return; }
             report += DpBridge.FeedRecords(Npcfr.Overlay.Values);
+            report += CmBridge.Reload();
             if (!Npcfr.LastChangedNpcfr)
             {
                 Send(new J().S("t", "applied").S("msg", report + " Only portrait data changed, so the NPCs were not replaced again "
@@ -518,6 +519,9 @@ namespace WeeberfallDevLink
 
         // Re-reads every NPCFR file the game sees, with the tool's versions laid over them by file name,
         // and replaces NPCFR's record table. -> report text, null on failure.
+        public static List<string> LastNames = new List<string>();
+        public static Dictionary<string, string> LastTexts = new Dictionary<string, string>();
+
         public static string Rebuild()
         {
             var dir = Path.Combine(Application.streamingAssetsPath, "FlatReplacements");
@@ -535,6 +539,7 @@ namespace WeeberfallDevLink
                 if (texts.ContainsKey(kv.Key)) replaced++; else { added++; names.Add(kv.Key); }
                 texts[kv.Key] = kv.Value;
             }
+            LastNames = names; LastTexts = texts;
 
             var listType = typeof(List<>).MakeGenericType(recType);
             var byKey = new Dictionary<uint, List<object>>();
@@ -1600,6 +1605,82 @@ namespace WeeberfallDevLink
             var sb = new StringBuilder("\"");
             foreach (char c in s ?? "") { if (c == '"' || c == '\\') sb.Append('\\').Append(c); else if (c < 32) sb.Append(' '); else sb.Append(c); }
             return sb.Append('"').ToString();
+        }
+    }
+
+    // ==================================================================== Conversation Mode's own NPCFR keys
+    // Conversation Mode reads PortraitFocus, PortraitTags, NpcTags and MouthOverlay from the NPCFR JSONs once
+    // (ConversationModeMain.LoadFocusRecords). This repeats that load with the tool's file versions laid over the loose
+    // files (same order: loose files, then mod files), so those keys go live too. Reflection only; CM is not changed.
+    static class CmBridge
+    {
+        const BindingFlags I = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        const BindingFlags S = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+
+        static Type Find(string name)
+        {
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type t = null;
+                try { t = asm.GetType(name, false); } catch { }
+                if (t != null) return t;
+            }
+            return null;
+        }
+
+        public static string Reload()
+        {
+            try
+            {
+                var cm = Find("ConversationMode.ConversationModeMain");
+                var mo = Find("ConversationMode.MouthOverlay");
+                if (cm == null) return "";
+                var inst = UnityEngine.Object.FindObjectOfType(cm);
+                var fFocus = cm.GetField("focusRecords", I); var fTagOnly = cm.GetField("tagOnlyRecords", I);
+                var fNpcTags = cm.GetField("npcTagRecords", S | I); var parse = cm.GetMethod("ParseFocusJson", I);
+                var moClear = mo == null ? null : mo.GetMethod("Clear", S); var moParse = mo == null ? null : mo.GetMethod("Parse", S);
+                if (inst == null || fFocus == null || parse == null) return " Conversation Mode found, but not its portrait data (version changed?): not updated.";
+                fFocus.SetValue(inst, Activator.CreateInstance(fFocus.FieldType));
+                var l1 = fTagOnly == null ? null : fTagOnly.GetValue(inst) as IList; if (l1 != null) l1.Clear();
+                var l2 = fNpcTags == null ? null : fNpcTags.GetValue(fNpcTags.IsStatic ? null : inst) as IList; if (l2 != null) l2.Clear();
+                if (moClear != null) moClear.Invoke(null, null);
+                int files = 0;
+                foreach (var n in Npcfr.LastNames)
+                {
+                    if (!n.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
+                    string text; if (!Npcfr.LastTexts.TryGetValue(n, out text)) continue;
+                    Feed(inst, parse, moParse, text); files++;
+                }
+                if (ModManager.Instance != null)
+                    foreach (Mod m in ModManager.Instance.GetAllMods())
+                    {
+                        if (m == null || !m.Enabled || m.ModInfo == null || m.ModInfo.Files == null) continue;
+                        foreach (string path in m.ModInfo.Files)
+                        {
+                            string p = path.Replace('\\', '/');
+                            if (!p.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || p.IndexOf("/FlatReplacements/", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                            TextAsset ta = m.GetAsset<TextAsset>(Path.GetFileName(p));
+                            if (ta == null) continue;
+                            Feed(inst, parse, moParse, ta.text); files++;
+                        }
+                    }
+                var fl = fFocus.GetValue(inst) as IList;
+                var cnt = mo == null ? null : mo.GetProperty("Count", S);
+                return " Conversation Mode: portrait spots, tags and lip-sync mouths re-read (" + (fl != null ? fl.Count : 0) + " spot record(s), "
+                    + (cnt != null ? cnt.GetValue(null, null) : "?") + " mouth portrait(s)).";
+            }
+            catch (Exception e)
+            {
+                var ie = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                Debug.LogWarning("[DevLink] Conversation Mode reload: " + ie);
+                return " Conversation Mode portrait data NOT updated: " + ie.Message;
+            }
+        }
+
+        static void Feed(object inst, MethodInfo parse, MethodInfo moParse, string text)
+        {
+            try { parse.Invoke(inst, new object[] { text }); } catch (Exception e) { Debug.LogWarning("[DevLink] CM focus parse: " + e.Message); }
+            if (moParse != null) try { moParse.Invoke(null, new object[] { text }); } catch (Exception e) { Debug.LogWarning("[DevLink] CM mouth parse: " + e.Message); }
         }
     }
 
