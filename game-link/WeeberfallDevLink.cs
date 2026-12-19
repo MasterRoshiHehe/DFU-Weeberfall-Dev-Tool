@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.6.0";
+        public const string Version = "1.6.1";
         static Mod mod;
         public static DevLink Instance;
 
@@ -1663,6 +1663,14 @@ namespace WeeberfallDevLink
                             if (ta == null) continue;
                             Feed(inst, parse, moParse, ta.text); files++;
                         }
+                    }
+                // CM's lip sync remembers the last portrait texture it looked up (MouthOverlay.lastTex -> lastEntry), so a
+                // portrait already shown before the edit kept its old answer ("no MouthOverlay"): forget it.
+                if (mo != null)
+                    foreach (var fname in new[] { "lastTex", "lastEntry", "lastWhy" })
+                    {
+                        var f = mo.GetField(fname, S);
+                        if (f != null && !f.FieldType.IsValueType) f.SetValue(null, null);
                     }
                 var fl = fFocus.GetValue(inst) as IList;
                 var cnt = mo == null ? null : mo.GetProperty("Count", S);
