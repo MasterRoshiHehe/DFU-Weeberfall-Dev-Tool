@@ -22,6 +22,7 @@ using UnityEngine;
 using DaggerfallWorkshop;
 using DaggerfallWorkshop.Game;
 using DaggerfallWorkshop.Game.Entity;
+using DaggerfallWorkshop.Game.Guilds;
 using DaggerfallWorkshop.Game.Questing;
 using DaggerfallWorkshop.Game.UserInterfaceWindows;
 using DaggerfallWorkshop.Game.UserInterface;
@@ -37,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.4.0";
+        public const string Version = "1.5.0";
         static Mod mod;
         public static DevLink Instance;
 
@@ -223,6 +224,7 @@ namespace WeeberfallDevLink
                 case "goto": StartCoroutine(TestRoom.Goto(d)); break;
                 case "reroll": DoReroll(Str(d, "what") ?? "room", Str(d, "mode") ?? "game"); break;
                 case "back": StartCoroutine(TestRoom.Back()); break;
+                case "services": ServiceNpcs.Send(); break;
                 case "forget":
                     Npcfr.Overlay.Clear(); TexOverride.Clear();
                     if (Npcfr.Find())
@@ -1176,6 +1178,36 @@ namespace WeeberfallDevLink
             if (pe.BuildingDiscoveryData.buildingKey == real.buildingKey) pe.BuildingDiscoveryData = real;
         }
 
+        // the faked building type decides shop / tavern behaviour too (test room: shops always open)
+        static void ShopFlags()
+        {
+            if (!InBuilding) return;
+            var pe = GameManager.Instance.PlayerEnterExit;
+            var t = pe.BuildingDiscoveryData.buildingType;
+            pe.IsPlayerInsideOpenShop = RMBLayout.IsShop(t);
+            pe.IsPlayerInsideTavern = RMBLayout.IsTavern(t);
+        }
+
+        static void SendCtx(string msg, bool set)
+        {
+            var gm = GameManager.Instance;
+            var j = new J().S("t", "ctx").B("on", On).S("msg", msg).B("regionOk", havePatch).B("set", set);
+            if (gm != null)
+            {
+                var pe0 = gm.PlayerEnterExit;
+                j.S("loc", pe0.IsPlayerInsideDungeon || pe0.IsPlayerInsideDungeonCastle ? "Dungeon" : pe0.IsPlayerInsideBuilding ? "Building" : "Exterior");
+                j.I("region", gm.PlayerGPS.CurrentRegionIndex);
+                if (InBuilding)
+                {
+                    var b = gm.PlayerEnterExit.BuildingDiscoveryData;
+                    j.I("btype", (int)b.buildingType).I("bfaction", b.factionID).I("quality", b.quality);
+                    FactionFile.FactionData f;
+                    if (b.factionID > 0 && gm.PlayerEntity.FactionData.GetFactionData(b.factionID, out f)) j.S("bfname", f.name);
+                }
+            }
+            L.Send(j.End());
+        }
+
         public static void SetContext(Dictionary<string, fsData> d)
         {
             EnsurePatches();
@@ -1192,20 +1224,9 @@ namespace WeeberfallDevLink
             string msg = !On ? "Test mode off: the real region and building are back."
                 : "Test mode on." + (Region >= 0 && !havePatch ? " Harmony is not loaded, so the region can't be faked (the rest works)." : "")
                   + (InBuilding ? "" : " Building values apply once you are inside a building.");
+            ShopFlags();
+            SendCtx(msg, false);
             var gm = GameManager.Instance;
-            var j = new J().S("t", "ctx").B("on", On).S("msg", msg).B("regionOk", havePatch);
-            if (gm != null)
-            {
-                var pe0 = gm.PlayerEnterExit;
-                j.S("loc", pe0.IsPlayerInsideDungeon || pe0.IsPlayerInsideDungeonCastle ? "Dungeon" : pe0.IsPlayerInsideBuilding ? "Building" : "Exterior");
-                j.I("region", gm.PlayerGPS.CurrentRegionIndex);
-                if (InBuilding)
-                {
-                    var b = gm.PlayerEnterExit.BuildingDiscoveryData;
-                    j.I("btype", (int)b.buildingType).I("bfaction", b.factionID).I("quality", b.quality);
-                }
-            }
-            L.Send(j.End());
             if (gm != null && (gm.IsPlayerInsideBuilding || gm.IsPlayerInsideDungeon || gm.IsPlayerInsideCastle) && Npcfr.Find())
                 L.StartCoroutine(L.Refresh(On ? "Test context set." : "Test context cleared."));
         }
@@ -1266,6 +1287,32 @@ namespace WeeberfallDevLink
         {
             var gm = GameManager.Instance;
             bool dungeon = false;
+            ServiceNpcs.Svc svc = null;
+            string svcKey = DevLink.Str(d, "svc");
+            if (svcKey != null && gm != null)
+            {
+                svc = ServiceNpcs.Find(svcKey);
+                if (svc == null) { L.SendLog("Spawn: unknown service NPC " + svcKey + "."); return; }
+                if (!InBuilding && Int(d, "x", -1) >= 0)
+                {   // outside (or in a dungeon): walk into a building of that type first, then spawn there
+                    var g = new Dictionary<string, fsData>(d); g.Remove("x"); g.Remove("y");
+                    var go2 = new Dictionary<string, fsData> { { "x", d["x"] }, { "y", d["y"] }, { "type", new fsData((long)svc.BType) }, { "spawn", new fsData(g) } };
+                    L.StartCoroutine(Goto(go2));
+                    return;
+                }
+                if (!InBuilding) { L.SendLog("Spawn service NPC: go inside a building first (services read the building)."); return; }
+                EnsurePatches();
+                On = true;
+                if (svc.BType >= 0) BType = svc.BType;
+                if (svc.BFaction >= 0) BFaction = svc.BFaction;
+                ApplyBuilding();
+                ShopFlags();
+                var bt = gm.PlayerEnterExit.BuildingDiscoveryData.buildingType;
+                d = new Dictionary<string, fsData>(d);
+                d["faction"] = new fsData((long)svc.Faction);
+                d.Remove("sgroup");
+                SendCtx("Test mode on: " + svc.Group + ", " + svc.Label + " (building " + bt + ", faction " + gm.PlayerEnterExit.BuildingDiscoveryData.factionID + ").", true);
+            }
             var node = gm == null ? null : PeopleNode(out dungeon);
             if (!node) { L.SendLog("Spawn: go inside a building or dungeon first (NPC Flat Replacer only works there)."); return; }
             int ta = Int(d, "ta", -1), tr = Int(d, "tr", 0), count = Math.Max(1, Math.Min(20, Int(d, "count", 1)));
@@ -1424,6 +1471,135 @@ namespace WeeberfallDevLink
             gm.StreamingWorld.TeleportToCoordinates(backPixel.X, backPixel.Y, StreamingWorld.RepositionMethods.RandomStartMarker);
             haveBack = false;
             L.SendLog("Back outside where you came from.");
+        }
+    }
+
+    // ==================================================================== service NPCs (every kind the game's PlayerActivate.StaticNPCClick serves)
+    // Source: DFU 1.1.1 PlayerActivate.StaticNPCClick + Guilds/Services.cs (GuildNpcServices) + RMBLayout.IsShop/IsRepairShop +
+    // FactionFile (WitchesCoven) + services other mods registered at runtime (Services.Register*Service).
+    public static class ServiceNpcs
+    {
+        public class Svc { public string Key, Group, Label; public int Faction, BType = -1, BFaction = -1; }
+        static List<Svc> list;
+
+        static readonly Dictionary<string, Temple.Divines> TemplePrefix = new Dictionary<string, Temple.Divines> {
+            { "TAk", Temple.Divines.Akatosh }, { "TAr", Temple.Divines.Arkay }, { "TDi", Temple.Divines.Dibella }, { "TJu", Temple.Divines.Julianos },
+            { "TKy", Temple.Divines.Kynareth }, { "TMa", Temple.Divines.Mara }, { "TSt", Temple.Divines.Stendarr }, { "TZe", Temple.Divines.Zenithar } };
+
+        static string FName(int id)
+        {
+            FactionFile.FactionData f;
+            return GameManager.Instance.PlayerEntity.FactionData.GetFactionData(id, out f) ? f.name : ("faction " + id);
+        }
+
+        static string Label(GuildNpcServices v)
+        {
+            try { return Services.GetServiceLabelText(Services.GetService(v)); } catch (Exception) { return v.ToString(); }
+        }
+
+        // temple building = the deity's temple order (first child, like GuildManager.GetGuildGroup), else the deity itself
+        static int TempleFaction(Temple.Divines d)
+        {
+            FactionFile.FactionData f;
+            if (GameManager.Instance.PlayerEntity.FactionData.GetFactionData((int)d, out f) && f.children != null && f.children.Count > 0) return f.children[0];
+            return (int)d;
+        }
+
+        static object Field(string name)
+        {
+            var fi = typeof(Services).GetField(name, BindingFlags.NonPublic | BindingFlags.Static);
+            return fi == null ? null : fi.GetValue(null);
+        }
+
+        static int bt(DFLocation.BuildingTypes t) { return (int)t; }
+
+        public static List<Svc> All()
+        {
+            if (list != null) return list;
+            var l = new List<Svc>();
+            int hall = bt(DFLocation.BuildingTypes.GuildHall);
+            var seen = new HashSet<int>();
+            foreach (GuildNpcServices v in Enum.GetValues(typeof(GuildNpcServices)))
+            {
+                int id = (int)v; seen.Add(id);
+                string n = v.ToString(), pre = n.Substring(0, n.IndexOf('_'));
+                string label = Label(v);
+                if (pre == "MG") l.Add(new Svc { Key = n, Group = "Mages Guild", Label = label, Faction = id, BType = hall, BFaction = 40 });
+                else if (pre == "FG") l.Add(new Svc { Key = n, Group = "Fighters Guild", Label = label, Faction = id, BType = hall, BFaction = 41 });
+                else if (pre == "TG") l.Add(new Svc { Key = n, Group = "Thieves Guild", Label = label, Faction = id, BType = hall, BFaction = 42 });
+                else if (pre == "DB") l.Add(new Svc { Key = n, Group = "Dark Brotherhood", Label = label, Faction = id, BType = hall, BFaction = 108 });
+                else if (pre == "KO")
+                    foreach (KnightlyOrder.Orders o in Enum.GetValues(typeof(KnightlyOrder.Orders)))
+                        l.Add(new Svc { Key = n + "@" + (int)o, Group = FName((int)o), Label = label + (v == GuildNpcServices.KO_Smith ? " (smith)" : v == GuildNpcServices.KO_Seneschal ? " (seneschal)" : ""),
+                                        Faction = id, BType = hall, BFaction = (int)o });
+                else if (pre == "T" || TemplePrefix.ContainsKey(pre))
+                    foreach (Temple.Divines d in Enum.GetValues(typeof(Temple.Divines)))
+                    {
+                        if (pre != "T" && TemplePrefix[pre] != d) continue;
+                        l.Add(new Svc { Key = n + "@" + (int)d, Group = "Temple of " + d, Label = label, Faction = id,
+                                        BType = bt(DFLocation.BuildingTypes.Temple), BFaction = TempleFaction(d) });
+                    }
+            }
+            // merchants: faction 510 "The Merchants" (social group Merchants); the building type decides the window
+            foreach (DFLocation.BuildingTypes t in Enum.GetValues(typeof(DFLocation.BuildingTypes)))
+                if (RMBLayout.IsShop(t))
+                    l.Add(new Svc { Key = "shop@" + (int)t, Group = "Shops", Label = t + (RMBLayout.IsRepairShop(t) ? " (repair)" : " (sell)"),
+                                    Faction = 510, BType = bt(t), BFaction = 510 });
+            l.Add(new Svc { Key = "bank", Group = "Bank and tavern", Label = "Banker", Faction = 510, BType = bt(DFLocation.BuildingTypes.Bank), BFaction = 510 });
+            l.Add(new Svc { Key = "tavern", Group = "Bank and tavern", Label = "Innkeeper (rooms, food, drink)", Faction = 510,
+                            BType = bt(DFLocation.BuildingTypes.Tavern), BFaction = 510 });
+            // witches covens
+            foreach (var kv in GameManager.Instance.PlayerEntity.FactionData.FactionDict)
+                if (kv.Value.type == (int)FactionFile.FactionTypes.WitchesCoven)
+                    l.Add(new Svc { Key = "coven@" + kv.Key, Group = "Witches covens", Label = kv.Value.name, Faction = kv.Key });
+            // services other mods registered (custom guild NPCs, custom merchants)
+            var reg = new SortedDictionary<int, bool>();
+            foreach (string f in new[] { "guildNpcServices", "customNpcServices" })
+            {
+                var dict = Field(f) as IDictionary;
+                if (dict != null) foreach (var k in dict.Keys) reg[(int)k] = true;
+            }
+            foreach (int id in reg.Keys)
+            {
+                FactionFile.FactionData fd;
+                if (seen.Contains(id) || !GameManager.Instance.PlayerEntity.FactionData.GetFactionData(id, out fd)) continue;
+                string label;
+                try { label = Services.GetServiceLabelText(Services.GetService((GuildNpcServices)id)); } catch (Exception) { label = fd.name; }
+                if (string.IsNullOrEmpty(label) || label == id.ToString()) label = fd.name;
+                int bf = fd.parent > 0 ? fd.parent : id;
+                l.Add(new Svc { Key = "mod@" + id, Group = "Mods: " + FName(bf), Label = label + " (" + id + ")", Faction = id, BType = hall, BFaction = bf });
+            }
+            var merch = Field("customMerchantServices") as IDictionary;
+            if (merch != null)
+                foreach (var k in merch.Keys)
+                {
+                    int id = (int)k;
+                    l.Add(new Svc { Key = "modshop@" + id, Group = "Mods: merchants", Label = Services.GetCustomMerchantServiceLabel(id) + " (" + FName(id) + ", " + id + ")", Faction = id });
+                }
+            list = l;
+            return l;
+        }
+
+        public static Svc Find(string key) { foreach (var s in All()) if (s.Key == key) return s; return null; }
+
+        public static void Send()
+        {
+            var sb = new StringBuilder("{\"t\":\"services\",\"list\":[");
+            bool first = true;
+            foreach (var s in All())
+            {
+                sb.Append(first ? "" : ",").Append('[').Append(Q(s.Key)).Append(',').Append(Q(s.Group)).Append(',').Append(Q(s.Label)).Append(',')
+                  .Append(s.BType).Append(',').Append(s.BFaction).Append(',').Append(s.Faction).Append(']');
+                first = false;
+            }
+            DevLink.Instance.Send(sb.Append("]}").ToString());
+        }
+
+        static string Q(string s)
+        {
+            var sb = new StringBuilder("\"");
+            foreach (char c in s ?? "") { if (c == '"' || c == '\\') sb.Append('\\').Append(c); else if (c < 32) sb.Append(' '); else sb.Append(c); }
+            return sb.Append('"').ToString();
         }
     }
 

@@ -3526,6 +3526,25 @@ class Editor:
             if text is None:
                 r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0)); continue
             b = btn(r, text, cmd); b.pack(side="left", padx=(0, 3)); Tip(b, lambda e, t=tip: t)
+        # service NPCs: the list comes from the game (link 1.5+), so it covers what this game and its mods really offer
+        self.tr_svcs = []
+        self.tr_sgroup = tk.StringVar(value=cfg.get("tr_sgroup", "")); self.tr_svc = tk.StringVar(value=cfg.get("tr_svc", ""))
+        g = tk.Frame(body, bg=PANEL); g.pack(fill="x", pady=(2, 0)); g.columnconfigure(1, weight=1)
+        olab(g, "Service").grid(row=0, column=0, sticky="w")
+        self.tr_sgroup_cb = ttk.Combobox(g, textvariable=self.tr_sgroup, values=[], state="readonly", height=20, style="Stone.TCombobox", width=10)
+        self.tr_sgroup_cb.grid(row=0, column=1, sticky="ew", pady=1)
+        Tip(self.tr_sgroup_cb, lambda e: "Kind of place: a guild, a temple, a knightly order, shops, bank and tavern, witches covens, "
+                                         "or services other mods added (the list comes from the connected game)")
+        self.tr_svc_cb = ttk.Combobox(g, textvariable=self.tr_svc, values=[], state="readonly", height=20, style="Stone.TCombobox", width=10)
+        self.tr_svc_cb.grid(row=1, column=1, sticky="ew", pady=1)
+        b = btn(g, "Spawn", self.tr_spawn_service); b.grid(row=1, column=0, sticky="w", padx=(0, 3))
+        Tip(b, lambda e: "Spawn this service NPC in front of you (this record's original sprite, or a generic one), with the service's own "
+                         "faction, and fake the building it needs (type + faction, Test mode on), so clicking it opens the real service window. "
+                         "Outside, it teleports you into a building of that type in the town below first.")
+        def grp_changed(*a):
+            cfg["tr_sgroup"] = self.tr_sgroup.get(); self.save_cfg_soon(); self.tr_fill_services()
+        self.tr_sgroup.trace_add("write", grp_changed)
+        self.tr_svc.trace_add("write", lambda *a: (cfg.update(tr_svc=self.tr_svc.get()), self.save_cfg_soon()))
         r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
         self.tr_reroll = tk.StringVar(value=cfg.get("tr_reroll", self.REROLLS[0][0]))
         if self.tr_reroll.get() not in [x[0] for x in self.REROLLS]: self.tr_reroll.set(self.REROLLS[0][0])
@@ -3549,6 +3568,26 @@ class Editor:
         b = btn(r, "Back", lambda: self.gl_send({"t": "back"})); b.pack(side="left", padx=(3, 0))
         Tip(b, lambda e: "Teleport back outside where you were before the first Go inside")
         show()
+
+    def tr_fill_services(self):
+        groups = list(dict.fromkeys(x[1] for x in self.tr_svcs))
+        self.tr_sgroup_cb.config(values=groups)
+        if groups and self.tr_sgroup.get() not in groups: self.tr_sgroup.set(groups[0]); return
+        labels = [x[2] for x in self.tr_svcs if x[1] == self.tr_sgroup.get()]
+        self.tr_svc_cb.config(values=labels)
+        if labels and self.tr_svc.get() not in labels: self.tr_svc.set(labels[0])
+
+    def tr_spawn_service(self):
+        if not (self.gl and self.gl_hello): return self.say("Spawn service NPC: the game is not connected (Game link).")
+        if not self.tr_svcs: return self.say("Spawn service NPC: the game sent no service list (needs the link mod 1.5.0 or newer).")
+        e = next((x for x in self.tr_svcs if x[1] == self.tr_sgroup.get() and x[2] == self.tr_svc.get()), None)
+        if not e: return self.say("Pick a service first.")
+        r = self.cur()
+        m = (r and self.tr_spawn_msg(r)) or {"t": "spawn", "ta": 182, "tr": 0}
+        m.pop("sgroup", None)
+        c = self.tr_city_xy()
+        m.update(svc=e[0], x=c[1], y=c[2])
+        self.gl_send(m)
 
     def tr_do_reroll(self):
         what, mode = next(((w, m) for n, w, m in self.REROLLS if n == self.tr_reroll.get()), ("room", "game"))
@@ -3625,7 +3664,13 @@ class Editor:
 
     def tr_on_ctx(self, m):
         self._tr_loading = True
-        try: self.tr_on.set(bool(m.get("on")))
+        try:
+            self.tr_on.set(bool(m.get("on")))
+            if m.get("set"):     # the game faked a building itself (service NPC): show it in the fields
+                bt, fac = m.get("btype", -1), m.get("bfaction", -1)
+                if isinstance(bt, int) and bt >= 0: self.tr_btype.set(D.label(D.BUILDING_TYPES, bt))
+                if isinstance(fac, int) and fac >= 0:
+                    self.tr_fac.set(D.label(D.FACTIONS, fac) if any(fac == x for x, _ in D.FACTIONS) else f"{fac} {m.get('bfname', '')}".strip())
         finally: self._tr_loading = False
         after, self._tr_after = self._tr_after, None
         if not after: return
@@ -3704,6 +3749,7 @@ class Editor:
                                       f"Pick key in game: {m.get('key')}.")
             self.gl_log("Game connected.")
             if self.app.cfg.get("gl_key"): self.gl.send({"t": "key", "key": self.app.cfg["gl_key"]})
+            self.gl.send({"t": "services"})
             if self.gl_rec.get() and self._gl_watch:     # the game started from its files: give it this session's edits again
                 self._gl_sent = {}; self.gl_live_records()
         elif t == "key":
@@ -3719,6 +3765,10 @@ class Editor:
         elif t == "pick":
             if m.get("none"): self.gl_log("Pick: no NPC in sight."); return
             self.gl_look.config(text="Looking at: " + GL.describe(m)); self.gl_jump(m)
+        elif t == "services":
+            self.tr_svcs = [x for x in m.get("list", []) if isinstance(x, list) and len(x) >= 6]
+            self.tr_fill_services()
+            self.gl_log(f"Game: {len(self.tr_svcs)} service NPC kinds.")
         elif t == "ctx":
             msg = m.get("msg", ""); self.gl_log(msg); self.say("Game: " + msg); self.tr_on_ctx(m)
         elif t in ("applied", "texdone", "log"):
