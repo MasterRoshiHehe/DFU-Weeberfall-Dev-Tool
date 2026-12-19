@@ -65,6 +65,10 @@ TAG_GROUPS = [
     ("Khajiit form", ["Ohmes"],
      "Ohmes = elf-like with cat ears and tail (cat girls). - = cat-folk (Cathay etc.) "
      "or not a Khajiit. Conversation Mode: NYA voice and appearance lines."),
+    ("Age", ["Child", "Young", "Adult", "Mature", "Elderly"],
+     "How old the NPC looks, relative to their race's lifespan: Child, Young (~18), Adult (20-40), Mature (40-60), "
+     "Elderly (60+). - = untagged = Adult. Conversation Mode: lines, voice pitch, what they say when asked their age. "
+     "Child safety still comes from the faction, not this tag."),
 ]
 # Groups that only make sense for some records: the picker row is hidden unless this test passes (or a tag is already set).
 TAG_GROUP_SHOW = {"Khajiit form": lambda r: r.get("NameBank") == 6}
