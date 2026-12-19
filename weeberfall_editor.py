@@ -69,12 +69,15 @@ TAG_GROUPS = [
      "How old the NPC looks, relative to their race's lifespan: Child, Young (18-25), Adult (26-39), Mature (40-59), "
      "Elderly (60+). - = untagged = Adult. Conversation Mode: lines, voice pitch, what they say when asked their age. "
      "Child safety still comes from the faction, not this tag."),
+    ("Vampire", ["Vampire"],
+     "Vampire = this NPC is secretly a vampire. Hidden in game (never shown in the NPC info). Conversation Mode: clues, "
+     "day/night behaviour and the reveal path. - = not a vampire."),
 ]
 # Shown in the picker next to the stored word (the JSON keeps the plain word). Ages: human-equivalent years
 # (research/age-tag-spec.md: user 2026-12-19: Young 18-25, Adult 26-39, Mature 40-59, Elderly 60+; Conversation Mode scales by race lifespan).
 TAG_DISPLAY = {"Age": {"Young": "Young (18-25)", "Adult": "Adult (26-39)", "Mature": "Mature (40-59)", "Elderly": "Elderly (60+)"}}
 # Groups that follow the NPC: set on one record, copied to every record of the same replacement NPC in every file.
-TAG_FOLLOWS_NPC = ("Age",)
+TAG_FOLLOWS_NPC = ("Age", "Vampire")
 
 
 def tag_show(group, word):
@@ -4831,7 +4834,7 @@ class Editor:
                      f"{nf} file(s)" + (f" ({unscaled} not scaled: vanilla size unknown, set arena2)" if unscaled else "") + ".")
 
     # ---------- Sync across replacements (in-window panel)
-    SYNC_FIRST = ["NpcTag:Age", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags"]
+    SYNC_FIRST = ["NpcTag:Age", "NpcTag:Vampire", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags"]
     SYNC_NEVER = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "NpcTags"}
 
     def sync_fields(self):
