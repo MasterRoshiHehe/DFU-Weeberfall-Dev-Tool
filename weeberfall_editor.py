@@ -1788,6 +1788,17 @@ class Editor:
         olab(hr, "Record", size=16).pack(side="left")
         sg = btn(hr, "Game link", self.toggle_game); sg.pack(side="right")
         sy = btn(hr, "Sync", self.sync_panel); sy.pack(side="right", padx=(0, 4))
+        self.live_on = tk.BooleanVar(value=False)
+        lc = OCheck(hr, "Live sync", self.live_on, command=lambda: self.say(
+            "Live sync on: every edit you make now also goes to all other records of this replacement NPC (same sprite + portrait), "
+            "sizes scaled to the NPC each one replaces." if self.live_on.get() else "Live sync off."))
+        lc.pack(side="right", padx=(0, 6))
+        Tip(lc, lambda e: "Live sync: while ticked, every edit to the shown record is also made on every other record of the same "
+                          "replacement NPC (same replacement sprite and, when set, the same portrait) in all your files.\n"
+                          "Not synced: what the record replaces and where it appears (original/replacement archive and record, "
+                          "portrait, Regions, Faction, Building type, Quality, Location types, Social group, Priority).\n"
+                          "Width/Height are scaled by how tall each record's replaced vanilla NPC is compared with this one's; "
+                          "everything else is copied as it is. Ctrl+Z undoes an edit in every file at once.")
         Tip(sy, lambda e: "Sync across replacements: copy chosen JSON entries (Age, mouth, portrait spots, ...) to every other "
                           "record of the same replacement NPC in other files. Shows what would change before anything does.")
         Tip(sg, lambda e: "Game link: pick an NPC in the running game to open its record here, and see record and image "
@@ -2346,7 +2357,7 @@ class Editor:
         pm = getattr(self, "pm", None)
         if pm is None:
             f = self.files[self.fi]
-            self.snap(("field", self.fi, self.ri, key))
+            self.snap(("field", self.fi, self.ri, key), fi=self.live_files(r))
         if key == "__extra__":
             txt = self.extra.get("1.0", "end").strip()
             try:
@@ -2378,6 +2389,7 @@ class Editor:
             if self.ri in self.rmap:
                 row = self.rmap.index(self.ri); self.rlb.delete(row); self.rlb.insert(row, self.rec_label(self.ri, r)); self.rlb.selection_set(row)
         if key == "NameBank": self.tag_rows(r)
+        if pm is None: self.live_push(r, key)
         self.show_msgs()
         if key in ("TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait",
                    "Width", "Height", "UseExactDimensions"):
@@ -4348,7 +4360,7 @@ class Editor:
         else:
             nsx, nsy = sx, sy
         W, H = round(w / (nsx or 1), 3), round(h / (nsy or 1), 3)
-        self.snap(); self._hold_snap = True
+        self.snap(fi=self.live_files(r)); self._hold_snap = True
         try:
             for key, val in (("Width", W), ("Height", H)):
                 wd = self.w[key]; wd["use"].set(True); wd["var"].set(f"{val:g}"); self.on_change(key)
@@ -4769,6 +4781,54 @@ class Editor:
         self.fill_files()
         nf = len({i for i, _ in tw})
         self.say(f"{group}: {value or 'none'} also set on {len(tw)} other record(s) of this NPC in {nf} file(s) (not saved yet).")
+
+    # ---------- Live sync: edits follow the replacement NPC into its other records
+    LIVE_SKIP = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "Regions",
+                 "FactionId", "BuildingType", "QualityMin", "QualityMax", "LocationTypes", "SocialGroup", "Priority"}
+
+    def live_files(self, r):
+        """File indexes one edit of r touches: its own file, plus with Live sync the files of its twins."""
+        if self.fi is None: return None
+        if not (getattr(self, "live_on", None) and self.live_on.get()) or r is None: return self.fi
+        return sorted({self.fi} | {i for i, _ in self.npc_twins(r)})
+
+    def vanilla_h(self, x):
+        ta, tr = x.get("TextureArchive"), x.get("TextureRecord")
+        try: b = self.a2.flat_size(ta, tr) if isinstance(ta, int) and isinstance(tr, int) else None
+        except Exception: b = None
+        return b[1] if b and b[1] else None
+
+    def live_push(self, r, key):
+        if not (getattr(self, "live_on", None) and self.live_on.get()) or key in self.LIVE_SKIP: return
+        tw = self.npc_twins(r)
+        if not tw: return
+        if key == "__extra__":
+            keys = [k for k in set(r) | {k for _, x in tw for k in x} if k not in SPEC_KEYS and k not in self.LIVE_SKIP]
+        elif key.startswith("NpcTag:"):
+            keys = ["NpcTags"]
+        else:
+            keys = [key]
+        h0 = self.vanilla_h(r) if any(k in ("Width", "Height") for k in keys) else None
+        n = 0; unscaled = 0
+        for i, x in tw:
+            before = json.dumps(x, sort_keys=True)
+            for k in keys:
+                if k == "NpcTags":
+                    for g, _, _ in TAG_GROUPS: set_group_tag(x, g, group_tag(r, g))
+                    continue
+                if k not in r: x.pop(k, None); continue
+                v = json.loads(json.dumps(r[k]))
+                if k in ("Width", "Height") and isinstance(v, (int, float)) and not isinstance(v, bool) and v:
+                    h1 = self.vanilla_h(x)
+                    if h0 and h1: v = round(v * h1 / h0, 3)
+                    elif h0 != h1: unscaled += 1
+                N.set_field(x, k, v)
+            if json.dumps(x, sort_keys=True) != before: self.files[i].dirty = True; n += 1
+        if n:
+            self.fill_files()
+            nf = len({i for i, x in tw})
+            self.say(f"Live sync: {key.replace('__extra__', 'extra JSON').replace('NpcTag:', '')} also changed on {n} other record(s) in "
+                     f"{nf} file(s)" + (f" ({unscaled} not scaled: vanilla size unknown, set arena2)" if unscaled else "") + ".")
 
     # ---------- Sync across replacements (in-window panel)
     SYNC_FIRST = ["NpcTag:Age", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags"]
