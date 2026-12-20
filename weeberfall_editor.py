@@ -257,6 +257,7 @@ class Glass:
             if isinstance(w, OText): w.render(); continue
             if isinstance(w, tk.Frame) and not isinstance(w, tk.Toplevel):
                 g = getattr(w, "_glass", None)
+                if g is not None and not g.winfo_exists(): g = None     # its children were cleared (e.g. a closed form)
                 if g is None:
                     g = w._glass = tk.Label(w, bd=0, highlightthickness=0, padx=0, pady=0, bg=PANEL)
                     g.place(x=0, y=0, relwidth=1, relheight=1, bordermode="outside"); g.lower()
@@ -831,9 +832,12 @@ class Editor:
                                 tip=lambda it: self.br_tip(it, "orig"))
         hdr = tk.Frame(L, bg=PANEL); hdr.pack(fill="x", pady=(6, 0))
         olab(hdr, "Category files").pack(side="left")
+        self.nf_btn = btn(hdr, "New file", self.toggle_new_file); self.nf_btn.pack(side="left", padx=(6, 0))
+        Tip(self.nf_btn, lambda e: "Make a new, empty category file in your NPCFR folder (click again to close)")
         self.view_cb = ttk.Combobox(hdr, textvariable=self.view, values=["All", "Weeberfall"], state="readonly", width=12, style="Stone.TCombobox")
         self.view_cb.pack(side="right"); self.view.trace_add("write", lambda *a: self.apply_filter())
         Tip(self.view_cb, lambda e: "Show all files, only Weeberfall's, only one other mod's, or only your patch")
+        self.nf_box = tk.Frame(L, bg=PANEL); self.nf_on = False; self.nf_hdr = hdr   # New file form, shown under the header
         self.flb = self._listbox(L, 6); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file()); Tip(self.flb, self.file_tip)
         olab(L, "Records").pack(anchor="w", pady=(6, 0))
         self.rlb = self._listbox(L, 6); self.rlb.config(selectmode="extended")
@@ -2838,6 +2842,85 @@ class Editor:
         self.snap(fi=self.files.index(pf)); pf.records.append(nr); pf.dirty = True
         self.fill_files(); self.select_file(self.files.index(pf)); self.select_rec(len(pf.records) - 1)
         self.say(f"Copied into {name} with Priority {nr.get('Priority')} (wins over the original). Change it to your content, then Save file.")
+
+    # ---------- New file: in-window form under "Category files"; the same button opens and closes it
+    def npcfr_folder(self):
+        npc = Path(self.npcfr_dir.get()) if self.npcfr_dir.get() else None
+        if npc and npc.is_dir() and npc.name.lower() != "flatreplacements" and (npc / "FlatReplacements").is_dir():
+            npc = npc / "FlatReplacements"
+        return npc if npc and npc.is_dir() else None
+
+    def archive_users(self):
+        """{archive: [what uses it]} for files, records and PNGs, so a new file gets a number nobody uses."""
+        use = {}
+        for f in self.files:
+            if f.archive is not None: use.setdefault(f.archive, []).append(f"file {f.name}")
+            for r in f.records:
+                a = r.get("ReplaceTextureArchive")
+                if isinstance(a, int) and a >= 0 and f.archive != a: use.setdefault(a, []).append(f"records in {f.name}")
+        for stem, ext in self.index.files:
+            m = re.match(r"^0*(\d+)_\d+-\d+$", stem) if ext == ".png" else None
+            if m: use.setdefault(int(m.group(1)), []).append("PNGs")
+        return {a: list(dict.fromkeys(v)) for a, v in use.items()}
+
+    def toggle_new_file(self):
+        if self.nf_on:
+            for w in self.nf_box.winfo_children():
+                if w is not getattr(self.nf_box, "_glass", None): w.destroy()
+            self.nf_box.pack_forget(); self.nf_on = False
+            img = btn_face("New file", False, 12); self.nf_btn.config(image=img[0], width=img[1], height=img[2]); self.nf_btn._img = img
+            return self.repaint()
+        if self.npcfr_folder() is None: return self.say("New file: set the NPCFR folder first (Folders).")
+        self.nf_on = True
+        img = btn_face("New file", True, 12); self.nf_btn.config(image=img[0], width=img[1], height=img[2]); self.nf_btn._img = img
+        B = self.nf_box; B.pack(fill="x", pady=(2, 0), after=self.nf_hdr)
+        users = self.archive_users()
+        # after the highest Weeberfall archive in use: the gaps between categories are kept for each category's "part 2"
+        top_ = max([a for a in users if 69000 <= a <= 69999], default=68999)
+        free = next((a for a in range(top_ + 1, 70000) if a not in users), None) or next((a for a in range(69000, 70000) if a not in users), 69999)
+        arch = tk.StringVar(value=str(free)); name = tk.StringVar()
+        r = tk.Frame(B, bg=PANEL); r.pack(fill="x")
+        olab(r, "Archive").pack(side="left")
+        ea = tk.Entry(r, textvariable=arch, width=6, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2); ea.pack(side="left", padx=(3, 6), ipady=1)
+        Tip(ea, lambda e: "Texture archive for this file's NPCs (Weeberfall: 69000-69999). Filled with the next number after the highest one in use, so the gaps kept for each category's part 2 stay free.")
+        olab(r, "Name").pack(side="left")
+        en = tk.Entry(r, textvariable=name, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2); en.pack(side="left", padx=(3, 0), fill="x", expand=True, ipady=1)
+        Tip(en, lambda e: "What the file holds, e.g. Temple of Mara. Spaces become _ in the file name.")
+        info = olab(B, "", fg=DIM, wraplength=300, justify="left"); info.pack(anchor="w", fill="x")
+        r2 = tk.Frame(B, bg=PANEL); r2.pack(fill="x", pady=(2, 0))
+        cb = btn(r2, "Create file", lambda: create(), accent=True); cb.pack(side="left")
+
+        def plan():
+            try: a = int(arch.get().strip())
+            except ValueError: return None, "Archive must be a number."
+            n = re.sub(r"[^\w.-]+", "_", name.get().strip()).strip("_.")
+            if not n: return None, f"Type a name. The file will be {a}_<name>.json."
+            path = self.npcfr_folder() / f"{a}_{n}.json"
+            if path.exists(): return None, f"{path.name} already exists."
+            taken = [x for x in users.get(a, []) if x.startswith("file ")]
+            if taken: return None, f"Archive {a} already has its own file ({taken[0][5:]}). Pick another number."
+            msg = f"Creates {path.name} (empty) in {path.parent.name}."
+            if not 69000 <= a <= 69999: msg += " Note: outside Weeberfall's 69000-69999 range."
+            if users.get(a): msg += f" Note: archive {a} is already used by " + ", ".join(users[a][:2]) + "."
+            return path, msg
+
+        def show(*a_):
+            path, msg = plan(); info.config(text=msg, fg=FG if path else DIM)
+
+        def create():
+            path, msg = plan()
+            if not path: return self.say("New file: " + msg)
+            path.write_text("[\n]\n", encoding="utf-8")
+            nf = N.NpcFile(path); nf.source = None
+            own = [i for i, f in enumerate(self.files) if getattr(f, "source", None) is None]
+            at = next((i for i in own if self.files[i].name.lower() > path.name.lower()), (own[-1] + 1) if own else 0)
+            self.files.insert(at, nf)
+            self.toggle_new_file(); self.fill_files(); self.select_file(at)
+            self.say(f"Made {path.name}. Click New NPC to add its first character.")
+
+        arch.trace_add("write", show); name.trace_add("write", show)
+        en.bind("<Return>", lambda e: create()); ea.bind("<Return>", lambda e: create())
+        show(); en.focus_set(); self.repaint()
 
     # ---------- New NPC: one dialog to drop the PNGs in, pick the vanilla NPC it replaces, numbers filled automatically
     def next_free_record(self, f):
