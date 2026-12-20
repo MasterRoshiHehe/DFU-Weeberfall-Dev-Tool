@@ -1850,7 +1850,7 @@ class Editor:
                 if rec is not None:
                     fr, src, cif = self.res.idle(rec, v["low"], v["mood"])
                     want = ("_Low" if v["low"] else "") + v["mood"]
-                    exact = bool(cif) and src.startswith(f"{cif}_{rec}{want} (")
+                    exact = bool(cif) and (src.startswith(f"{cif}_{rec}{want} (") or src.startswith(f"{cif}_{rec}{want}{D.CEN} ("))
                     if fr:
                         im = fr[0].copy(); im.thumbnail((t - 4, t - 4), Image.NEAREST)
                         if not exact:
@@ -2161,6 +2161,10 @@ class Editor:
     def reload(self):
         if any(f.dirty for f in self.files) and not messagebox.askyesno("Weeberfall Editor", "Unsaved changes will be lost. Reload?"):
             return
+        with self.busy("Loading NPC files and textures…"):
+            self._reload()
+
+    def _reload(self):
         self.save_cfg()
         roots = self.index_roots()
         npc = Path(self.npcfr_dir.get()) if self.npcfr_dir.get() else None
@@ -2793,7 +2797,8 @@ class Editor:
     def toggle_cen_portrait(self):
         """Portrait window: Regular <-> Censored (the _Cen portrait set, with its own spots, mouth and tags)."""
         self.cen_portrait.set(not self.cen_portrait.get()); self.censored.set(self.cen_portrait.get())   # one switch: portrait + sprite
-        self.save_cfg_soon(); self.reload_index_only(); self.paint_cen_btn(); self.refresh_preview()
+        with self.busy("Censored…" if self.cen_portrait.get() else "Regular…"):
+            self.save_cfg_soon(); self.rewrap_index(); self.paint_cen_btn(); self.refresh_preview()
         self._lt_vis = None
         try: self.lt_show(); self.pf_view_show()
         except Exception: pass
@@ -2873,8 +2878,45 @@ class Editor:
         if sa: roots.append(sa / "Textures")
         return roots
 
+    def busy(self, text="Loading…"):
+        """In-window 'Loading' box over the editor while a slow step runs on the UI thread (no extra window)."""
+        ed = self
+
+        class _Busy:
+            def __enter__(self_):
+                ed._busy_n = getattr(ed, "_busy_n", 0) + 1
+                if ed._busy_n == 1:
+                    try:
+                        box = tk.Frame(ed.app, bg="#000000", bd=0)
+                        inner = tk.Frame(box, bg=PANEL, padx=26, pady=14); inner.pack(padx=2, pady=2)
+                        olab(inner, text, size=16).pack()
+                        box.place(relx=0.5, rely=0.45, anchor="center"); box.lift()
+                        ed._busy_box = box; ed.app.config(cursor="watch")
+                        ed.app.update_idletasks(); ed.app.update()
+                    except Exception: ed._busy_box = None
+                return self_
+
+            def __exit__(self_, *a):
+                ed._busy_n -= 1
+                if ed._busy_n == 0:
+                    try:
+                        if ed._busy_box: ed._busy_box.destroy()
+                        ed.app.config(cursor="")
+                    except Exception: pass
+                    ed._busy_box = None
+                return False
+        return _Busy()
+
+    def rewrap_index(self):
+        """Regular/Censored switch: same files, other view; no folder rescan."""
+        if getattr(self, "unc_index", None) is None: return self.reload_index_only()
+        self._iss_cache = {}
+        self.index = D.CensoredIndex(self.unc_index, sprites=self.censored.get(), portraits=self.cen_portrait.get())
+        self.res = D.PortraitResolver(self.index, self.a2)
+
     def reload_index_only(self):
-        base = D.AssetIndex(self.index_roots()); self.xml_index = D.AssetIndex(self.xml_roots())
+        with self.busy("Scanning textures…"):
+            base = D.AssetIndex(self.index_roots()); self.xml_index = D.AssetIndex(self.xml_roots())
         self._iss_cache = {}
         # Censored = Weeberfall DE's own <stem>_Cen twins (the separate SFW patch is retired): the view shows what the game
         # loads with Censored on, and drops / edits go to the _Cen names
@@ -5420,10 +5462,15 @@ class Editor:
         if old and confirm and not messagebox.askyesno("Replace frames", f"{what} already has {len(old)} frame(s) ({base}-0.png ...).\n\n"
                                            f"Replace them with the {len(pngs)} dropped PNG(s)? The old files go to the Recycle Bin."):
             return False
-        if old:
-            for q in old: D.trash(q)
-        for i, p in enumerate(pngs): shutil.copyfile(p, dest / f"{base}-{i}.png"); self.note_new_png(dest / f"{base}-{i}.png")
-        self.reload_index_only(); self.refresh_preview(); self.show_msgs(); self.fill_files(); self.fill_records_keep()
+        with self.busy(f"Saving {len(pngs)} frame(s)…"):
+            if old: D.trash_many(old)
+            new = []
+            for i, p in enumerate(pngs): shutil.copyfile(p, dest / f"{base}-{i}.png"); self.note_new_png(dest / f"{base}-{i}.png"); new.append(dest / f"{base}-{i}.png")
+            # update the file index in place (a full rescan of every mod folder took seconds)
+            if getattr(self, "unc_index", None) is not None:
+                self.unc_index.removed([q for q in old if q not in new]); self.unc_index.added(new); self.rewrap_index()
+            else: self.reload_index_only()
+            self.refresh_preview(); self.show_msgs(); self.fill_files(); self.fill_records_keep()
         self.say(f"{what}: copied {len(pngs)} PNG(s) as {base}-0..{len(pngs) - 1}.png into {dest}" + " It is already on disk; to get it into the game click Build > Save & build (adds it to the .dfmod).")
         return True
 

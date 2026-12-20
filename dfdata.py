@@ -561,18 +561,50 @@ class AssetIndex:
     """Finds loose PNG/WAV/JSON by name (case-insensitive, no extension). Earlier roots win (StreamingAssets first,
     like DynamicPortraits' loose-file priority)."""
 
+    EXTS = (".png", ".wav", ".json", ".xml")
+    SKIP_DIRS = {"_replaced", "backups", ".git", "graphify-out", "builds~", "modbuilds", "__pycache__"}
+
     def __init__(self, roots):
         self.files = {}
+        self.roots = []
         for root in roots:
             root = Path(root) if root else None
             if not root or not root.is_dir(): continue
-            for p in root.rglob("*"):
-                ext = p.suffix.lower()
-                if ext in (".png", ".wav", ".json", ".xml") and p.is_file() and not any(
-                        part.lower() in ("_replaced", "backups") for part in p.relative_to(root).parts[:-1]):
-                    self.files.setdefault((p.stem.lower(), ext), p)
+            self.roots.append(root)
+            # os.scandir keeps each entry's type from the directory listing (no extra stat per file: much faster on
+            # Windows than Path.rglob + is_file for tens of thousands of files)
+            stack = [str(root)]
+            while stack:
+                d = stack.pop()
+                try: it = os.scandir(d)
+                except OSError: continue
+                with it:
+                    for e in it:
+                        try:
+                            if e.is_dir(follow_symlinks=False):
+                                if e.name.lower() not in self.SKIP_DIRS: stack.append(e.path)
+                                continue
+                            stem, dot, ext = e.name.rpartition(".")
+                            ext = "." + ext.lower() if dot else ""
+                            if ext in self.EXTS and stem: self.files.setdefault((stem.lower(), ext), Path(e.path))
+                        except OSError: pass
 
     def get(self, name, ext=".png"): return self.files.get((name.lower(), ext))
+
+    def added(self, paths):
+        """Files just written into the FIRST root (the Weeberfall mod): they win, like after a rescan."""
+        for p in paths:
+            p = Path(p); self.files[(p.stem.lower(), p.suffix.lower())] = p
+
+    def removed(self, paths):
+        """Files just deleted: drop them; a same-named file in a later root shows again (looked up in those roots)."""
+        for p in paths:
+            p = Path(p); key = (p.stem.lower(), p.suffix.lower())
+            if self.files.get(key) and Path(self.files[key]) == p:
+                del self.files[key]
+                for r in self.roots:
+                    hit = next(iter(r.rglob(p.name)), None) if r != p.parent else None
+                    if hit and hit.is_file() and hit != p: self.files[key] = hit; break
 
     def frames(self, name):
         """name-0, name-1, ... until a gap (max 100) -> list of paths."""
@@ -633,6 +665,26 @@ class CensoredIndex:
 
     def flat_frames(self, archive, record):
         return self.frames(f"{archive:03d}_{record}")
+
+
+def trash_many(paths):
+    """Several files to the Recycle Bin in one Windows call (one SHFileOperation instead of one per file)."""
+    paths = [Path(p) for p in paths if Path(p).exists()]
+    if not paths: return
+    if os.name != "nt" or len(paths) == 1:
+        for p in paths: trash(p)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+    op = SHFILEOPSTRUCTW(None, 3, "\0".join(str(p.resolve()) for p in paths) + "\0\0", None, 0x0040 | 0x0010 | 0x0004 | 0x0400, False, None, None)
+    r = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    left = [p for p in paths if p.exists()]
+    if r != 0 or left: raise OSError(f"Could not move {len(left) or len(paths)} file(s) to the Recycle Bin (code {r})")
 
 
 def trash(path):
