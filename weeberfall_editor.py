@@ -2458,6 +2458,7 @@ class Editor:
             elif w["kind"] == "flag":
                 if w["var"].get(): N.set_field(r, key, True)
                 else: r.pop(key, None)
+                if key == "CensoredHide" and pm is None: self.flag_to_twins(r, key, bool(w["var"].get()))
             elif not w["use"].get():
                 r.pop(key, None)
             elif w["kind"] != "regions":
@@ -5110,6 +5111,20 @@ class Editor:
         self.fill_files()
         nf = len({i for i, _ in tw})
         self.say(f"{group}: {value or 'none'} also set on {len(tw)} other record(s) of this NPC in {nf} file(s) (not saved yet).")
+
+    def flag_to_twins(self, r, key, on):
+        """A censor flag (Hide when censored) follows the NPC into every record of the same replacement NPC."""
+        tw = [(i, x) for i, x in self.npc_twins(r) if bool(x.get(key)) != on]
+        if not tw: return
+        others = sorted({i for i, _ in tw} - {self.fi})
+        if others: self.snap(fi=others)
+        for i, x in tw:
+            if on: N.set_field(x, key, True)
+            else: x.pop(key, None)
+            self.files[i].dirty = True
+        self.fill_files()
+        self.say(f"Hide when censored: {'on' if on else 'off'} also on {len(tw)} other record(s) of this NPC in "
+                 f"{len({i for i, _ in tw})} file(s) (not saved yet).")
 
     # ---------- Live sync: edits follow the replacement NPC into its other records
     LIVE_SKIP = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "Regions",
