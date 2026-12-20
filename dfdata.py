@@ -587,6 +587,51 @@ class AssetIndex:
         return self.frames(f"{archive:03d}_{record}")
 
 
+CEN = "_Cen"        # censored twin of a texture: <stem>_Cen-<frame>.png next to <stem>-<frame>.png (Weeberfall DE, exact case)
+_PORTRAIT_PREFIXES = ("chld00i0.rci_", "faces.cif_", "tfac00i0.rci_")
+
+
+def is_portrait_name(stem):
+    return stem.lower().startswith(_PORTRAIT_PREFIXES)
+
+
+class CensoredIndex:
+    """AssetIndex view that shows what Weeberfall DE loads with Censored on (sprites and/or portraits):
+    <stem>_Cen-0 exists -> only the _Cen chain (frame N missing = chain ends, never the uncensored frame);
+    no _Cen-0 -> the normal file. _Low portraits: only <stem>_Low.._Cen counts; without it the Lower part is missing,
+    so the portrait stays Upper. Sounds are shared."""
+
+    def __init__(self, base, sprites=False, portraits=False):
+        self.base, self.sprites, self.portraits = base, sprites, portraits
+        self.files = base.files
+
+    def on_for(self, stem):
+        return self.portraits if is_portrait_name(stem) else self.sprites
+
+    def get(self, name, ext=".png"):
+        if ext not in (".png", ".json") or CEN.lower() in name.lower():
+            return self.base.get(name, ext)
+        stem, sep, frame = name.rpartition("-")
+        if not sep or not frame.isdigit() or not self.on_for(stem):
+            return self.base.get(name, ext)
+        if self.base.get(f"{stem}{CEN}-0"):
+            return self.base.get(f"{stem}{CEN}-{frame}", ext)
+        if is_portrait_name(stem) and "_low" in stem.lower():
+            return None
+        return self.base.get(name, ext)
+
+    def frames(self, name):
+        out = []
+        for f in range(PORTRAIT_MAX_FRAMES):
+            p = self.get(f"{name}-{f}")
+            if not p: break
+            out.append(p)
+        return out
+
+    def flat_frames(self, archive, record):
+        return self.frames(f"{archive:03d}_{record}")
+
+
 def trash(path):
     """Send a file or folder to the Windows Recycle Bin (undo with Restore there); elsewhere delete it.
     The tool makes no backup copies of its own."""
@@ -655,7 +700,8 @@ class PortraitResolver:
                             sel = [frames[i] for i in lf if 0 <= i < len(frames)]
                             if sel: frames, note = sel, f", loopFrames {lf}"
                         except Exception: note = ", loopFrames json unreadable"
-                    return frames, f"{cif}_{rec}{suffix} ({len(paths)} fr{note})", cif
+                    cen = "_Cen" if "_cen-" in Path(paths[0]).name.lower() else ""
+                    return frames, f"{cif}_{rec}{suffix}{cen} ({len(paths)} fr{note})", cif
         v = self.a2.portrait(vanilla_cif, rec) if rec is not None and rec < 1000 else None
         if v: return [v], f"vanilla {vanilla_cif} #{rec}", None
         return [], "no portrait found", None

@@ -90,6 +90,8 @@ def tag_word(text):
 TAG_GROUP_SHOW = {"Khajiit form": lambda r: r.get("NameBank") == 6}
 for _g, _vals, _tip in TAG_GROUPS:
     FIELDS.append(("NpcTag:" + _g, _g, "taggroup", _vals, False))
+# Weeberfall DE's Censored mode skips records with "CensoredHide": true (written only when ticked; NPC Flat Replacer ignores it)
+FIELDS.append(("CensoredHide", "Hide when censored", "flag", None, False))
 # NpcTags: our own list of plain words on a record (NPC Flat Replacer ignores it); Conversation Mode reads each word as
 # the web condition NpcTag:<word>, case-insensitive. Khajiit forms for now: Ohmes; untagged Khajiit = cat-folk.
 KHAJIIT_FORMS = ("Ohmes",)
@@ -766,6 +768,7 @@ class Editor:
         wd = cfg.get("weeb") or (WEEB_DEFAULT if Path(WEEB_DEFAULT).is_dir() else "")
         self.weeb_dir = tk.StringVar(value=wd)
         self.sfw_dir = tk.StringVar(value=cfg.get("sfw", "")); self.censored = tk.BooleanVar(value=bool(cfg.get("censored", False)))
+        self.cen_portrait = tk.BooleanVar(value=bool(cfg.get("cen_portrait", False)))   # portraits: Regular / Censored (_Cen set)
         self.sfw_index = None; self._size_cache = {}; self._iss_cache = {}
         self.others = list(cfg.get("others", [])); self.patch_dir = tk.StringVar(value=cfg.get("patch_dir", ""))
         self.view = tk.StringVar(value="All")
@@ -905,6 +908,16 @@ class Editor:
                 self.cv.tag_bind(it, "<Enter>", lambda e: self.cv.config(cursor="hand2"))
                 self.cv.tag_bind(it, "<Leave>", lambda e: self.cv.config(cursor=""))
             self.big_btns[k] = (b, t)
+        # Regular / Censored button in the replacement portrait frame's top-left corner: the same button switches back
+        self.cen_btn = btn(self.cv, "Regular", self.toggle_cen_portrait)
+        Tip(self.cen_btn, lambda e: "Portraits: Regular or Censored. Censored shows and edits Weeberfall DE's _Cen portraits "
+                                    "(<name>_Cen-N.png, <name>_Low_Cen-N.png ...) with every feature: drop new frames, spots, mouth, "
+                                    "tags, moods. Click again to switch back.")
+        self.cen_btn_win = self.cv.create_window(0, 0, window=self.cen_btn, anchor="sw", tags=("edview",))
+        self.mirror_btn = btn(self.cv, "Mirror", self.mirror_settings)
+        Tip(self.mirror_btn, lambda e: self.mirror_tip())
+        self.mirror_win = self.cv.create_window(0, 0, window=self.mirror_btn, anchor="sw", tags=("edview",))
+        self.paint_cen_btn()
         # player-height arrows at the scene edges (hover shows the value)
         self.show_player = tk.BooleanVar(value=self.app.cfg.get("player_h", True))
         self.pmark = {k: self.cv.create_image(0, 0, tags=("edview", "pmark")) for k in ("orig", "repl")}
@@ -956,9 +969,10 @@ class Editor:
             btn(r1, t, lambda r=res: self.trigger(r)).pack(side="left", padx=(0, 3))
         OCheck(r1, "Sound", self.sound).pack(side="left", padx=(6, 0))
         tg = tk.Frame(pv, bg=PANEL); tg.pack(anchor="w", pady=(4, 0))
-        cc = OCheck(tg, "Censored", self.censored, command=self.toggle_censored); cc.grid(row=0, column=0, sticky="w")
-        Tip(cc, lambda e: "Show the censor patch's version of sprites/portraits where it has one (set its folder under Folders…). "
-                          "Differences in frame count or PNG size between the two versions are flagged as problems.")
+        cc = OCheck(tg, "Censored sprite", self.censored, command=self.toggle_censored); cc.grid(row=0, column=0, sticky="w")
+        Tip(cc, lambda e: "Sprite window: Regular or Censored. Censored shows Weeberfall DE's _Cen sprite (<archive>_<record>_Cen-N.png) "
+                          "where one exists, like the game with Censored on, and PNGs you drop on the sprite are saved as _Cen frames. "
+                          "Portraits have their own Regular/Censored button above the portrait.")
         ph_ = OCheck(tg, "Player height", self.show_player, command=lambda: (self.app.cfg.__setitem__("player_h", self.show_player.get()),
                                                                              self.save_cfg_soon(), self.fit_world()))
         ph_.grid(row=0, column=1, sticky="w", padx=(10, 0))
@@ -1066,9 +1080,6 @@ class Editor:
         fp = P["files"]
         r3b = tk.Frame(fp, bg=PANEL); r3b.pack(anchor="w")
         btn(r3b, "Portrait files…", self.coverage_dialog).pack(side="left")
-        ff = btn(r3b, "Fill frames", self.fill_frames); ff.pack(side="left", padx=(3, 0))
-        Tip(ff, lambda e: "When the censored and uncensored sprite/portrait of this record have different frame counts, "
-                          "give the one with fewer frames the missing frames as copies of its own frames (in order).")
         r3c = tk.Frame(fp, bg=PANEL); r3c.pack(anchor="w", pady=(3, 0))
         sb_ = btn(r3c, "Sprite sound…", self.ss_dialog); sb_.pack(side="left")
         Tip(sb_, lambda e: self.ss_tip())
@@ -1131,12 +1142,20 @@ class Editor:
             return self.say("This NPC has no lower portrait, so it has no lower portrait spot.")
         self.low.set(low); self.mood.set(mood); self.refresh_preview()
 
+    # portrait settings keys: the censored portrait set keeps its own spots / mouth / tags (same shape, "Cen" suffix)
+    @property
+    def K_PF(self): return "PortraitFocusCen" if self.cen_portrait.get() else "PortraitFocus"
+    @property
+    def K_MO(self): return "MouthOverlayCen" if self.cen_portrait.get() else "MouthOverlay"
+    @property
+    def K_PT(self): return "PortraitTagsCen" if self.cen_portrait.get() else "PortraitTags"
+
     PF_ANGLES = ("None", "Skew", "Level")
 
     def pf_angle(self, r, part):
         pend = getattr(self, "_pf_angle_tmp", {}).get(part)
         if pend: return pend
-        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        d = r.get(self.K_PF) if isinstance(r.get(self.K_PF), dict) else {}
         a = (d.get(part) or {}).get("Angle") if isinstance(d.get(part), dict) else None
         return a if a in self.PF_ANGLES else "None"
 
@@ -1185,7 +1204,7 @@ class Editor:
     def pf_anchor(self, r, part):
         pend = getattr(self, "_pf_anchor_tmp", {}).get(part)
         if pend: return pend
-        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        d = r.get(self.K_PF) if isinstance(r.get(self.K_PF), dict) else {}
         a = (d.get(part) or {}).get("Anchor") if isinstance(d.get(part), dict) else None
         return a if a in self.PF_ANCHORS else "None"
 
@@ -1214,7 +1233,7 @@ class Editor:
     def pf_view(self, r, part):
         pend = getattr(self, "_pf_view_tmp", {}).get(part)
         if pend: return pend
-        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        d = r.get(self.K_PF) if isinstance(r.get(self.K_PF), dict) else {}
         v = (d.get(part) or {}).get("Viewpoint") if isinstance(d.get(part), dict) else None
         return v if v in self.PF_VIEWS else "Front"
 
@@ -1234,7 +1253,7 @@ class Editor:
     def pf_vangle(self, r, part):
         pend = getattr(self, "_pf_vang_tmp", {}).get(part)
         if pend is not None: return pend
-        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        d = r.get(self.K_PF) if isinstance(r.get(self.K_PF), dict) else {}
         v = (d.get(part) or {}).get("ViewAngle", 90) if isinstance(d.get(part), dict) else 90
         try: return int(round(min(max(float(v), 0.0), 180.0)))
         except (TypeError, ValueError): return 90
@@ -1287,7 +1306,7 @@ class Editor:
     def lt_get(self, r):
         """{part: clothing ("" = not set)} of the current Down expression; older files (Show + one Clothing) give that
         clothing to every shown part."""
-        t = r.get("PortraitTags") if isinstance(r.get("PortraitTags"), dict) else {}
+        t = r.get(self.K_PT) if isinstance(r.get(self.K_PT), dict) else {}
         e = t.get(self.LT_MOODS.get(self.mood.get(), "Neutral"))
         e = e if isinstance(e, dict) else {}
         norm = lambda v: next((c for c in self.LT_CLOTH if c and isinstance(v, str) and c.lower() == v.lower()), "")
@@ -1324,7 +1343,7 @@ class Editor:
         old = self.lt_get(r)
         if part is not None: self.lt_vars[part].set(True)
         parts = {k: (cloth if k == part and cloth is not None else old.get(k, "")) for k in self.LT_SHOW if self.lt_vars[k].get()}
-        tags = json.loads(json.dumps(r.get("PortraitTags"))) if isinstance(r.get("PortraitTags"), dict) else {}
+        tags = json.loads(json.dumps(r.get(self.K_PT))) if isinstance(r.get(self.K_PT), dict) else {}
         mood = self.LT_MOODS.get(self.mood.get(), "Neutral")
         if parts:
             e = {"Show": list(parts)}
@@ -1338,8 +1357,8 @@ class Editor:
         if not any(x is r for _, x in hits): hits.append((self.fi, r))
         self.snap(fi=sorted({i for i, _ in hits}))
         for i, x in hits:
-            if tags: N.set_field(x, "PortraitTags", json.loads(json.dumps(tags)))
-            else: x.pop("PortraitTags", None)
+            if tags: N.set_field(x, self.K_PT, json.loads(json.dumps(tags)))
+            else: x.pop(self.K_PT, None)
             self.files[i].dirty = True
         self.fill_files()
         try:
@@ -1388,7 +1407,7 @@ class Editor:
         return ("Lower" if low else "Upper"), self.LT_MOODS.get(self.mood.get(), "Neutral")
 
     def mo_entry(self, r):
-        d = r.get("MouthOverlay") if isinstance(r.get("MouthOverlay"), dict) else {}
+        d = r.get(self.K_MO) if isinstance(r.get(self.K_MO), dict) else {}
         part, mood = self.mo_key()
         pd = next((v for k, v in d.items() if isinstance(k, str) and k.lower() == part.lower() and isinstance(v, dict)), {})
         return next((v for k, v in pd.items() if isinstance(k, str) and k.lower() == mood.lower() and isinstance(v, dict)), None)
@@ -1449,8 +1468,8 @@ class Editor:
         e = self.mo_entry(r); self.mo_has.set(e is not None)
         if (id(r), r.get("FlatPortrait")) != getattr(self, "_mo_warned", None):
             self._mo_warned = (id(r), r.get("FlatPortrait"))
-            mine = json.dumps(r.get("MouthOverlay"), sort_keys=True)
-            odd = [x for _, x in self.mo_peers(r) if json.dumps(x.get("MouthOverlay"), sort_keys=True) != mine]
+            mine = json.dumps(r.get(self.K_MO), sort_keys=True)
+            odd = [x for _, x in self.mo_peers(r) if json.dumps(x.get(self.K_MO), sort_keys=True) != mine]
             if odd:
                 self.say(f"Warning: {len(odd)} other record(s) with portrait {r.get('FlatPortrait')} have a different mouth "
                          "placement; the game uses one per portrait. Any change here is copied to all of them.")
@@ -1504,14 +1523,14 @@ class Editor:
         """fn(dict MouthOverlay-copy, part, mood) changes it; written to every record with the same FlatPortrait (the game reads it per portrait)."""
         r = self.cur()
         if r is None: return
-        mo = json.loads(json.dumps(r.get("MouthOverlay"))) if isinstance(r.get("MouthOverlay"), dict) else {}
+        mo = json.loads(json.dumps(r.get(self.K_MO))) if isinstance(r.get(self.K_MO), dict) else {}
         part, mood = self.mo_key(); fn(mo, part, mood)
         for k in [k for k, v in mo.items() if not v]: mo.pop(k)
         hits = self.mo_peers(r)
         self.snap(tag="mouth", fi=sorted({i for i, _ in hits}))
         for i, x in hits:
-            if mo: N.set_field(x, "MouthOverlay", json.loads(json.dumps(mo)))
-            else: x.pop("MouthOverlay", None)
+            if mo: N.set_field(x, self.K_MO, json.loads(json.dumps(mo)))
+            else: x.pop(self.K_MO, None)
             self.files[i].dirty = True
         self.fill_files()
         try:
@@ -1571,7 +1590,7 @@ class Editor:
         else:
             dst = [(part, m) for m in (target or ("Neutral", "Happy", "Angry")) if m != mood]
         if not dst: return self.say("That is the expression you are on.")
-        d = r.get("MouthOverlay") if isinstance(r.get("MouthOverlay"), dict) else {}
+        d = r.get(self.K_MO) if isinstance(r.get(self.K_MO), dict) else {}
         has = lambda p_, m_: any(isinstance(k, str) and k.lower() == p_.lower() and isinstance(v, dict) and
                                  any(isinstance(k2, str) and k2.lower() == m_.lower() for k2 in v) for k, v in d.items())
         taken = [f"{'Up' if p_ == 'Upper' else 'Down'} {m_}" for p_, m_ in dst if has(p_, m_)]
@@ -1720,7 +1739,7 @@ class Editor:
 
     def pf_slide_of(self, r, part):
         """(SlideIn, SlideDelay) of a part; a top-level SlideIn (older files) counts for both parts."""
-        d = r.get("PortraitFocus") if isinstance(r.get("PortraitFocus"), dict) else {}
+        d = r.get(self.K_PF) if isinstance(r.get(self.K_PF), dict) else {}
         pd = d.get(part) if isinstance(d.get(part), dict) else {}
         on = bool(pd.get("SlideIn", d.get("SlideIn", False)))
         try: dl = max(0.0, float(pd.get("SlideDelay", 0) or 0))
@@ -1829,9 +1848,12 @@ class Editor:
             else:
                 lab_ = olab(form, text); lab_.grid(row=row, column=0, sticky="w", padx=(OText.BOX + 6, 0))
             var = tk.StringVar(); cell = tk.Frame(form, bg=PANEL); cell.grid(row=row, column=1, sticky="ew", pady=1)
-            if kind == "bool":
+            if kind in ("bool", "flag"):
                 var = tk.BooleanVar(); widget = OCheck(cell, "", var)
                 widget.pack(side="left")
+                if kind == "flag":
+                    Tip(widget, lambda e: "Weeberfall DE, Censored on: this record is skipped, so NPC Flat Replacer uses another "
+                                          "Weeberfall record or the vanilla-archive files for this NPC. Saved as \"CensoredHide\": true.")
             elif kind == "regions":
                 widget = tk.Label(cell, textvariable=var, bg=BG, fg=FG, anchor="w"); widget.pack(side="left", fill="x", expand=True, ipady=2)
                 btn(cell, "…", self.regions_dialog).pack(side="right", padx=(3, 0))
@@ -2006,6 +2028,9 @@ class Editor:
             V["finfo"].place(x, max(g["foot"] + 8, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.55), "n", int(g["pwid"] * 1.05))
             bx, by = px_ + fs / 2 - 13, cy - fs / 2 + 13                # enlarge button in the frame's top-right corner
             self.cv.coords(self.big_btns[k][0], bx - 9, by - 9, bx + 9, by + 9); self.cv.coords(self.big_btns[k][1], bx, by)
+            if k == "repl":     # above the replacement portrait frame: Regular/Censored + Mirror
+                self.cv.coords(self.cen_btn_win, px_ - fs / 2, cy - fs / 2 - 2)
+                self.cv.coords(self.mirror_win, px_ - fs / 2 + self.cen_btn.winfo_reqwidth() + 4, cy - fs / 2 - 2)
         # replacement's Up/Down x mood grid, labelled, centred above the controls; the pair is centred in the tray
         gx0 = mx - gw / 2 + 22
         gy0 = (max(top_in + 18, cy - gh / 2 + 16) if narrow else max(top_in + 18, cy - (gh + 6 + ch) / 2 + 16))
@@ -2067,7 +2092,7 @@ class Editor:
     def save_cfg(self):
         self.app.cfg.update(npcfr=self.npcfr_dir.get(), arena2=self.arena2_dir.get(), streaming=self.streaming_dir.get(),
                             weeb=self.weeb_dir.get(), orig_src=self.orig_src.get(), sfw=self.sfw_dir.get(),
-                            censored=self.censored.get(), others=self.others, patch_dir=self.patch_dir.get())
+                            censored=self.censored.get(), cen_portrait=self.cen_portrait.get(), others=self.others, patch_dir=self.patch_dir.get())
         self.app.store_cfg()
 
     def reload(self):
@@ -2134,47 +2159,25 @@ class Editor:
         return self._size_cache[k]
 
     def censor_issues(self, r):
-        """Where the censor patch has its own version of this record's sprite / portrait files, they should match the
-        uncensored ones in frame count and PNG size."""
-        sfw, unc = self.sfw_index, getattr(self, "unc_index", None)
-        if sfw is None or unc is None: return []
+        """Weeberfall DE's _Cen twins of this record's sprite / portraits: NPC Flat Replacer stretches both to the same box,
+        so a different PNG size distorts one of them. (Fewer _Cen frames is fine: the game ends the chain there.)"""
+        base = getattr(self, "unc_index", None)
+        if base is None: return []
         out = []; ra, rr, fp = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait")
-        bases = []
-        if isinstance(ra, int) and isinstance(rr, int): bases.append(("ReplaceTextureRecord", f"{ra:03d}_{rr}", f"sprite {ra}_{rr}"))
+        stems = []
+        if isinstance(ra, int) and isinstance(rr, int): stems.append(("ReplaceTextureRecord", f"{ra:03d}_{rr}", f"sprite {ra}_{rr}"))
         if isinstance(fp, int) and fp > 502:
-            stems = self.sfw_pbases.get(fp, ())
-            bases += [("FlatPortrait", b, "portrait " + b.split("_", 1)[1]) for b in sorted(stems)]
-        for key, b, what in bases:
-            cf, uf = sfw.frames(b), unc.frames(b)
-            if not cf or not uf: continue
-            if len(cf) != len(uf): out.append(("warn", key, f"censored {what}: {len(cf)} frame(s), uncensored has {len(uf)}"))
-            cs, us = self.png_size(cf[0]), self.png_size(uf[0])
-            if cs and us and cs != us: out.append(("warn", key, f"censored {what}: {cs[0]}x{cs[1]}px, uncensored is {us[0]}x{us[1]}px"))
+            for cif in D.CIF_CANDIDATES:
+                for low in ("", "_Low"):
+                    for mood in ("", "_Hap", "_Ang"):
+                        st = f"{cif}_{fp}{low}{mood}"
+                        if base.get(f"{st}{D.CEN}-0"): stems.append(("FlatPortrait", st, "portrait " + st.split("_", 1)[1]))
+        for key, st, what in stems:
+            c, u = base.get(f"{st}{D.CEN}-0"), base.get(f"{st}-0")
+            if not c or not u: continue
+            cs, us = self.png_size(c), self.png_size(u)
+            if cs and us and cs != us: out.append(("warn", key, f"censored {what}: {cs[0]}x{cs[1]}px, regular is {us[0]}x{us[1]}px"))
         return out
-
-    def fill_frames(self):
-        """Censored vs uncensored sprite/portrait with different frame counts: the version with fewer frames gets new
-        frames copied from its own existing ones (repeated in order), named base-N.png next to them."""
-        r = self.cur(); sfw, unc = self.sfw_index, getattr(self, "unc_index", None)
-        if r is None: return
-        if sfw is None or unc is None: return self.say("Set the censor patch folder under Folders first.")
-        ra, rr, fp = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait")
-        bases = [f"{ra:03d}_{rr}"] if isinstance(ra, int) and isinstance(rr, int) else []
-        if isinstance(fp, int) and fp > 502: bases += sorted(self.sfw_pbases.get(fp, ()))
-        done = []
-        for b in bases:
-            cf, uf = sfw.frames(b), unc.frames(b)
-            if not cf or not uf or len(cf) == len(uf): continue
-            have, want, tag = (cf, len(uf), "censored") if len(cf) < len(uf) else (uf, len(cf), "uncensored")
-            folder = Path(have[0]).parent; stem = Path(have[0]).name.rsplit("-", 1)[0]
-            new = []
-            for i in range(len(have), want):
-                shutil.copyfile(have[i % len(have)], folder / f"{stem}-{i}.png"); new.append(f"{stem}-{i}.png")
-            man = self.add_to_manifest(folder, Path(have[0]).name, new)
-            done.append(f"{tag} {b}: {len(have)} -> {want} frames" + (f" (added to {man})" if man else ""))
-        if not done: return self.say("Censored and uncensored versions of this record already have the same frame counts.")
-        self.reload_index_only(); self._iss_cache = {}; self.refresh_preview(); self.show_msgs(); self.fill_files(); self.fill_records_keep()
-        self.say("Filled: " + "; ".join(done) + " (copies of the existing frames).")
 
     def add_to_manifest(self, folder, sibling, names):
         """List new files in the mod's .dfmod.json (next to an existing sibling's entry) so the packer includes them."""
@@ -2246,8 +2249,8 @@ class Editor:
         for key, w in self.w.items():
             bad = key in self._field_msgs; wid = w["widget"]
             if isinstance(wid, ttk.Combobox): wid.config(style="Bad.Stone.TCombobox" if bad else "Stone.TCombobox")
-            elif isinstance(wid, (tk.Entry, tk.Label)) and w["kind"] != "bool": wid.config(bg=BAD if bad else BG)
-            elif w["kind"] == "bool": w["cell"].config(bg="#a02a18" if bad else PANEL)
+            elif isinstance(wid, (tk.Entry, tk.Label)) and w["kind"] not in ("bool", "flag"): wid.config(bg=BAD if bad else BG)
+            elif w["kind"] in ("bool", "flag"): w["cell"].config(bg="#a02a18" if bad else PANEL)
 
     def rec_label(self, i, r):
         return f"{i + 1}. {r.get('Description') or r.get('Replacement') or N.replacement_label(r)}"
@@ -2326,7 +2329,7 @@ class Editor:
         try:
             for key, w in self.w.items():
                 present = key in r; w["use"].set(present or not w["optional"]); v = r.get(key)
-                if w["kind"] == "bool": w["var"].set(bool(v))
+                if w["kind"] in ("bool", "flag"): w["var"].set(bool(v))
                 elif w["kind"] == "regions": w["var"].set(self.regions_text(v))
                 elif w["kind"] == "taggroup":
                     g = key.split(":", 1)[1]; t = group_tag(r, g); w["var"].set(tag_show(g, t) if t else TAG_NONE)
@@ -2385,6 +2388,9 @@ class Editor:
                 g = key.split(":", 1)[1]; v = tag_word(w["var"].get()); v = None if v in ("", TAG_NONE) else v
                 set_group_tag(r, g, v)
                 if g in TAG_FOLLOWS_NPC and pm is None: self.tag_to_twins(r, g, v)
+            elif w["kind"] == "flag":
+                if w["var"].get(): N.set_field(r, key, True)
+                else: r.pop(key, None)
             elif not w["use"].get():
                 r.pop(key, None)
             elif w["kind"] != "regions":
@@ -2716,16 +2722,76 @@ class Editor:
         return [w / n for n in ("Textures", "Sound") if (w / n).is_dir()] or [w]
 
     def toggle_censored(self):
-        if self.censored.get() and not self.sfw_roots():
-            self.censored.set(False)
-            return messagebox.showinfo("Censored", "Set the censor patch folder (e.g. WeeberfallSFW) under Folders… first.")
+        """Sprite window: Regular <-> Censored (the _Cen sprite set)."""
         self.save_cfg_soon(); self.reload_index_only(); self.refresh_preview()
-        self.say("Showing the censored versions where the patch has one." if self.censored.get() else "Showing the uncensored versions.")
+        self.say("Sprite window: Censored. It shows the _Cen sprite where one exists; PNGs you drop now are saved as _Cen frames."
+                 if self.censored.get() else "Sprite window: Regular.")
+
+    def toggle_cen_portrait(self):
+        """Portrait window: Regular <-> Censored (the _Cen portrait set, with its own spots, mouth and tags)."""
+        self.cen_portrait.set(not self.cen_portrait.get())
+        self.save_cfg_soon(); self.reload_index_only(); self.paint_cen_btn(); self.refresh_preview()
+        self._lt_vis = None
+        try: self.lt_show(); self.pf_view_show()
+        except Exception: pass
+        self.say("Portraits: Censored. You see and edit the _Cen portraits (drops are saved as _Cen, spots/mouth/tags go to the "
+                 "censored settings); Up/Down without a _Low_Cen portrait stays Upper, like in game. Click the button again for Regular."
+                 if self.cen_portrait.get() else "Portraits: Regular.")
+
+    PORTRAIT_KEYS = ("PortraitFocus", "MouthOverlay", "PortraitTags")
+
+    def mirror_state(self, r):
+        has = lambda suf: [k for k in self.PORTRAIT_KEYS if r.get(k + suf)]
+        return has(""), has("Cen")
+
+    def mirror_tip(self):
+        r = self.cur()
+        if r is None: return "Mirror: copy portrait settings (spots, mouth, tags) between the Regular and Censored portraits."
+        reg, cen = self.mirror_state(r)
+        way = ("Regular -> Censored" if reg and not cen else "Censored -> Regular" if cen and not reg else
+               f"both have settings: copies the shown version ({'Censored' if self.cen_portrait.get() else 'Regular'}) "
+               "to the other, after a second click" if reg else "nothing to copy yet")
+        return ("Mirror portrait settings (spots/focus, mouth overlay, Down tags) between the Regular and Censored portraits of this "
+                f"NPC (every record with the same Portrait ID). Now: {way}.")
+
+    def mirror_settings(self):
+        r = self.cur()
+        if r is None: return self.say("Pick a record first.")
+        reg, cen = self.mirror_state(r)
+        if not reg and not cen: return self.say("Mirror: neither the Regular nor the Censored portrait has spots, mouth or tags yet.")
+        if reg and cen:
+            src = "Cen" if self.cen_portrait.get() else ""
+            if getattr(self, "_mirror_armed", None) != (id(r), src) or time.time() - getattr(self, "_mirror_t", 0) > 4:
+                self._mirror_armed, self._mirror_t = (id(r), src), time.time()
+                return self.say(f"Both versions have settings. Click Mirror again within 4 s to copy "
+                                f"{'Censored -> Regular' if src else 'Regular -> Censored'} (the shown version wins; "
+                                "switch Regular/Censored to copy the other way).")
+        else:
+            src = "" if reg else "Cen"
+        self._mirror_armed = None
+        dst = "" if src else "Cen"
+        peers = self.mo_peers(r)
+        self.snap(fi=sorted({i for i, _ in peers}))
+        for i, x in peers:
+            for k in self.PORTRAIT_KEYS:
+                v = r.get(k + src)
+                if v: N.set_field(x, k + dst, json.loads(json.dumps(v)))
+                else: x.pop(k + dst, None)
+            self.files[i].dirty = True
+        self.fill_files(); self.fill_records_keep(); self.refresh_preview()
+        self.say(f"Mirrored {'Censored -> Regular' if src else 'Regular -> Censored'} portrait settings to {len(peers)} record(s) "
+                 "with this Portrait ID (not saved yet).")
+
+    def paint_cen_btn(self):
+        b = getattr(self, "cen_btn", None)
+        if b is None: return
+        on = self.cen_portrait.get(); t = "Censored" if on else "Regular"
+        img = btn_face(t, on, 12); b.config(image=img[0], width=img[1], height=img[2]); b._img = img
 
     def index_roots(self):
         """(Censored on: the censor patch first.) Weeberfall mod (only its Textures/Sound, not backups), then StreamingAssets,
         then the packer's Mods folder."""
-        roots = list(self.sfw_roots()) if self.censored.get() else []
+        roots = []
         w = Path(self.weeb_dir.get()) if self.weeb_dir.get() else None
         if w and w.is_dir():
             sub = [w / n for n in ("Textures", "Sound") if (w / n).is_dir()]
@@ -2737,7 +2803,7 @@ class Editor:
     def xml_roots(self):
         """Texture XMLs (scaleX/scaleY) count only from the Weeberfall mod (the censor patch first when Censored is on)
         and loose StreamingAssets - not from other mods in the packer's Mods folder, which may carry same-named copies."""
-        roots = list(self.sfw_roots()) if self.censored.get() else []
+        roots = []
         w = Path(self.weeb_dir.get()) if self.weeb_dir.get() else None
         if w and w.is_dir(): roots.append(w / "Textures" if (w / "Textures").is_dir() else w)
         sa = Path(self.streaming_dir.get()) if self.streaming_dir.get() else None
@@ -2745,18 +2811,12 @@ class Editor:
         return roots
 
     def reload_index_only(self):
-        self.index = D.AssetIndex(self.index_roots()); self.xml_index = D.AssetIndex(self.xml_roots())
+        base = D.AssetIndex(self.index_roots()); self.xml_index = D.AssetIndex(self.xml_roots())
         self._iss_cache = {}
-        sr = self.sfw_roots(); self.sfw_index = D.AssetIndex(sr) if sr else None
-        self.sfw_pbases = {}
-        if self.sfw_index:
-            for stem, ext in self.sfw_index.files:
-                m = re.match(r"^(?:chld00i0\.rci|faces\.cif|tfac00i0\.rci)_(\d+)", stem)
-                if ext == ".png" and m: self.sfw_pbases.setdefault(int(m.group(1)), set()).add(stem.rsplit("-", 1)[0])
-        if sr and self.censored.get():
-            self.unc_index = D.AssetIndex([x for x in self.index_roots() if x not in sr])
-        else:
-            self.unc_index = self.index
+        # Censored = Weeberfall DE's own <stem>_Cen twins (the separate SFW patch is retired): the view shows what the game
+        # loads with Censored on, and drops / edits go to the _Cen names
+        self.unc_index = base; self.sfw_index = None; self.sfw_pbases = {}
+        self.index = D.CensoredIndex(base, sprites=self.censored.get(), portraits=self.cen_portrait.get())
         self.res = D.PortraitResolver(self.index, self.a2)
 
     # ---------- other mods + patches
@@ -4970,7 +5030,8 @@ class Editor:
                      f"{nf} file(s)" + (f" ({unscaled} not scaled: vanilla size unknown, set arena2)" if unscaled else "") + ".")
 
     # ---------- Sync across replacements (in-window panel)
-    SYNC_FIRST = ["NpcTag:Age", "NpcTag:Vampire", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags"]
+    SYNC_FIRST = ["NpcTag:Age", "NpcTag:Vampire", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags",
+                  "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide"]
     SYNC_NEVER = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "NpcTags"}
 
     def sync_fields(self):
@@ -5319,7 +5380,8 @@ class Editor:
         if not isinstance(fp, int) or fp <= 502:
             return self.say("This record's Portrait ID is not a custom one (above 502). Set it (or click Auto) first.")
         old = self.ctx_paths_variant(low, mood)
-        own = [p for p in old if re.search(r"_\d+" + ("_Low" if low else "") + re.escape(mood) + r"-\d+$", Path(p).stem, re.I)]
+        cen = D.CEN if self.cen_portrait.get() else ""     # Censored: only the _Cen set is ever replaced
+        own = [p for p in old if re.search(r"_\d+" + ("_Low" if low else "") + re.escape(mood) + cen + r"-\d+$", Path(p).stem, re.I)]
         state = ("Down" if low else "Up") + " " + {"": "Neutral", "_Hap": "Happy", "_Ang": "Angry"}.get(mood, mood)
         try:
             if len(pngs) == 1 and len(own) > 1:
@@ -5332,7 +5394,7 @@ class Editor:
                 cr = Path(own[0]).parent if own else (next((q for q in tex.iterdir() if q.is_dir() and q.name.lower() == "cifrci"), None) or tex / "CifRci")
                 cr.mkdir(parents=True, exist_ok=True)
                 cif = self.res.determine_cif(fp) or "TFAC00I0.RCI"
-                if self.write_frames(cr, f"{cif}_{fp}{'_Low' if low else ''}{mood}", pngs, f"Portrait {fp} ({state})", confirm=False):
+                if self.write_frames(cr, f"{cif}_{fp}{'_Low' if low else ''}{mood}{cen}", pngs, f"Portrait {fp} ({state})", confirm=False):
                     self.pick_variant(low, mood)
                     if own: self.say(f"Portrait {fp} ({state}): pasted {len(pngs)} frame(s); the old {len(own)} are in the Recycle Bin. It is already on disk; to get it into the game click Build > Save & build (adds it to the .dfmod).")
         except Exception as ex:
@@ -5355,7 +5417,8 @@ class Editor:
         cr.mkdir(parents=True, exist_ok=True)
         cif = self.res.determine_cif(fp) or "TFAC00I0.RCI"
         state = ("Down" if low else "Up") + " " + {"": "Neutral", "_Hap": "Happy", "_Ang": "Angry"}.get(mood, mood)
-        if self.write_frames(cr, f"{cif}_{fp}{'_Low' if low else ''}{mood}", pngs, f"Portrait {fp} ({state})"):
+        cen = D.CEN if self.cen_portrait.get() else ""
+        if self.write_frames(cr, f"{cif}_{fp}{'_Low' if low else ''}{mood}{cen}", pngs, f"{'Censored portrait' if cen else 'Portrait'} {fp} ({state})"):
             self.pick_variant(low, mood)
 
     def drop_sprite(self, pngs):
@@ -5365,7 +5428,8 @@ class Editor:
         if not isinstance(ra, int) or not isinstance(rr, int) or ra < 0 or rr < 0:
             return messagebox.showinfo("Drop", "Set Replace archive and Replace record first.")
         tex = self.weeb_textures()
-        if tex: self.write_frames(tex, f"{ra:03d}_{rr}", pngs, f"Sprite {ra}_{rr}")
+        cen = D.CEN if self.censored.get() else ""
+        if tex: self.write_frames(tex, f"{ra:03d}_{rr}{cen}", pngs, f"{'Censored sprite' if cen else 'Sprite'} {ra}_{rr}")
 
     # ---------- double-click a sprite/portrait: open the shown frame in the default image editor, reload when saved
     def bind_edit(self):
@@ -5890,7 +5954,7 @@ class Editor:
     def pf_get(self, r, part):
         tmp = getattr(self, "_pf_tmp", {}).get(part)
         if tmp: return tmp
-        d = (r.get("PortraitFocus") or {}) if isinstance(r.get("PortraitFocus"), dict) else {}
+        d = (r.get(self.K_PF) or {}) if isinstance(r.get(self.K_PF), dict) else {}
         v = d.get(part)
         num = lambda q: isinstance(q, (int, float)) and not isinstance(q, bool)
         if isinstance(v, dict) and all(num(v.get(k)) for k in ("X", "Y", "Size")): return v["X"], v["Y"], v["Size"]
@@ -5932,7 +5996,7 @@ class Editor:
         col = dict((p, c) for p, c, _ in self.PF_PARTS)[part]
         X, Y, S = self.pf_get(r, part)
         side = max(8, int(S * H)); px, py = x0 + X * W, y0 + Y * H
-        key = (fp, part, side, self.mood.get(), self.censored.get())
+        key = (fp, part, side, self.mood.get(), self.censored.get(), self.cen_portrait.get())
         if key != getattr(self, "_pf_key", None):
             self._pf_key = key; im = None
             if isinstance(fp, int):
@@ -6015,14 +6079,14 @@ class Editor:
                 new[p]["SlideIn"] = True
                 if dl > 0: new[p]["SlideDelay"] = dl
         self._pf_tmp = {}
-        if r.get("PortraitFocus") == new: return
+        if r.get(self.K_PF) == new: return
         sig = (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord"), r.get("FlatPortrait"))
         hits = [(i, x) for i, f in enumerate(self.files) if getattr(f, "source", None) in (None, "Patch") for x in f.records
                 if (x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord"), x.get("FlatPortrait")) == sig]
         if not any(x is r for _, x in hits): hits.append((self.fi, r))
         fis = sorted({i for i, _ in hits}); self.snap(tag=tag, fi=fis)
         for i, x in hits:
-            N.set_field(x, "PortraitFocus", json.loads(json.dumps(new))); self.files[i].dirty = True
+            N.set_field(x, self.K_PF, json.loads(json.dumps(new))); self.files[i].dirty = True
         self.fill_files(); others = len(hits) - 1
         try:
             extra = {k: v for k, v in r.items() if k not in SPEC_KEYS}
