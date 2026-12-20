@@ -1098,7 +1098,8 @@ class Editor:
             b_ = btn(lt, "Clothing?", lambda k_=k_: self.lt_cloth_cycle(k_)); b_.grid(row=1, column=c_, sticky="w", padx=(0, 6))
             self.lt_btns[k_] = b_
             Tip(b_, lambda e, k_=k_: f"Clothing of the {k_.lower()} in this Down expression: Clothing? (not set) / Clothed / "
-                                     "Exposed (clothed but revealing) / Not clothed / Covering (not clothed, covered with the arms). "
+                                     "Skimpy (a provocative outfit that shows a little by design) / Exposed (clothed but deliberately exposing) / "
+                                     "Not clothed / Covering (not clothed, covered with the arms). "
                                      "Click to cycle; setting one also ticks the part.")
         Tip(lt, lambda e: f"{self.LT_MOODS.get(self.mood.get(), 'Neutral')} Down portrait tags, per expression (the Neutral/Happy/Angry "
                           "picked above): which body parts the portrait shows, each with its own clothing state. For custom "
@@ -1363,7 +1364,7 @@ class Editor:
             self._pf_side_row.grid_remove()
 
     LT_SHOW = ("Breasts", "Butt", "Crotch")
-    LT_CLOTH = ("", "Clothed", "Exposed", "Not clothed", "Covering")
+    LT_CLOTH = ("", "Clothed", "Skimpy", "Exposed", "Not clothed", "Covering")
     LT_MOODS = {"": "Neutral", "_Hap": "Happy", "_Ang": "Angry"}
 
     def lt_get(self, r):
