@@ -92,7 +92,7 @@ Second tab of the same exe. Edits NPC Flat Replacer JSON (`Weeberfall-NPCFR-json
 [game-link/](game-link/README.md): press the pick key (Numpad 0, settable) on an NPC in game to open its record here, and see record and image edits
 in game live, without restarting.
 
-The header holds Connect, the port and Close. Below it, one page at a time (like the portrait pages): **Find** (open the
+The "Game link" button at the bottom of the record column opens and closes it (lit while open); Connect and the port sit beside it. Below it, one page at a time (like the portrait pages): **Find** (open the
 looked-at NPC, pick key, follow aim, candidate records), **Live** (live records/images, send now, replace NPCs again),
 **Spawn**, **Place**, **Travel** and **Clean** (remove looked-at / spawned NPCs, hide and unhide the room's NPCs, forget
 sent edits). The status line and log stay under every page; the last page is remembered.

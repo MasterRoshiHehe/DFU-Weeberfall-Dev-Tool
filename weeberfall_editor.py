@@ -3491,13 +3491,14 @@ class Editor:
         for v in (self.gl_conn, self.gl_follow, self.gl_rec, self.gl_img, self.gl_port): v.trace_add("write", keep)
         self.gl_conn.trace_add("write", lambda *a: self.gl_connect())
 
-        hd = tk.Frame(P, bg=PANEL); hd.pack(fill="x")
-        hl = olab(hd, "Game link", size=16); hl.pack(side="left")
-        Tip(hl, lambda e: "Needs the Weeberfall Dev Tool Link mod in the game. Works only on this PC (127.0.0.1); nothing in the "
-                          "game or on disk is changed for good: restart the game to undo everything.")
-        btn(hd, "Close", lambda: self.toggle_game(False)).pack(side="right")
+        hd = tk.Frame(P, bg=PANEL); hd.pack(side="bottom", fill="x", pady=(4, 0))   # bottom: the toggle stays where the closed button was
+        # same button, same spot as the closed bar's "Game link" (lit while open): it opens and closes the panel
+        hl = btn(hd, "Game link", lambda: self.toggle_game(False), accent=True); hl.pack(side="left")
+        Tip(hl, lambda e: "Close the Game link panel (click again at the same spot to open it). Needs the Weeberfall Dev Tool Link "
+                          "mod in the game. Works only on this PC (127.0.0.1); nothing in the game or on disk is changed for good: "
+                          "restart the game to undo everything.")
         e = tk.Entry(hd, textvariable=self.gl_port, width=6, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
-        e.pack(side="right", ipady=1, padx=(0, 6)); e.bind("<Return>", lambda ev: self.gl_connect(restart=True))
+        e.pack(side="right", ipady=1); e.bind("<Return>", lambda ev: self.gl_connect(restart=True))
         Tip(e, lambda ev: "Port: must match the mod's setting Link > Port (default 47630). Enter reconnects.")
         c = OCheck(hd, "Connect", self.gl_conn); c.pack(side="right", padx=(0, 6))
         Tip(c, lambda e: "Keeps trying to connect while the game is not running, so you can leave it on")
