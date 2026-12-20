@@ -1789,8 +1789,11 @@ class Editor:
         Tip(self.br_all_btn, lambda e: "Show every replacer in the view, not only the ones for the NPC picked on the left")
         hr = tk.Frame(RF, bg=PANEL); hr.pack(fill="x")
         olab(hr, "Record", size=16).pack(side="left")
-        sg = btn(hr, "Game link", self.toggle_game); sg.pack(side="right")
-        sy = btn(hr, "Sync", self.sync_panel); sy.pack(side="right", padx=(0, 4))
+        # Game link opens at the bottom of this column, so its button sits there too (away from Sync / Live sync)
+        self.gbar = gb = tk.Frame(outer, bg=PANEL)
+        first = outer.pack_slaves(); gb.pack(side="bottom", fill="x", pady=(6, 0), **({"before": first[0]} if first else {}))
+        sg = btn(gb, "Game link", self.toggle_game); sg.pack(side="left")
+        sy = btn(hr, "Sync", self.sync_panel); sy.pack(side="right")
         self.live_on = tk.BooleanVar(value=False)
         lc = OCheck(hr, "Live sync", self.live_on, command=lambda: self.say(
             "Live sync on: every edit you make now also goes to all other records of this replacement NPC (same sprite + portrait), "
@@ -3774,10 +3777,9 @@ class Editor:
         on = (not self.game_on) if on is None else on
         if on == self.game_on: return
         if on:      # docked at the bottom of the right column, under the record form (which keeps the rest)
-            first = self.gpanel.master.pack_slaves()
-            self.gpanel.pack(side="bottom", fill="x", pady=(6, 0), **({"before": first[0]} if first else {}))
+            self.gpanel.pack(side="bottom", fill="x", pady=(6, 0), before=self.gbar); self.gbar.pack_forget()
         else:
-            self.gpanel.pack_forget()
+            self.gbar.pack(side="bottom", fill="x", pady=(6, 0), before=self.gpanel); self.gpanel.pack_forget()
         self.game_on = on; self.repaint()
 
     def gl_log(self, text, err=False):
