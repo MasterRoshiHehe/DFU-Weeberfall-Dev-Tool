@@ -77,7 +77,7 @@ TAG_GROUPS = [
 
 # Creature races (research/race-tag-spec.md, user 2026-12-20): NpcTags "Race:<Key>" for creatures/daedra/monsters whose
 # name bank gives the wrong race; Conversation Mode shows and uses it instead. Fixed list: Conversation Mode's Web.txt
-# [List:CreatureRaces] when the editor can find one (rows "Key|Display name", optionally after "... ="), else this copy.
+# [List:CreatureRaces] when the editor can find one (rows "True = Key|Display name", up to a blank line), else this copy.
 CREATURE_RACES = [("FlameAtronach", "Flame Atronach"), ("FrostAtronach", "Frost Atronach"), ("StormAtronach", "Storm Atronach"),
                   ("DaedraSeductress", "Daedra Seductress"), ("Dremora", "Dremora"), ("Spriggan", "Spriggan"),
                   ("Centaur", "Centaur"), ("Giant", "Giant"), ("Ghost", "Ghost"), ("Goblin", "Goblin"), ("Harpy", "Harpy"),
@@ -91,6 +91,7 @@ def read_creature_races(text):
     for line in text.splitlines():
         t = line.strip()
         if t.startswith("["): on = t.lower() == "[list:creatureraces]"; continue
+        if on and not t and out: on = False; continue          # the table ends at a blank line (CM's Web.txt rule)
         if not on or not t or t.startswith(("#", "//", ";")): continue
         if "=" in t: t = t.split("=", 1)[1].strip()
         key, _, show = t.partition("|")
@@ -119,16 +120,16 @@ def _load_creature_races():
 
 
 _load_creature_races()
-TAG_GROUPS.append(("Race", ["Race:" + k for k, _ in CREATURE_RACES],
+TAG_GROUPS.append(("Creature race", ["Race:" + k for k, _ in CREATURE_RACES],
                    "Creature race, only for creatures/daedra/monsters whose name bank gives the wrong race (e.g. a Flame "
                    "Atronach on the Imperial bank). Conversation Mode shows and uses it instead of the name bank's race. "
                    "- = the name bank's race. List: " + CREATURE_RACES_FROM + " (Conversation Mode's Web.txt [List:CreatureRaces])."))
 # Shown in the picker next to the stored word (the JSON keeps the plain word). Ages: human-equivalent years
 # (research/age-tag-spec.md: user 2026-12-19: Young 18-25, Adult 26-39, Mature 40-59, Elderly 60+; Conversation Mode scales by race lifespan).
 TAG_DISPLAY = {"Age": {"Young": "Young (18-25)", "Adult": "Adult (26-39)", "Mature": "Mature (40-59)", "Elderly": "Elderly (60+)"},
-               "Race": {"Race:" + k: v for k, v in CREATURE_RACES}}
+               "Creature race": {"Race:" + k: v for k, v in CREATURE_RACES}}
 # Groups that follow the NPC: set on one record, copied to every record of the same replacement NPC in every file.
-TAG_FOLLOWS_NPC = ("Age", "Vampire", "Race")
+TAG_FOLLOWS_NPC = ("Age", "Vampire", "Creature race")
 
 
 def tag_show(group, word):
