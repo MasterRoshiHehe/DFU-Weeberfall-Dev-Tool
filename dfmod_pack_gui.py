@@ -54,6 +54,18 @@ def dfmod_pack_name(j):
     except Exception: return "*"
 
 
+def ensure_harmony_dependency(json_path):
+    """A mod that carries a Harmony-patching script (Weeberfall DE's WeeberfallCensor.dll.bytes) lists Daggerfall.Harmony
+    as an optional dependency, exactly like Conversation Mode. -> message when the manifest was changed, else ''."""
+    json_path = Path(json_path); mod = json_path.parent
+    if not any(mod.rglob("WeeberfallCensor.dll.bytes")): return ""
+    info = json.loads(json_path.read_text(encoding="utf-8-sig")); deps = info.get("Dependencies") or []
+    if any(str(d.get("Name", "")).lower() == "daggerfall.harmony" for d in deps if isinstance(d, dict)): return ""
+    deps.append({"Name": "daggerfall.harmony", "IsOptional": True, "IsPeer": False}); info["Dependencies"] = deps
+    json_path.write_text(json.dumps(info, indent=4, ensure_ascii=False), encoding="utf-8")
+    return "added the optional Daggerfall.Harmony dependency (for WeeberfallCensor)"
+
+
 class QueueWriter:
     def __init__(self, q): self.q = q
     def write(self, s):
@@ -558,6 +570,8 @@ class App(tk.Tk):
         targets = [k for k, v in self.tw.items() if v.get()] or ["win"]
         for j in jsons:
             try:
+                dep = ensure_harmony_dependency(j)
+                if dep: self.say(f"{j.name}: {dep}\n")
                 add, rem = dfmod_pack.sync_manifest(j)
                 self.say(f"{j.name}: manifest +{len(add)} new file(s), -{len(rem)} missing" + (f" (e.g. {Path(add[0]).name})" if add else "") + "\n")
             except SystemExit as e: self.say(f"{j.name}: {e}\n")

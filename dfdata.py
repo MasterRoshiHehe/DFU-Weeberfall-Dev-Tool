@@ -599,7 +599,8 @@ class CensoredIndex:
     """AssetIndex view that shows what Weeberfall DE loads with Censored on (sprites and/or portraits):
     <stem>_Cen-0 exists -> only the _Cen chain (frame N missing = chain ends, never the uncensored frame);
     no _Cen-0 -> the normal file. _Low portraits: only <stem>_Low.._Cen counts; without it the Lower part is missing,
-    so the portrait stays Upper. Sounds are shared."""
+    so the portrait stays Upper. Other portrait variants (_Ang, _Hap, _Win, _Grt ...) without their own _Cen are missing
+    when the base portrait <cif>_<id>_Cen exists (rule agreed with Weeberfall DE's WeeberfallCensor script). Sounds are shared."""
 
     def __init__(self, base, sprites=False, portraits=False):
         self.base, self.sprites, self.portraits = base, sprites, portraits
@@ -616,8 +617,10 @@ class CensoredIndex:
             return self.base.get(name, ext)
         if self.base.get(f"{stem}{CEN}-0"):
             return self.base.get(f"{stem}{CEN}-{frame}", ext)
-        if is_portrait_name(stem) and "_low" in stem.lower():
-            return None
+        if is_portrait_name(stem):
+            if "_low" in stem.lower(): return None                  # _Low is strict: no _Low_Cen = no Lower
+            m = re.match(r"^(.+?\.(?:rci|cif)_\d+)(.+)$", stem, re.I)
+            if m and self.base.get(f"{m.group(1)}{CEN}-0"): return None   # censored NPC: no uncensored mood/reaction frames
         return self.base.get(name, ext)
 
     def frames(self, name):

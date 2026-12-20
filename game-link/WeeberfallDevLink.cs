@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.7.1";
+        public const string Version = "1.7.2";
         static Mod mod;
         public static DevLink Instance;
 
@@ -230,6 +230,7 @@ namespace WeeberfallDevLink
                     if (Npcfr.Find())
                     {
                         string rep = Npcfr.Rebuild();
+                        if (rep != null) rep += CensorBridge.ReapplyHidden();
                         if (rep != null) StartCoroutine(Refresh("Forgot the live changes. " + rep));
                     }
                     else SendLog("Forgot the live changes.");
@@ -390,6 +391,7 @@ namespace WeeberfallDevLink
                     if (kv.Value.IsString) Npcfr.Overlay[kv.Key] = kv.Value.AsString;
             string report = Npcfr.Rebuild();
             if (report == null) { SendLog("Could not rebuild NPC Flat Replacer's records: " + Npcfr.Why); return; }
+            report += CensorBridge.ReapplyHidden();
             report += DpBridge.FeedRecords(Npcfr.Overlay.Values);
             report += CmBridge.Reload();
             if (!Npcfr.LastChangedNpcfr)
@@ -1683,6 +1685,33 @@ namespace WeeberfallDevLink
     // Conversation Mode reads PortraitFocus, PortraitTags, NpcTags and MouthOverlay from the NPCFR JSONs once
     // (ConversationModeMain.LoadFocusRecords). This repeats that load with the tool's file versions laid over the loose
     // files (same order: loose files, then mod files), so those keys go live too. Reflection only; CM is not changed.
+    // Weeberfall DE's WeeberfallCensor script hides CensoredHide / 69169 records while Censored is on; a rebuilt record list
+    // would bring them back, so it is asked to hide them again (public static WeeberfallCensor.Censor.ReapplyHidden()).
+    static class CensorBridge
+    {
+        public static string ReapplyHidden()
+        {
+            try
+            {
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Type t = null;
+                    try { t = asm.GetType("WeeberfallCensor.Censor", false); } catch { }
+                    if (t == null) continue;
+                    var on = t.GetProperty("On", BindingFlags.Static | BindingFlags.Public);
+                    var onf = t.GetField("On", BindingFlags.Static | BindingFlags.Public);
+                    object v = on != null ? on.GetValue(null, null) : onf != null ? onf.GetValue(null) : null;
+                    var m = t.GetMethod("ReapplyHidden", BindingFlags.Static | BindingFlags.Public);
+                    if (m == null) return "";
+                    m.Invoke(null, null);
+                    return (v is bool && (bool)v) ? " Censored is on: hidden records hidden again." : "";
+                }
+            }
+            catch (Exception e) { return " (WeeberfallCensor.ReapplyHidden failed: " + e.Message + ")"; }
+            return "";
+        }
+    }
+
     static class CmBridge
     {
         const BindingFlags I = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
