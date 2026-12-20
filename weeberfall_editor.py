@@ -4533,10 +4533,33 @@ class Editor:
 
     FLAGS = ("Any record", "Has lower portrait", "No lower portrait", "Has portrait spots", "No portrait spots",
              "Has Down tags", "Lower portrait, no tags", "Has mouth overlay", "No mouth overlay", "Mouth differs per portrait", "Missing portrait files", "Missing sprite files", "Unsaved file",
-             "Khajiit: Ohmes", "Khajiit: Cathay / no form", "Khajiit name bank, no form")
+             "Khajiit: Ohmes", "Khajiit: Cathay / no form", "Khajiit name bank, no form",
+             "Has censored version", "No censored version", "Hidden when censored")
+
+    def cen_have(self):
+        """(sprite keys {(archive, record)}, portrait ids {id}) that have any _Cen file; cached per file index."""
+        ix = getattr(self, "unc_index", None)
+        if ix is None: return set(), set()
+        c = getattr(self, "_cen_have", None)
+        if c and c[0] is ix and c[1] == len(ix.files): return c[2], c[3]
+        spr, por = set(), set()
+        for stem, ext in ix.files:
+            if ext != ".png" or "_cen-" not in stem: continue
+            m = re.match(r"^(\d+)_(\d+)_cen-\d+$", stem)
+            if m: spr.add((int(m.group(1)), int(m.group(2)))); continue
+            m = re.match(r"^[a-z0-9]+\.(?:rci|cif)_(\d+)", stem)
+            if m: por.add(int(m.group(1)))
+        self._cen_have = (ix, len(ix.files), spr, por)
+        return spr, por
+
+    def has_cen(self, r):
+        spr, por = self.cen_have()
+        return (r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")) in spr or r.get("FlatPortrait") in por
 
     def flag_match(self, r, flag, fi=None):
         if flag == self.FLAGS[0]: return True
+        if flag in ("Has censored version", "No censored version"): return self.has_cen(r) == (flag == "Has censored version")
+        if flag == "Hidden when censored": return bool(r.get("CensoredHide"))
         fp = r.get("FlatPortrait")
         if flag in ("Has lower portrait", "No lower portrait"):
             return self.has_low(fp) == (flag == "Has lower portrait")
