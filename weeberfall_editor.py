@@ -73,11 +73,62 @@ TAG_GROUPS = [
      "Vampire = this NPC is secretly a vampire. Hidden in game (never shown in the NPC info). Conversation Mode: clues, "
      "day/night behaviour and the reveal path. - = not a vampire."),
 ]
+
+
+# Creature races (research/race-tag-spec.md, user 2026-12-20): NpcTags "Race:<Key>" for creatures/daedra/monsters whose
+# name bank gives the wrong race; Conversation Mode shows and uses it instead. Fixed list: Conversation Mode's Web.txt
+# [List:CreatureRaces] when the editor can find one (rows "Key|Display name", optionally after "... ="), else this copy.
+CREATURE_RACES = [("FlameAtronach", "Flame Atronach"), ("FrostAtronach", "Frost Atronach"), ("StormAtronach", "Storm Atronach"),
+                  ("DaedraSeductress", "Daedra Seductress"), ("Dremora", "Dremora"), ("Spriggan", "Spriggan"),
+                  ("Centaur", "Centaur"), ("Giant", "Giant"), ("Ghost", "Ghost"), ("Goblin", "Goblin"), ("Harpy", "Harpy"),
+                  ("Nymph", "Nymph"), ("Lamia", "Lamia")]
+CREATURE_RACES_FROM = "built-in list"
+
+
+def read_creature_races(text):
+    """[List:CreatureRaces] rows of a Web.txt -> [(Key, Display name)] (empty when the table isn't there)."""
+    out, on = [], False
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("["): on = t.lower() == "[list:creatureraces]"; continue
+        if not on or not t or t.startswith(("#", "//", ";")): continue
+        if "=" in t: t = t.split("=", 1)[1].strip()
+        key, _, show = t.partition("|")
+        key = "".join(key.strip().split())
+        if key.lower().startswith("race:"): key = key[5:]
+        show = show.strip() or key
+        if key and all(k.lower() != key.lower() for k, _ in out): out.append((key, show))
+    return out
+
+
+def _load_creature_races():
+    global CREATURE_RACES, CREATURE_RACES_FROM
+    cands = []
+    try:
+        cfg = json.loads((Path(os.environ.get("APPDATA", "")) / "DfmodPacker" / "settings.json").read_text(encoding="utf-8-sig"))
+        if cfg.get("cm_web"): cands.append(Path(cfg["cm_web"]))
+        if cfg.get("streaming"): cands.append(Path(cfg["streaming"]) / "Web.txt")      # CM's loose override
+    except Exception: pass
+    cands.append(Path(r"F:\Moddings\DFU\OblivionConversation\ConversationMode-InWorld\Web.txt"))   # CM source on the dev PC
+    for p in cands:
+        try:
+            if p.is_file():
+                rows = read_creature_races(p.read_text(encoding="utf-8-sig", errors="replace"))
+                if rows: CREATURE_RACES, CREATURE_RACES_FROM = rows, str(p); return
+        except Exception: pass
+
+
+_load_creature_races()
+TAG_GROUPS.append(("Race", ["Race:" + k for k, _ in CREATURE_RACES],
+                   "Creature race, only for creatures/daedra/monsters whose name bank gives the wrong race (e.g. a Flame "
+                   "Atronach on the Imperial bank). Conversation Mode shows and uses it instead of the name bank's race. "
+                   "- = the name bank's race. List: " + CREATURE_RACES_FROM + " (Conversation Mode's Web.txt [List:CreatureRaces])."))
 # Shown in the picker next to the stored word (the JSON keeps the plain word). Ages: human-equivalent years
 # (research/age-tag-spec.md: user 2026-12-19: Young 18-25, Adult 26-39, Mature 40-59, Elderly 60+; Conversation Mode scales by race lifespan).
-TAG_DISPLAY = {"Age": {"Young": "Young (18-25)", "Adult": "Adult (26-39)", "Mature": "Mature (40-59)", "Elderly": "Elderly (60+)"}}
+TAG_DISPLAY = {"Age": {"Young": "Young (18-25)", "Adult": "Adult (26-39)", "Mature": "Mature (40-59)", "Elderly": "Elderly (60+)"},
+               "Race": {"Race:" + k: v for k, v in CREATURE_RACES}}
 # Groups that follow the NPC: set on one record, copied to every record of the same replacement NPC in every file.
-TAG_FOLLOWS_NPC = ("Age", "Vampire")
+TAG_FOLLOWS_NPC = ("Age", "Vampire", "Race")
 
 
 def tag_show(group, word):
@@ -85,7 +136,12 @@ def tag_show(group, word):
 
 
 def tag_word(text):
-    return (text or "").split(" (", 1)[0].strip()
+    """Picker text -> the word stored in NpcTags (display names map back, e.g. "Daedra Seductress" -> Race:DaedraSeductress)."""
+    t = (text or "").strip()
+    for d in TAG_DISPLAY.values():
+        for word, shown in d.items():
+            if shown == t: return word
+    return t.split(" (", 1)[0].strip()
 # Groups that only make sense for some records: the picker row is hidden unless this test passes (or a tag is already set).
 TAG_GROUP_SHOW = {"Khajiit form": lambda r: r.get("NameBank") == 6}
 for _g, _vals, _tip in TAG_GROUPS:
@@ -154,7 +210,15 @@ proc ttk::combobox::PlacePopdown {cb popdown} {
     } else {
         set Y [expr {$y + $h}]
     }
-    wm geometry $popdown ${w}x${H}+${x}+${Y}
+    # as wide as the longest entry (never narrower than the box), kept on screen
+    set W $w
+    catch {
+        set lf [$popdown.f.l cget -font]
+        foreach v [$cb cget -values] { set W [expr {max($W, [font measure $lf $v] + 28)}] }
+    }
+    set W [expr {min($W, [winfo screenwidth $popdown])}]
+    if {$x + $W > [winfo screenwidth $popdown]} { set x [expr {[winfo screenwidth $popdown] - $W}] }
+    wm geometry $popdown ${W}x${H}+${x}+${Y}
 }
 """)
 
