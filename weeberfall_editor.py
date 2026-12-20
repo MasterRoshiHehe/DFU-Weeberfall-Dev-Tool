@@ -856,7 +856,7 @@ class Editor:
         be = btn(row2, "Export", self.export_zip); be.pack(side="left", padx=(3, 0))
         Tip(bi, lambda e: "Import a folder of PNGs as new records"); Tip(be, lambda e: "Export a zip: FlatReplacements + .dfmod + portrait sounds")
         sb2 = btn(row2, "Build", self.toggle_build, accent=True); sb2.pack(side="right", padx=(3, 0))
-        Tip(sb2, lambda e: "Open the Build panel on the right: pick every output folder (.dfmod, JSONs, sounds) and build")
+        Tip(sb2, lambda e: "Open or close the Build panel on the right: pick every output folder (.dfmod, JSONs, sounds) and build")
         self.build_sfw = tk.BooleanVar(value=False)   # never remembered: the censor patch is opt-in per session
         self.save_btn = btn(row2, "Save", self.save_file, accent=True); self.save_btn.pack(side="right")
         Tip(self.save_btn, lambda e: f"Save this file (Ctrl+S). Ctrl+Shift+S saves all changed files ({len(self.dirty_files())} now).")
@@ -3476,14 +3476,18 @@ class Editor:
         self.b_snd = tk.BooleanVar(value=cfg.get("b_snd", True))
         self.b_split = tk.BooleanVar(value=cfg.get("b_split", False))
         self.b_sub = tk.BooleanVar(value=cfg.get("b_sub", True))
+        self.b_rel = tk.BooleanVar(value=cfg.get("b_rel", False))
+        self.rel_out = tk.StringVar(value=cfg.get("rel_out", ""))
         self.json_out = tk.StringVar(value=cfg.get("json_out", ""))
         self.sound_out = tk.StringVar(value=cfg.get("sound_out", ""))
         def keep(*a):
             cfg.update(b_split=self.b_split.get(), b_sub=self.b_sub.get(), b_dfmod=self.b_dfmod.get(), b_json=self.b_json.get(), b_snd=self.b_snd.get(),
+                       b_rel=self.b_rel.get(), rel_out=self.rel_out.get(),
                        json_out=self.json_out.get(), sound_out=self.sound_out.get(), out=self.app.out.get(),
                        targets=[k for k, v in self.app.tw.items() if v.get()] or ["win"])
             self.save_cfg_soon()
-        for v in (self.b_split, self.b_sub, self.b_dfmod, self.b_json, self.b_snd, self.json_out, self.sound_out, self.app.out, *self.app.tw.values()):
+        for v in (self.b_split, self.b_sub, self.b_dfmod, self.b_json, self.b_snd, self.b_rel, self.rel_out, self.json_out, self.sound_out,
+                  self.app.out, *self.app.tw.values()):
             v.trace_add("write", keep)
 
         def folder(parent_, text, var, tip, on_pick=None):
@@ -3521,6 +3525,13 @@ class Editor:
         Tip(sp, lambda e: "Build '<mod> Sprites.dfmod' (everything except CifRci) and '<mod> Portraits.dfmod' (CifRci), each "
                           "with its own title + GUID. Needed when the textures pass Unity 2019's 4 GB per-.dfmod limit. "
                           "Players install both.")
+        rl = OCheck(P, "Release builds (Windows + macOS + Linux)", self.b_rel); rl.pack(anchor="w", pady=(10, 0))
+        Tip(rl, lambda e: "Also writes all three platforms into the release folder below (StandaloneWindows / StandaloneOSX / "
+                          "StandaloneLinux64 subfolders, split as set above), next to your normal build. Each platform costs only "
+                          "a few extra seconds. The folder is kept out of git (each .dfmod is far over GitHub's 100 MB file limit).")
+        folder(P, "Release folder", self.rel_out,
+               lambda: "Where the release builds go. Empty = " + str(self.rel_dest() or "Builds~ in the Weeberfall mod folder")
+                       + " (Unity skips folders ending in ~)")
         cs = OCheck(P, "Also build the censor patch", self.build_sfw); cs.pack(anchor="w", pady=(4, 0))
         Tip(cs, lambda e: "Off by default every time the app starts")
         OCheck(P, "Copy NPCFR JSONs", self.b_json).pack(anchor="w", pady=(10, 0))
@@ -3533,7 +3544,6 @@ class Editor:
         r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(14, 0))
         bb = btn(r, "Save & build", lambda: self.app.save_and_build(), accent=True); bb.pack(side="left")
         Tip(bb, lambda e: "Save all changed files, update the .dfmod.json file list (new/removed files), build what is ticked")
-        btn(r, "Close", lambda: self.toggle_build(False)).pack(side="right")
         self.bstatus = olab(P, "", fg=DIM, wraplength=300, justify="left"); self.bstatus.pack(anchor="w", fill="x", pady=(8, 0))
         st = ttk.Style(P)
         st.configure("Build.Horizontal.TProgressbar", background="#b02020", troughcolor=BG, bordercolor="#000000",
@@ -3572,6 +3582,21 @@ class Editor:
     def json_dest(self):
         if self.json_out.get().strip(): return Path(self.json_out.get().strip())
         return Path(self.streaming_dir.get()) / "FlatReplacements" if self.streaming_dir.get() else None
+
+    def git_root(self, d):
+        """The git checkout a folder belongs to (the folder holding .git), or None."""
+        try: p = Path(d).resolve()
+        except Exception: return None
+        for q in (p, *p.parents):
+            if (q / ".git").exists(): return q
+        return None
+
+    def rel_dest(self):
+        """Release builds folder: as set, else Builds~ in the Weeberfall git checkout (else in the mod folder)."""
+        if self.rel_out.get().strip(): return Path(self.rel_out.get().strip())
+        w = self.weeb_dir.get().strip()
+        if not w: return None
+        return (self.git_root(w) or Path(w)) / "Builds~"
 
     def sound_dest(self):
         if self.sound_out.get().strip(): return Path(self.sound_out.get().strip())

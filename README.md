@@ -138,6 +138,8 @@ The **Build** button under the file list swaps the right menu for the Build pane
 - **NPCFR JSONs**: copied to the JSON folder (empty = StreamingAssets/FlatReplacements). NPCFR only reads loose JSONs, never from a .dfmod.
 - **Sounds**: the mod's Sound/PortraitSounds and Sound/SpriteSounds WAV/JSON files go into those subfolders of the sound folder (empty = StreamingAssets/Sound).
 
+- **Release builds (Windows + macOS + Linux)** (remembered, off by default): next to the normal build, also writes all three platforms into the **Release folder** (`StandaloneWindows` / `StandaloneOSX` / `StandaloneLinux64`, split as set). Empty folder = `Builds~` in the Weeberfall mod's git checkout (Unity skips folders ending in `~`). The folder is added to that checkout's local `.git/info/exclude`, because each .dfmod is far over GitHub's 100 MB file limit and can't be pushed in a commit. The textures are converted once; each extra platform is only rewritten.
+
 Untick **Platform subfolders** to have the Windows .dfmod written straight into the **.dfmod folder** (e.g. your game's `StreamingAssets\Mods` while testing), replacing the old one. **Save & build** saves all changed files, adds new / drops missing files in the `.dfmod.json` file list, builds, then copies (only changed files).
 
 ### Right-click menus

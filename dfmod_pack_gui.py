@@ -1,5 +1,5 @@
 # dfmod_pack_gui.py - window for dfmod_pack (build .dfmod files without Unity). Built into DfmodPacker.exe.
-import json, os, queue, sys, tempfile, threading, time, traceback
+import json, os, queue, shutil, sys, tempfile, threading, time, traceback
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -64,6 +64,23 @@ def ensure_harmony_dependency(json_path):
     deps.append({"Name": "daggerfall.harmony", "IsOptional": True, "IsPeer": False}); info["Dependencies"] = deps
     json_path.write_text(json.dumps(info, indent=4, ensure_ascii=False), encoding="utf-8")
     return "added the optional Daggerfall.Harmony dependency (for WeeberfallCensor)"
+
+
+def keep_out_of_git(folder, git_root):
+    """Release .dfmods are far over GitHub's 100 MB file limit: list their folder in the checkout's local
+    .git/info/exclude (never committed, the repo's own .gitignore stays untouched). -> log line or ''."""
+    if not git_root: return ""
+    try: rel = Path(folder).resolve().relative_to(Path(git_root).resolve()).as_posix()
+    except ValueError: return ""
+    line = "/" + rel.rstrip("/") + "/"
+    ex = Path(git_root) / ".git" / "info" / "exclude"
+    try:
+        have = ex.read_text(encoding="utf-8", errors="replace").splitlines() if ex.exists() else []
+        if line in have: return ""
+        ex.parent.mkdir(parents=True, exist_ok=True)
+        with open(ex, "a", encoding="utf-8") as f: f.write(("\n" if have and have[-1] else "") + line + "\n")
+        return f"Release folder {line} kept out of git (.git/info/exclude).\n"
+    except Exception as e: return f"Could not add the release folder to .git/info/exclude: {e}\n"
 
 
 class QueueWriter:
@@ -552,7 +569,7 @@ class App(tk.Tk):
         if not targets: return messagebox.showinfo(APP, "Tick at least one platform.")
         self.cfg.update(mods=self.mods.get(), out=self.out.get(), targets=targets); save_cfg(self.cfg)
         self.busy = True; self.btn.config(state="disabled")
-        self._split = False; threading.Thread(target=self.worker, args=(sel, targets), daemon=True).start()
+        self._split = False; self._rel = None; threading.Thread(target=self.worker, args=(sel, targets), daemon=True).start()
 
     def save_and_build(self):
         """Weeberfall Editor Build panel: save every changed JSON, then (as ticked) sync the .dfmod.json file lists and build
@@ -568,6 +585,11 @@ class App(tk.Tk):
             if d and Path(d).is_dir(): jsons += sorted(Path(d).glob("*.dfmod.json"))
         if not jsons: return ed.build_say("Set the Weeberfall mod folder (the one with its .dfmod.json) first.")
         targets = [k for k, v in self.tw.items() if v.get()] or ["win"]
+        self._rel = None
+        if ed.b_rel.get():
+            rel = ed.rel_dest()
+            if not rel: return ed.build_say("Release builds: set the Weeberfall mod folder or a Release folder first.")
+            self._rel = rel; self.say(keep_out_of_git(rel, ed.git_root(rel)))
         for j in jsons:
             try:
                 dep = ensure_harmony_dependency(j)
@@ -627,19 +649,27 @@ class App(tk.Tk):
                     ji = jsons.index(j)
                     def prog(i, n, text, ji=ji, name=j.name.split(".")[0]):
                         self._prog = ((ji + (i / n if n else 1) * 0.9) / len(jsons), f"{name}: {text}")
-                    flat = getattr(self, "_flat", False); final = self.out_dir_for(j)
-                    dest = Path(tempfile.mkdtemp(prefix="dfmod-build-")) if flat else final
-                    if getattr(self, "_split", False): r = dfmod_pack.build_split(j, dest, targets, progress=prog)
-                    else: r = dfmod_pack.build(j, dest, targets, progress=prog)
-                    if flat:      # Windows .dfmod straight into the chosen folder, other platforms in their subfolders
-                        import shutil
-                        final.mkdir(parents=True, exist_ok=True)
+                    flat = getattr(self, "_flat", False); final = self.out_dir_for(j); rel = getattr(self, "_rel", None)
+                    dest = Path(tempfile.mkdtemp(prefix="dfmod-build-")) if (flat or rel) else final
+                    # release builds: every platform once (the textures are converted once, each platform is only rewritten)
+                    bt = list(dict.fromkeys(list(targets) + (["win", "osx", "linux"] if rel else [])))
+                    if getattr(self, "_split", False): r = dfmod_pack.build_split(j, dest, bt, progress=prog)
+                    else: r = dfmod_pack.build(j, dest, bt, progress=prog)
+                    if r and (flat or rel):
+                        mine = {dfmod_pack.TARGETS[k][0] for k in targets}
                         for f in dest.rglob("*.dfmod"):
-                            to = final if f.parent.name == "StandaloneWindows" else final / f.parent.name
+                            plat = f.parent.name
+                            if rel:    # <release folder>/<platform>/<name>.dfmod
+                                to = rel / plat; to.mkdir(parents=True, exist_ok=True)
+                                if (to / f.name).exists(): (to / f.name).unlink()
+                                shutil.copyfile(f, to / f.name); print(f"  release -> {to / f.name}")
+                            if plat not in mine: continue
+                            # Windows .dfmod straight into the chosen folder when flat, other platforms in their subfolders
+                            to = final if (flat and plat == "StandaloneWindows") else final / plat
                             to.mkdir(parents=True, exist_ok=True)
                             if (to / f.name).exists(): (to / f.name).unlink()
                             shutil.move(str(f), str(to / f.name)); print(f"  -> {to / f.name}")
-                        shutil.rmtree(dest, ignore_errors=True)
+                    if dest != final: shutil.rmtree(dest, ignore_errors=True)
                     self._prog = ((ji + 1) / len(jsons), f"{j.name.split('.')[0]}: " + ("done" if r else "FAILED"))
                     if r:
                         ok += 1; print(f"  done in {time.time() - t:.0f}s\n")
