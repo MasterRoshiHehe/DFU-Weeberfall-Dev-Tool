@@ -2145,13 +2145,21 @@ class Editor:
                 ("Daggerfall arena2 folder (only for 'Vanilla Daggerfall' originals, optional)", self.arena2_dir),
                 ("DFU StreamingAssets folder (loose Textures/Sound, optional)", self.streaming_dir),
                 ("Censor patch folder (e.g. WeeberfallSFW; for the Censored toggle, optional)", self.sfw_dir))
+        sd = getattr(self, "shuffle_dirs", None)
+        if sd:      # Interior Shuffle page: empty = <StreamingAssets>/InteriorShuffle and NpcPoses (the only ones the game reads)
+            rows += (("Interior Shuffle rules folder (empty = StreamingAssets\\InteriorShuffle; the game reads only that one)", sd[0]),
+                     ("NPC poses folder (empty = StreamingAssets\\NpcPoses; the game reads only that one)", sd[1]))
         for text, var in rows:
             lab(d, text).pack(anchor="w")
             r = tk.Frame(d, bg=PANEL); r.pack(fill="x", pady=(2, 8))
             tk.Entry(r, textvariable=var, width=70, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2).pack(side="left", fill="x", expand=True, ipady=3)
             btn(r, "…", lambda v=var: v.set(filedialog.askdirectory(initialdir=v.get() or None, parent=d) or v.get())).pack(side="right", padx=(4, 0))
         lab(d, "PNG/WAV files are also looked up in the packer's Mods folder: " + self.app.mods.get(), fg=DIM, wraplength=520, justify="left").pack(anchor="w")
-        btn(d, "OK", lambda: (d.destroy(), self.reload()), accent=True).pack(anchor="e", pady=(8, 0))
+        def ok():
+            d.destroy(); sh = getattr(self.app, "shuffle", None)
+            if sh is not None: sh.keep_cfg(); sh.reload()
+            self.reload()
+        btn(d, "OK", ok, accent=True).pack(anchor="e", pady=(8, 0))
 
     def save_cfg(self):
         self.app.cfg.update(npcfr=self.npcfr_dir.get(), arena2=self.arena2_dir.get(), streaming=self.streaming_dir.get(),
@@ -4101,6 +4109,14 @@ class Editor:
 
     def gl_handle(self, m):
         t = m.get("t")
+        sh = getattr(self.app, "shuffle", None)       # the Interior Shuffle page shares this connection
+        if sh is not None:
+            try:
+                if t == "shuffle": return sh.on_msg(m)
+                if t == "hello": self.cv.after_idle(lambda: sh.on_hello(m))
+                elif t == "_disconnected": self.cv.after_idle(sh.on_disconnect)
+                elif t == "look": sh.on_look(m)
+            except Exception as ex: self.gl_log(f"Interior Shuffle page: {ex}", True)
         if t == "_connected":
             self.gl_state.config(text="Connected, waiting for the game…")
         elif t == "_disconnected":

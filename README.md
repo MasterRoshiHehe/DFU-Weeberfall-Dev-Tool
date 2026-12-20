@@ -50,7 +50,7 @@ Options (add after the json path): `--targets win,osx,linux`, `--out D:\somewher
 - 4,657 textures took about 2 minutes and about 5 GB of RAM peak. WeeberfallDefinitiveEdition (about 5k PNGs) will be similar.
 - **Not yet tested in-game.** Load one in DFU before you publish anything built with it.
 
-## Weeberfall Editor tab
+## NPC Editor tab (was "Weeberfall Editor")
 
 Second tab of the same exe. Edits NPC Flat Replacer JSON (`Weeberfall-NPCFR-jsons/FlatReplacements`).
 
@@ -110,6 +110,20 @@ Test room:
 
 Nothing is saved: leaving the building, loading a save or switching Fake place off undoes it (the real building data is
 also put back around every save). The region override needs Harmony.
+
+## Interior Shuffle tab
+
+Edits the rule and pose files of the Interior Shuffle mod (1.1.0+), in the NPC Editor's layout.
+Format: `research/interior-shuffle-rules-contract.md` in the project files.
+
+- **Left:** rule files (`StreamingAssets/InteriorShuffle/*.json`) and pose files (`StreamingAssets/NpcPoses/*.json`), and the rules or pose lines of the selected file. Files are read in name order; the last matching rule wins.
+- **Folders** (also in the NPC Editor's Folders dialog): set the rules folder and the poses folder. Empty means `<StreamingAssets>/InteriorShuffle` and `<StreamingAssets>/NpcPoses`. The game reads only those two folders; a warning shows when a folder is elsewhere.
+- **Right:** the selected rule's fields: who (replacer texture key, replacer archive/record, original flat), where (map, building, building type, spot) and Stays put / May move. A quest spot rule blocks one quest spawn spot instead.
+- **Game link** (needs Weeberfall Dev Tool Link 1.8.0 and the NPC Editor's link connection):
+  - Check NPC (or Follow aim) shows the looked-at NPC's replacer, spot, pose, whether it moved today and why, and which rule decided it.
+  - Stays put / May move adds a rule for its replacer (this spot only, anywhere in this building, this building type, or everywhere), saves it, and the game shuffles the room again.
+  - Set its pose writes Stand/Sit/Fixed for its replacer.
+  - Shuffle again, Another day, Reload rules, and Quest spots (block or allow a quest spawn spot).
 
 ## Is this safe?
 

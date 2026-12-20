@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.7.3";
+        public const string Version = "1.8.0";
         static Mod mod;
         public static DevLink Instance;
 
@@ -198,7 +198,9 @@ namespace WeeberfallDevLink
                     break;
                 case "hello":
                     Send(new J().S("t", "hello").S("version", Version).S("key", pickKey.ToString())
-                        .B("npcfr", Npcfr.Find()).S("npcfrWhy", Npcfr.Why ?? "").B("harmony", HarmonyHook.Available()).End());
+                        .B("npcfr", Npcfr.Find()).S("npcfrWhy", Npcfr.Why ?? "").B("harmony", HarmonyHook.Available())
+                        .B("shuffle", ShuffleBridge.Found()).S("shuffleVersion", ShuffleBridge.ModVersion())
+                        .S("sa", Application.streamingAssetsPath ?? "").End());
                     break;
                 case "ping": Send("{\"t\":\"pong\"}"); break;
                 case "key":
@@ -225,6 +227,7 @@ namespace WeeberfallDevLink
                 case "reroll": DoReroll(Str(d, "what") ?? "room", Str(d, "mode") ?? "game"); break;
                 case "back": StartCoroutine(TestRoom.Back()); break;
                 case "services": ServiceNpcs.Send(); break;
+                case "shuffle": ShuffleBridge.Handle(this, d); break;
                 case "forget":
                     Npcfr.Overlay.Clear(); TexOverride.Clear();
                     if (Npcfr.Find())
@@ -1805,6 +1808,92 @@ namespace WeeberfallDevLink
     }
 
     // ==================================================================== tiny JSON writer
+    // Interior Shuffle 1.1.0+ (research/interior-shuffle-rules-contract.md): static API on InteriorShuffle.InteriorShuffle, by reflection
+    static class ShuffleBridge
+    {
+        static Type type;
+
+        static Type T()
+        {
+            if (type != null) return type;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type t = null;
+                try { t = asm.GetType("InteriorShuffle.InteriorShuffle", false); } catch { }
+                if (t != null && t.GetMethod("Describe", BindingFlags.Static | BindingFlags.Public) != null) { type = t; break; }
+            }
+            return type;
+        }
+
+        public static bool Found() { return T() != null; }
+
+        public static string ModVersion()
+        {
+            try
+            {
+                var m = ModManager.Instance != null ? ModManager.Instance.GetMod("Interior Shuffle") : null;
+                return m != null ? m.ModInfo.ModVersion ?? "" : "";
+            }
+            catch { return ""; }
+        }
+
+        static object Call(string name, params object[] args)
+        {
+            var t = T();
+            if (t == null) throw new Exception("Interior Shuffle 1.1.0 or newer is not running");
+            var m = t.GetMethod(name, BindingFlags.Static | BindingFlags.Public);
+            if (m == null) throw new Exception("Interior Shuffle has no " + name + "() (needs 1.1.0 or newer)");
+            try { return m.Invoke(null, args); }
+            catch (TargetInvocationException e) { throw e.InnerException ?? e; }
+        }
+
+        public static void Handle(DevLink link, Dictionary<string, fsData> d)
+        {
+            string what = DevLink.Str(d, "do") ?? "";
+            var j = new J().S("t", "shuffle").S("do", what);
+            try
+            {
+                var gm = GameManager.Instance;
+                bool inside = gm != null && gm.IsPlayerInsideBuilding;
+                switch (what)
+                {
+                    case "describe":
+                        {
+                            string how;
+                            var go = link.FindTarget(out how);
+                            if (!go || !go.GetComponent<StaticNPC>()) { link.Send(j.B("none", true).S("msg", "No NPC in sight.").End()); return; }
+                            var sn = go.GetComponent<StaticNPC>();
+                            link.Send(j.S("name", sn.DisplayName ?? "").S("how", how).S("info", (string)Call("Describe", go) ?? "{}").End());
+                            return;
+                        }
+                    case "reload":
+                        Call("ReloadRules");
+                        link.Send(j.S("msg", "Interior Shuffle read its rule and pose files again"
+                            + (inside ? " and shuffled this building again." : " (go inside a building to see it).")).End());
+                        return;
+                    case "reshuffle":
+                        {
+                            int salt = 0;
+                            fsData v;
+                            if (d.TryGetValue("salt", out v) && v.IsInt64) salt = (int)v.AsInt64;
+                            if (!inside) { link.Send(j.S("msg", "Go inside a building first.").End()); return; }
+                            Call("Reshuffle", salt);
+                            link.Send(j.S("msg", salt == 0 ? "Shuffled this building again (today's roll)." : "Showing another day's roll (" + salt + ") until you leave.").End());
+                            return;
+                        }
+                    case "quests":
+                        if (!inside) { link.Send(j.S("info", "[]").S("msg", "Go inside a building first.").End()); return; }
+                        link.Send(j.S("info", (string)Call("QuestSpots") ?? "[]").End());
+                        return;
+                    default:
+                        link.Send(j.S("msg", "Unknown Interior Shuffle command: " + what).End());
+                        return;
+                }
+            }
+            catch (Exception e) { link.Send(j.B("none", true).S("msg", "Interior Shuffle: " + e.Message).End()); }
+        }
+    }
+
     class J
     {
         readonly StringBuilder sb = new StringBuilder("{");

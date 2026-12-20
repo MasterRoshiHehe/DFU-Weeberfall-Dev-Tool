@@ -1,0 +1,746 @@
+"""Interior Shuffle page: edit the Interior Shuffle mod's rule files (StreamingAssets/InteriorShuffle/*.json) and pose files
+(StreamingAssets/NpcPoses/*.json) in the NPC Editor's layout, and use the game link to look at an NPC in game, see why it
+moved or stayed, and make a "stays here" rule for its replacer in one click.
+File format and link API: research/interior-shuffle-rules-contract.md (Interior Shuffle 1.1.0+)."""
+import json, random, re, tkinter as tk
+from pathlib import Path
+from tkinter import ttk, filedialog
+from PIL import Image, ImageTk
+
+import weeberfall_editor as E
+from weeberfall_editor import PANEL, BG, FG, TEXT, DIM, BAD, btn, btn_face, olab, OCheck, Tip, CText, Glass
+
+RULES_FORMAT = "InteriorShuffle rules v1"
+POSES_FORMAT = "NpcPoses v1"
+DEFAULT_FILE = "DevTool.json"
+# DFLocation.BuildingTypes names (the mod compares them by name, any case)
+BTYPES = ["Alchemist", "HouseForSale", "Armorer", "Bank", "Bookseller", "ClothingStore", "FurnitureStore", "GemStore",
+          "GeneralStore", "Library", "GuildHall", "PawnShop", "WeaponSmith", "Temple", "Tavern", "Palace",
+          "House1", "House2", "House3", "House4", "House5", "House6", "Ship", "Special1", "Special2", "Special3", "Special4"]
+ANY = "Any"
+POSES = ["Stand", "Sit", "Fixed"]
+STAY_VALUES = ["Stays put", "May move", "Not set"]
+KINDS = ["NPC rule", "Quest spot rule"]
+SCOPES = ["This spot only", "Anywhere in this building", "This building type", "Everywhere"]
+INT_KEYS = ("MapID", "BuildingKey", "Spot")
+
+
+class SFile:
+    def __init__(self, kind, path, data):
+        self.kind, self.path, self.data, self.dirty = kind, Path(path), data, False
+
+    @property
+    def name(self): return f"{'Rules' if self.kind == 'rules' else 'Poses'}/{self.path.name}"
+
+    def entries(self):
+        if self.kind == "rules": return self.data.setdefault("Rules", [])
+        out = []
+        for sec in ("Replacement", "Vanilla"):
+            for k, v in (self.data.get(sec) or {}).items(): out.append((sec, k, v))
+        return out
+
+
+def rule_text(r):
+    def where():
+        p = []
+        if isinstance(r.get("MapID"), int): p.append(f"map {r['MapID']}")
+        if isinstance(r.get("BuildingKey"), int): p.append(f"building {r['BuildingKey']}")
+        if r.get("BuildingType"): p.append(str(r["BuildingType"]))
+        if isinstance(r.get("Spot"), int): p.append(f"spot {r['Spot']}")
+        return (" @ " + ", ".join(p)) if p else ""
+    if isinstance(r.get("QuestSpot"), list):
+        q = ",".join(f"{x:g}" if isinstance(x, (int, float)) else "?" for x in r["QuestSpot"])
+        return f"Quest spot ({q}) {'allowed' if r.get('Use', True) else 'blocked'}" + where()
+    who = r.get("Replacement") or (r.get("ReplacedBy") and f"replacer {r['ReplacedBy']}") or (r.get("Vanilla") and f"vanilla {r['Vanilla']}") or "anyone"
+    st = "Stays" if r.get("Stay") is True else "May move" if r.get("Stay") is False else "(not set)"
+    return f"{st}: {who}{where()}"
+
+
+class ShuffleEditor:
+    def __init__(self, app, canvas, editor):
+        self.app, self.cv, self.ed = app, canvas, editor
+        cfg = app.cfg
+        # where the rule / pose files live: set in Folders (here or in the NPC Editor's Folders), else <StreamingAssets>/InteriorShuffle
+        # and <StreamingAssets>/NpcPoses. The game reads only those two folders of its own StreamingAssets.
+        self.rules_dir = tk.StringVar(value=cfg.get("shuffle_rules", "")); self.poses_dir = tk.StringVar(value=cfg.get("shuffle_poses", ""))
+        editor.shuffle_dirs = (self.rules_dir, self.poses_dir)
+        self.files = []; self.fi = None; self.ei = None; self._loading = False
+        self.info = None; self.qspots = []; self.link_on = bool(cfg.get("sh_link", True))
+        self.follow = tk.BooleanVar(value=cfg.get("sh_follow", True))
+        self.scope = tk.StringVar(value=cfg.get("sh_scope", SCOPES[0]) if cfg.get("sh_scope") in SCOPES else SCOPES[0])
+        self.pose_pick = tk.StringVar(value="Stand")
+        self._last = {}; self._last_aim = None; self._sprite_key = None; self._imgs = {}
+        self.build_mid(); self.build_left(); self.build_right()
+        self.panels = [self.left, self.right]
+        top = self.cv.winfo_toplevel()
+        for seq in ("<Control-s>", "<Control-S>"):
+            top.bind(seq, lambda e: (self.save_all(), "break")[1] if getattr(self.app, "mode", "") == "shuffle" else None, add="+")
+        self.follow.trace_add("write", lambda *a: self.keep_cfg())
+        self.scope.trace_add("write", lambda *a: self.keep_cfg())
+        self.cv.after(500, self.reload)
+
+    def keep_cfg(self):
+        self.app.cfg.update(shuffle_rules=self.rules_dir.get().strip(), shuffle_poses=self.poses_dir.get().strip(), sh_follow=self.follow.get(), sh_scope=self.scope.get(), sh_link=self.link_on)
+        self.ed.save_cfg_soon()
+
+    # ------------------------------------------------------------------ left: files + entries
+    def build_left(self):
+        self.left = tk.Frame(self.cv, bg=PANEL); f = E.skin(self.left, seed=1); f.config(padx=6, pady=6)
+        top = tk.Frame(f, bg=PANEL); top.pack(fill="x")
+        self.fd_btn = b = btn(top, "Folders", self.toggle_folders); b.pack(side="left")
+        Tip(b, lambda e: "Set the rules folder and the poses folder (click again to close). Empty = the InteriorShuffle and NpcPoses "
+                         "folders of the NPC Editor's StreamingAssets folder (or the one the connected game reports); made on first save.")
+        b = btn(top, "Reload", self.reload); b.pack(side="left", padx=4)
+        Tip(b, lambda e: "Read the rule and pose files again from disk (unsaved changes are lost)")
+        b = btn(top, "Open folder", self.open_folder); b.pack(side="left")
+        self.fd_box = tk.Frame(f, bg=PANEL); self.fd_on = False; self.fd_top = top
+        self.folder_lab = olab(f, "", fg=DIM, wraplength=300, justify="left"); self.folder_lab.pack(anchor="w", fill="x", pady=(2, 0))
+        hdr = tk.Frame(f, bg=PANEL); hdr.pack(fill="x", pady=(6, 0))
+        olab(hdr, "Files").pack(side="left")
+        self.nf_btn = btn(hdr, "New file", self.toggle_new_file); self.nf_btn.pack(side="left", padx=(6, 0))
+        Tip(self.nf_btn, lambda e: "Make a new rule or pose file (click again to close)")
+        self.nf_hdr = hdr; self.nf_box = tk.Frame(f, bg=PANEL); self.nf_on = False
+        self.flb = self._listbox(f, 5); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file())
+        Tip(self.flb, lambda e: "Rule files are read in name order after the mod's own Rules.json; the LAST matching rule wins, so later "
+                                "files win. Pose files work the same way (later files win). * = unsaved.")
+        self.elab = olab(f, "Rules"); self.elab.pack(anchor="w", pady=(6, 0))
+        self.elb = self._listbox(f, 8); self.elb.bind("<<ListboxSelect>>", lambda e: self.pick_entry())
+        Tip(self.elb, lambda e: "Rules of this file, checked top to bottom: the last one that matches an NPC wins.")
+        self.status = olab(f, "", fg=DIM, wraplength=310, justify="left")
+        row = tk.Frame(f, bg=PANEL); row2 = tk.Frame(f, bg=PANEL)
+        for t, c, tip in (("New", self.new_entry, "Add a rule (or a pose line) under the selected one"),
+                          ("Copy", self.copy_entry, "Copy the selected rule"),
+                          ("Delete", self.del_entry, "Delete the selected rule or pose line")):
+            b = btn(row, t, c); b.pack(side="left", padx=(0, 3)); Tip(b, lambda e, t=tip: t)
+        for t, c in (("▼", lambda: self.move(1)), ("▲", lambda: self.move(-1))):
+            btn(row, t, c).pack(side="right", padx=(3, 0))
+        self.save_btn = btn(row2, "Save", self.save_all, accent=True); self.save_btn.pack(side="right")
+        Tip(self.save_btn, lambda e: "Save every changed rule/pose file (Ctrl+S). While you are inside a building the game picks the "
+                                     "change up within 2 seconds (at once with the game link) and shuffles the room again.")
+        self.status.pack(side="bottom", fill="x", pady=(4, 0))
+        row2.pack(side="bottom", fill="x", pady=(4, 0), before=self.status)
+        row.pack(side="bottom", fill="x", pady=(4, 0), before=row2)
+
+    def _listbox(self, parent, h):
+        fr = tk.Frame(parent, bg=PANEL); fr.pack(fill="both", expand=True, pady=(2, 0))
+        lb = tk.Listbox(fr, height=h, exportselection=False, bg=BG, fg=FG, relief="sunken", bd=2, selectbackground=E.ACCENT,
+                        selectforeground="white", highlightthickness=0, activestyle="none")
+        sb = ttk.Scrollbar(fr, command=lb.yview, style="Stone.Vertical.TScrollbar"); lb.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y"); lb.pack(side="left", fill="both", expand=True)
+        return lb
+
+    def say(self, text): self.status.config(text=text)
+
+    # ------------------------------------------------------------------ folders / files
+    def sa(self):
+        s = self.ed.streaming_dir.get().strip()
+        if not s:
+            h = getattr(self.ed, "gl_hello", None) or {}
+            s = (h.get("sa") or "").strip()
+        return Path(s) if s else None
+
+    def folder(self, kind):
+        """Rules or poses folder: as set, else <StreamingAssets>/InteriorShuffle or NpcPoses (None if nothing is known)."""
+        v = (self.rules_dir if kind == "rules" else self.poses_dir).get().strip()
+        if v: return Path(v)
+        p = self.sa()
+        return p / ("InteriorShuffle" if kind == "rules" else "NpcPoses") if p else None
+
+    @staticmethod
+    def folder_warning(path, sub):
+        if path is None: return ""
+        if path.name.lower() != sub.lower() or path.parent.name.lower() != "streamingassets":
+            return f"Not a ...\\StreamingAssets\\{sub} folder: the game will not read these files there."
+        return ""
+
+    def toggle_folders(self):
+        if self.fd_on:
+            for w in self.fd_box.winfo_children():
+                if w is not getattr(self.fd_box, "_glass", None): w.destroy()
+            self.fd_box.pack_forget(); self.fd_on = False
+            self.folder_lab.pack(anchor="w", fill="x", pady=(2, 0), after=self.fd_top)
+            img = btn_face("Folders", False, 12); self.fd_btn.config(image=img[0], width=img[1], height=img[2]); self.fd_btn._img = img
+            self.keep_cfg(); self.reload(); return self.repaint()
+        self.fd_on = True
+        img = btn_face("Folders", True, 12); self.fd_btn.config(image=img[0], width=img[1], height=img[2]); self.fd_btn._img = img
+        B = self.fd_box; B.pack(fill="x", pady=(2, 0), after=self.fd_top); self.folder_lab.pack_forget()
+        for kind, var, sub, text in (("rules", self.rules_dir, "InteriorShuffle", "Rules folder"), ("poses", self.poses_dir, "NpcPoses", "Poses folder")):
+            olab(B, text).pack(anchor="w", pady=(2, 0))
+            r = tk.Frame(B, bg=PANEL); r.pack(fill="x")
+            e = tk.Entry(r, textvariable=var, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
+            e.pack(side="left", fill="x", expand=True, ipady=1)
+            Tip(e, lambda ev, k=kind, s=sub: f"Empty = {self.folder(k) or '<StreamingAssets>/' + s} (the NPC Editor's StreamingAssets "
+                                             f"folder). The game reads only <its StreamingAssets>/{s}.")
+            btn(r, "…", lambda v=var, k=kind: v.set(filedialog.askdirectory(initialdir=str(self.folder(k) or "") or None) or v.get())
+                ).pack(side="right", padx=(4, 0))
+            w = olab(B, "", fg=E.WARN, wraplength=300, justify="left"); w.pack(anchor="w", fill="x")
+            def upd(*a, k=kind, s=sub, w=w): w.config(text=self.folder_warning(self.folder(k), s))
+            var.trace_add("write", upd); upd()
+        self.repaint()
+
+    def open_folder(self):
+        d = self.folder("rules")
+        if not d: return self.say("Set the rules folder first (Folders).")
+        if not d.is_dir(): d = d.parent
+        try:
+            import os; os.startfile(str(d))
+        except Exception as ex: self.say(f"Could not open {d}: {ex}")
+
+    def dirty_files(self): return [f for f in self.files if f.dirty]
+
+    def reload(self, force=False):
+        if self.dirty_files() and not force and not getattr(self, "_rl_warned", False):
+            self._rl_warned = True
+            return self.say("Unsaved changes: Save first, or click Reload again to drop them.")
+        self._rl_warned = False
+        self.files = []; self.fi = None; self.ei = None
+        rd, pd = self.folder("rules"), self.folder("poses")
+        warn = " ".join(x for x in (self.folder_warning(rd, "InteriorShuffle"), self.folder_warning(pd, "NpcPoses")) if x)
+        self.folder_lab.config(text=(f"Rules: {rd}\nPoses: {pd}" if rd or pd else "Folders not set (Folders).") + (f"\n{warn}" if warn else ""))
+        for kind, d in (("rules", rd), ("poses", pd)):
+                sub = d.name if d else ""
+                if not d or not d.is_dir(): continue
+                for fp in sorted(d.glob("*.json"), key=lambda x: x.name.lower()):
+                    try: data = json.loads(fp.read_text(encoding="utf-8-sig"))
+                    except Exception as ex:
+                        self.say(f"{sub}/{fp.name}: not valid JSON ({ex}), skipped."); continue
+                    if not isinstance(data, dict): continue
+                    self.files.append(SFile(kind, fp, data))
+        self.fill_files()
+        if self.files and self.fi is None: self.select_file(0)
+        elif not self.files: self.fill_entries()
+        self.say(f"{sum(f.kind == 'rules' for f in self.files)} rule file(s), {sum(f.kind == 'poses' for f in self.files)} pose file(s).")
+
+    def fill_files(self):
+        sel = self.fi
+        self.flb.delete(0, "end")
+        for f in self.files: self.flb.insert("end", ("* " if f.dirty else "  ") + f.name)
+        if sel is not None and sel < len(self.files): self.flb.selection_set(sel)
+        else: self.fi = None
+
+    def select_file(self, i):
+        self.flb.selection_clear(0, "end"); self.flb.selection_set(i); self.flb.see(i); self.pick_file()
+
+    def pick_file(self):
+        s = self.flb.curselection()
+        self.fi = s[0] if s else None; self.ei = None
+        f = self.cur_file()
+        if f: self._last[f.kind] = f.path
+        self.fill_entries()
+
+    def cur_file(self): return self.files[self.fi] if self.fi is not None and self.fi < len(self.files) else None
+
+    def fill_entries(self, keep=None):
+        f = self.cur_file(); self.elb.delete(0, "end")
+        self.elab.config(text="Pose lines" if f and f.kind == "poses" else "Rules")
+        if f:
+            for e in f.entries():
+                self.elb.insert("end", rule_text(e) if f.kind == "rules" else f"{e[2]}: {'vanilla ' if e[0] == 'Vanilla' else ''}{e[1]}")
+        n = self.elb.size()
+        if keep is not None and n: self.ei = max(0, min(keep, n - 1)); self.elb.selection_set(self.ei); self.elb.see(self.ei)
+        elif self.ei is not None and self.ei < n: self.elb.selection_set(self.ei)
+        else: self.ei = None
+        self.show_form()
+
+    def pick_entry(self):
+        s = self.elb.curselection(); self.ei = s[0] if s else None; self.show_form()
+
+    def touch(self, f, refresh=True):
+        f.dirty = True; self.fill_files()
+        if refresh:
+            keep = self.ei; self.fill_entries(keep)
+
+    def toggle_new_file(self):
+        if self.nf_on:
+            for w in self.nf_box.winfo_children():
+                if w is not getattr(self.nf_box, "_glass", None): w.destroy()
+            self.nf_box.pack_forget(); self.nf_on = False
+            img = btn_face("New file", False, 12); self.nf_btn.config(image=img[0], width=img[1], height=img[2]); self.nf_btn._img = img
+            return self.repaint()
+        if self.folder("rules") is None: return self.say("New file: set the folders first (Folders).")
+        self.nf_on = True
+        img = btn_face("New file", True, 12); self.nf_btn.config(image=img[0], width=img[1], height=img[2]); self.nf_btn._img = img
+        B = self.nf_box; B.pack(fill="x", pady=(2, 0), after=self.nf_hdr)
+        kind = tk.StringVar(value="Rules"); name = tk.StringVar()
+        r = tk.Frame(B, bg=PANEL); r.pack(fill="x")
+        cb = ttk.Combobox(r, textvariable=kind, values=["Rules", "Poses"], state="readonly", width=7, style="Stone.TCombobox"); cb.pack(side="left")
+        olab(r, "Name").pack(side="left", padx=(6, 0))
+        en = tk.Entry(r, textvariable=name, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
+        en.pack(side="left", padx=(3, 0), fill="x", expand=True, ipady=1)
+        Tip(en, lambda e: "File name (.json is added). Files are read in name order and later ones win, e.g. 50_Weeberfall.")
+        def create():
+            n = re.sub(r'[\\/:*?"<>|]', "", name.get().strip()).replace(" ", "_")
+            if not n: return self.say("New file: type a name.")
+            if not n.lower().endswith(".json"): n += ".json"
+            k = "rules" if kind.get() == "Rules" else "poses"
+            d = self.folder(k)
+            if d is None: return self.say("Set the folders first (Folders).")
+            path = d / n
+            if path.exists() or any(f.path == path for f in self.files): return self.say(f"{n} already exists.")
+            self.add_file(k, path); self.toggle_new_file()
+        r2 = tk.Frame(B, bg=PANEL); r2.pack(fill="x", pady=(2, 0))
+        btn(r2, "Create file", create, accent=True).pack(side="left")
+        en.focus_set(); en.bind("<Return>", lambda e: create())
+        self.repaint()
+
+    def add_file(self, kind, path):
+        data = {"Format": RULES_FORMAT, "Rules": []} if kind == "rules" else {"Format": POSES_FORMAT, "Vanilla": {}, "Replacement": {}}
+        f = SFile(kind, path, data); f.dirty = True
+        self.files.append(f); self.files.sort(key=lambda x: (x.kind != "rules", x.path.name.lower()))
+        self.fill_files(); self.select_file(self.files.index(f))
+        self.say(f"New file {f.name} (not saved yet).")
+        return f
+
+    def file_for(self, kind):
+        """The selected file of that kind, else DevTool.json of that kind (made if missing)."""
+        f = self.cur_file()
+        if f and f.kind == kind: return f
+        f = next((x for x in self.files if x.path == self._last.get(kind)), None)
+        if f: return f
+        d = self.folder(kind)
+        if d is None: return None
+        path = d / DEFAULT_FILE
+        return next((x for x in self.files if x.path == path), None) or self.add_file(kind, path)
+
+    def save_all(self):
+        bad = []
+        for f in self.dirty_files():
+            try:
+                f.path.parent.mkdir(parents=True, exist_ok=True)
+                f.path.write_text(json.dumps(f.data, indent=4, ensure_ascii=False) + "\n", encoding="utf-8"); f.dirty = False
+            except Exception as ex: bad.append(f"{f.name}: {ex}")
+        self.fill_files()
+        if bad: self.say("Not saved:\n" + "\n".join(bad))
+        else:
+            self.say("Saved." + (" The game reloads the rules." if self.link_send({"t": "shuffle", "do": "reload"}, quiet=True) else ""))
+        return bad
+
+    # ------------------------------------------------------------------ entries
+    def new_entry(self):
+        f = self.cur_file()
+        if not f: return self.say("Pick or make a file first.")
+        if f.kind == "rules":
+            at = (self.ei + 1) if self.ei is not None else len(f.entries())
+            f.entries().insert(at, {"Stay": True}); self.ei = at
+        else:
+            rep = f.data.setdefault("Replacement", {}); n = 1
+            while f"NewKey{n}" in rep: n += 1
+            rep[f"NewKey{n}"] = "Stand"; self.ei = [e[1] for e in f.entries()].index(f"NewKey{n}")
+        self.touch(f)
+
+    def copy_entry(self):
+        f = self.cur_file()
+        if not f or self.ei is None or f.kind != "rules": return self.say("Pick a rule to copy.")
+        f.entries().insert(self.ei + 1, json.loads(json.dumps(f.entries()[self.ei]))); self.ei += 1; self.touch(f)
+
+    def del_entry(self):
+        f = self.cur_file()
+        if not f or self.ei is None: return
+        if f.kind == "rules": del f.entries()[self.ei]
+        else:
+            sec, k, _ = f.entries()[self.ei]; f.data.get(sec, {}).pop(k, None)
+        self.touch(f)
+
+    def move(self, d):
+        f = self.cur_file()
+        if not f or self.ei is None or f.kind != "rules": return
+        L = f.entries(); j = self.ei + d
+        if not 0 <= j < len(L): return
+        L[self.ei], L[j] = L[j], L[self.ei]; self.ei = j; self.touch(f)
+
+    # ------------------------------------------------------------------ right: entry form + game link
+    def build_right(self):
+        self.right = tk.Frame(self.cv, bg=PANEL); outer = E.skin(self.right, seed=2); outer.config(padx=6, pady=6)
+        self.r_title = olab(outer, "Rule", size=16); self.r_title.pack(anchor="w")
+        self.form = tk.Frame(outer, bg=PANEL); self.form.pack(fill="x"); self.form.columnconfigure(1, weight=1)
+        self.v = {k: tk.StringVar() for k in ("kind", "Stay", "Replacement", "ReplacedBy", "Vanilla", "MapID", "BuildingKey",
+                                                "BuildingType", "Spot", "Note", "qx", "qy", "qz", "Use", "psec", "pkey", "pose")}
+        self.rows = {}; self.ents = {}
+        def row(key, label, widget, tip):
+            l = olab(self.form, label); r = len(self.rows)
+            l.grid(row=r, column=0, sticky="w", padx=(0, 4), pady=1); widget.grid(row=r, column=1, sticky="ew", pady=1)
+            Tip(widget, lambda e, t=tip: t); self.rows[key] = (l, widget)
+        def ent(key): e = tk.Entry(self.form, textvariable=self.v[key], bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2); self.ents[key] = e; return e
+        def combo(key, vals): return ttk.Combobox(self.form, textvariable=self.v[key], values=vals, state="readonly", style="Stone.TCombobox", width=12)
+        row("kind", "Kind", combo("kind", KINDS), "NPC rule: who stays or may move. Quest spot rule: a quest spawn spot NPCs may not use.")
+        row("Stay", "Moves?", combo("Stay", STAY_VALUES), "Stays put = never moves and nobody else gets its spot. May move = moves even if it "
+                                                           "is a shopkeeper, banker or barkeep. Quest NPCs never move whatever the rules say.")
+        row("Replacement", "Replacer", ent("Replacement"), "NPC Flat Replacer texture name without its frame number, e.g. 69036_4 "
+                                                            "(for 69036_4-0.png). Empty = any.")
+        row("ReplacedBy", "Replacer a/r", ent("ReplacedBy"), "archive/record of an NPC Flat Replacer replacement that uses a game texture, "
+                                                             "e.g. 182/3. Empty = any.")
+        row("Vanilla", "Original a/r", ent("Vanilla"), "archive/record of the original flat, e.g. 182/3. Empty = any.")
+        row("MapID", "Map ID", ent("MapID"), "The town/place (PlayerGPS.CurrentMapID). Empty = anywhere. The game link fills it.")
+        row("BuildingKey", "Building key", ent("BuildingKey"), "The building inside that place. Empty = any building. The game link fills it.")
+        row("BuildingType", "Building type", combo("BuildingType", [ANY] + BTYPES), "Only in this kind of building. Any = all.")
+        row("Spot", "Spot", ent("Spot"), "The NPC's own spot in the building (its position hash). Empty = any spot. The game link fills it.")
+        q = tk.Frame(self.form, bg=PANEL)
+        for k in ("qx", "qy", "qz"):
+            e = tk.Entry(q, textvariable=self.v[k], width=7, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
+            e.pack(side="left", padx=(0, 3), fill="x", expand=True); self.ents[k] = e
+        row("QuestSpot", "Quest spot", q, "x, y, z of the quest marker inside the building (local space), matched within 0.5. "
+                                          "Use Quest spots on the game link to fill it.")
+        row("Use", "NPCs use it", combo("Use", ["Blocked", "Allowed"]), "Blocked = no NPC is moved onto this quest spot.")
+        row("psec", "Key kind", combo("psec", ["Replacement", "Vanilla"]), "Replacement = NPC Flat Replacer texture name without frame "
+                                                                           "number. Vanilla = archive/record of the original flat.")
+        row("pkey", "Key", ent("pkey"), "e.g. 69036_4, or 182/3 for a vanilla flat")
+        row("pose", "Pose", combo("pose", POSES), "Stand (default), Sit (drawn seated, kneeling or lying: only goes to seats), "
+                                                  "Fixed (the sprite includes its prop, e.g. an anvil: never moves).")
+        row("Note", "Note", ent("Note"), "Your own note; the game ignores it.")
+        for k, var in self.v.items(): var.trace_add("write", lambda *a, k=k: self.on_field(k))
+        self.empty_lab = olab(outer, "Pick a rule on the left, or use the game link below.", fg=DIM, wraplength=320, justify="left")
+        self.build_link(outer)
+        self.show_form()
+
+    def show_form(self):
+        f = self.cur_file(); e = f.entries()[self.ei] if f and self.ei is not None and self.ei < len(f.entries()) else None
+        self._loading = True
+        try:
+            for k, var in self.v.items(): var.set("")
+            want = set()
+            if e is not None and f.kind == "rules":
+                qs = isinstance(e.get("QuestSpot"), list)
+                self.v["kind"].set(KINDS[1] if qs else KINDS[0])
+                for k in ("MapID", "BuildingKey", "Spot"): self.v[k].set(str(e[k]) if k in e else "")
+                self.v["BuildingType"].set(e.get("BuildingType") or ANY); self.v["Note"].set(e.get("Note") or "")
+                want = {"kind", "MapID", "BuildingKey", "BuildingType", "Note"}
+                if qs:
+                    for k, x in zip(("qx", "qy", "qz"), (e["QuestSpot"] + [0, 0, 0])[:3]): self.v[k].set(f"{x:g}" if isinstance(x, (int, float)) else "")
+                    self.v["Use"].set("Allowed" if e.get("Use", True) else "Blocked"); want |= {"QuestSpot", "Use"}
+                else:
+                    self.v["Stay"].set(STAY_VALUES[0] if e.get("Stay") is True else STAY_VALUES[1] if e.get("Stay") is False else STAY_VALUES[2])
+                    for k in ("Replacement", "ReplacedBy", "Vanilla"): self.v[k].set(e.get(k) or "")
+                    want |= {"Stay", "Replacement", "ReplacedBy", "Vanilla", "Spot"}
+                self.r_title.config(text="Rule")
+            elif e is not None:
+                self.v["psec"].set(e[0]); self.v["pkey"].set(e[1]); self.v["pose"].set(e[2] if e[2] in POSES else "Stand")
+                want = {"psec", "pkey", "pose"}; self.r_title.config(text="Pose")
+            else:
+                self.r_title.config(text="Rule")
+            for k, (l, w) in self.rows.items():
+                if k in want: l.grid(); w.grid()
+                else: l.grid_remove(); w.grid_remove()
+            for en in self.ents.values(): en.config(bg=BG)
+            if e is None: self.empty_lab.pack(anchor="w", fill="x", after=self.form)
+            else: self.empty_lab.pack_forget()
+        finally: self._loading = False
+        self.show_sprite(self.entry_sprite(e) if f and f.kind == "rules" and e is not None else
+                         (("name", e[1]) if e is not None and e[0] == "Replacement" else self.vanilla_key(e[1]) if e is not None else None))
+        self.repaint()
+
+    @staticmethod
+    def vanilla_key(s):
+        m = re.match(r"^\s*(\d+)\s*/\s*(\d+)\s*$", s or "")
+        return (int(m.group(1)), int(m.group(2))) if m else None
+
+    def entry_sprite(self, e):
+        if e.get("Replacement"): return ("name", e["Replacement"])
+        return self.vanilla_key(e.get("ReplacedBy")) or self.vanilla_key(e.get("Vanilla"))
+
+    def on_field(self, k):
+        if self._loading: return
+        f = self.cur_file()
+        if not f or self.ei is None or self.ei >= len(f.entries()): return
+        val = self.v[k].get()
+        if f.kind == "poses":
+            sec, key, pose = f.entries()[self.ei]
+            nsec, nkey, npose = self.v["psec"].get() or sec, self.v["pkey"].get().strip(), self.v["pose"].get() or pose
+            if not nkey: self.ents["pkey"].config(bg=BAD); return
+            self.ents["pkey"].config(bg=BG)
+            f.data.setdefault(sec, {}).pop(key, None); f.data.setdefault(nsec, {})[nkey] = npose
+            self.ei = [(x[0], x[1]) for x in f.entries()].index((nsec, nkey))
+            self.touch(f, refresh=False); self.refresh_entry_line(f)
+            if k == "pkey" or k == "psec": self.show_sprite(("name", nkey) if nsec == "Replacement" else self.vanilla_key(nkey))
+            return
+        r = f.entries()[self.ei]
+        if k == "kind":
+            if val == KINDS[1]:
+                for x in ("Stay", "Replacement", "ReplacedBy", "Vanilla", "Spot"): r.pop(x, None)
+                r["QuestSpot"] = r.get("QuestSpot") if isinstance(r.get("QuestSpot"), list) else [0, 0, 0]; r["Use"] = False
+            else:
+                r.pop("QuestSpot", None); r.pop("Use", None); r.setdefault("Stay", True)
+            self.touch(f); return
+        if k == "Stay":
+            if val == STAY_VALUES[0]: r["Stay"] = True
+            elif val == STAY_VALUES[1]: r["Stay"] = False
+            else: r.pop("Stay", None)
+        elif k in INT_KEYS:
+            s = val.strip()
+            if not s: r.pop(k, None); self.ents[k].config(bg=BG)
+            elif re.fullmatch(r"-?\d+", s): r[k] = int(s); self.ents[k].config(bg=BG)
+            else: self.ents[k].config(bg=BAD); return
+        elif k in ("Replacement", "ReplacedBy", "Vanilla", "Note"):
+            s = val.strip()
+            if k in ("ReplacedBy", "Vanilla") and s and not self.vanilla_key(s): self.ents[k].config(bg=BAD); return
+            if k in self.ents: self.ents[k].config(bg=BG)
+            if s: r[k] = s.replace(" ", "") if k != "Note" else s
+            else: r.pop(k, None)
+        elif k == "BuildingType":
+            if val and val != ANY: r[k] = val
+            else: r.pop(k, None)
+        elif k in ("qx", "qy", "qz"):
+            try: xyz = [float(self.v[c].get()) for c in ("qx", "qy", "qz")]
+            except ValueError: self.ents[k].config(bg=BAD); return
+            self.ents[k].config(bg=BG); r["QuestSpot"] = [round(x, 3) for x in xyz]
+        elif k == "Use": r["Use"] = val == "Allowed"
+        else: return
+        self.touch(f, refresh=False); self.refresh_entry_line(f)
+        if k in ("Replacement", "ReplacedBy", "Vanilla"): self.show_sprite(self.entry_sprite(r))
+
+    def refresh_entry_line(self, f):
+        i = self.ei; e = f.entries()[i]
+        txt = rule_text(e) if f.kind == "rules" else f"{e[2]}: {'vanilla ' if e[0] == 'Vanilla' else ''}{e[1]}"
+        if f.kind == "poses":       # pose lines are sorted by section: rebuild the list
+            return self.fill_entries(i)
+        self.elb.delete(i); self.elb.insert(i, txt); self.elb.selection_set(i)
+
+    # ------------------------------------------------------------------ game link (shares the NPC Editor's connection)
+    def build_link(self, outer):
+        bar = tk.Frame(outer, bg=PANEL); bar.pack(side="bottom", fill="x", pady=(6, 0))
+        # one button at one spot (the bottom): opens and closes the game link part above it
+        self.link_btn = btn(bar, "Game link", self.toggle_link, accent=self.link_on); self.link_btn.pack(side="left")
+        Tip(self.link_btn, lambda e: "Open or close the game link part (same button). It uses the NPC Editor's game link connection "
+                                     "(Weeberfall Dev Tool Link 1.8.0+ and Interior Shuffle 1.1.0+ in the game).")
+        c = OCheck(bar, "Follow aim", self.follow); c.pack(side="right")
+        Tip(c, lambda e: "Show the Interior Shuffle info of every NPC you look at in the game")
+        P = self.lpanel = tk.Frame(outer, bg=PANEL)
+        self.l_state = olab(P, "", fg=DIM, wraplength=320, justify="left"); self.l_state.pack(anchor="w", fill="x")
+        self.l_info = olab(P, "Look at an NPC in the game.", wraplength=320, justify="left"); self.l_info.pack(anchor="w", fill="x", pady=(2, 0))
+        g = self.ed.gl_buttons(P, [
+            ("Check NPC", lambda: self.link_send({"t": "shuffle", "do": "describe"}),
+             "Ask the game about the NPC you look at (or talk to): its replacer, spot, pose, whether it moved today and why."),
+            ("Open its rule", self.open_its_rule, "Select the rule that decided this NPC (if one did)")])
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(2, 0))
+        cb = ttk.Combobox(r, textvariable=self.scope, values=SCOPES, state="readonly", width=22, style="Stone.TCombobox")
+        cb.pack(side="left", fill="x", expand=True)
+        Tip(cb, lambda e: "Where the new rule holds for this NPC's replacer:\nThis spot only = this building, this exact spot.\n"
+                          "Anywhere in this building = wherever the game puts it in this building.\nThis building type = in every "
+                          "building of this type.\nEverywhere = everywhere.")
+        self.ed.gl_buttons(P, [
+            ("Stays put", lambda: self.make_rule(True), "Add a rule to the selected rule file (else DevTool.json), save it, and the "
+                                                        "game shuffles the room again: this replacer never moves (in the chosen scope)."),
+            ("May move", lambda: self.make_rule(False), "Same, but the replacer may move even if it is a shopkeeper, banker or barkeep.")])
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(2, 0))
+        cb = ttk.Combobox(r, textvariable=self.pose_pick, values=POSES, state="readonly", width=8, style="Stone.TCombobox"); cb.pack(side="left")
+        b = btn(r, "Set its pose", self.set_pose); b.pack(side="left", padx=(3, 0))
+        Tip(b, lambda e: "Write this pose for the looked-at NPC's replacer (else its original flat) into the selected pose file "
+                         "(else NpcPoses/DevTool.json) and save. Sit = only goes to seats, Fixed = never moves.")
+        self.ed.gl_buttons(P, [
+            ("Shuffle again", lambda: self.link_send({"t": "shuffle", "do": "reshuffle", "salt": 0}),
+             "Everyone home, then shuffle this building again with today's roll"),
+            ("Another day", lambda: self.link_send({"t": "shuffle", "do": "reshuffle", "salt": random.randint(1, 99999)}),
+             "Shuffle this building with another day's roll (until you leave the building)"),
+            ("Reload rules", lambda: self.link_send({"t": "shuffle", "do": "reload"}), "Make the game read the rule and pose files again now"),
+            ("Quest spots", lambda: self.link_send({"t": "shuffle", "do": "quests"}),
+             "List this building's quest spawn spots (free, used, blocked, occupied)")], cols=2)
+        self.q_lb = tk.Listbox(P, height=3, bg=BG, fg=FG, selectbackground=E.ACCENT, relief="sunken", bd=2, highlightthickness=0,
+                               exportselection=False, activestyle="none")
+        self.q_lb.pack(fill="x", pady=(2, 0))
+        Tip(self.q_lb, lambda e: "Quest spawn spots of this building (from Quest spots)")
+        self.ed.gl_buttons(P, [("Block quest spot", lambda: self.quest_rule(False), "Add a rule: NPCs are never moved onto the selected quest spot"),
+                               ("Allow quest spot", lambda: self.quest_rule(True), "Add a rule: NPCs may use the selected quest spot again")])
+        if self.link_on: P.pack(side="bottom", fill="x", pady=(6, 0), after=bar)
+        self.lbar = bar
+        self.update_state()
+
+    def toggle_link(self):
+        self.link_on = not self.link_on
+        if self.link_on: self.lpanel.pack(side="bottom", fill="x", pady=(6, 0), after=self.lbar)
+        else: self.lpanel.pack_forget()
+        img = btn_face("Game link", self.link_on, 12); self.link_btn.config(image=img[0], width=img[1], height=img[2]); self.link_btn._img = img
+        self.keep_cfg(); self.repaint()
+
+    def connected(self):
+        gl = getattr(self.ed, "gl", None)
+        return bool(gl and gl.connected and getattr(self.ed, "gl_hello", None))
+
+    def link_send(self, m, quiet=False):
+        if not self.connected():
+            if not quiet: self.say("The game is not connected: open the NPC Editor's Game link (Connect) and start the game with the "
+                                   "Weeberfall Dev Tool Link mod.")
+            return False
+        h = self.ed.gl_hello or {}
+        if "shuffle" not in h:
+            if not quiet: self.say("The game's link mod is too old for Interior Shuffle: install Weeberfall Dev Tool Link 1.8.0 or newer.")
+            return False
+        return bool(self.ed.gl.send(m))
+
+    def update_state(self):
+        if not self.connected(): t = "Game not connected (the NPC Editor's Game link connects)."
+        else:
+            h = self.ed.gl_hello or {}
+            if "shuffle" not in h: t = f"Link {h.get('version')} is too old for Interior Shuffle (needs 1.8.0)."
+            else: t = f"Game connected. Interior Shuffle: {h.get('shuffleVersion') or 'found'}." if h.get("shuffle") else \
+                "Game connected, but Interior Shuffle 1.1.0+ is not running in it."
+        self.l_state.config(text=t)
+
+    def on_hello(self, m):
+        self.update_state()
+        if not (self.rules_dir.get().strip() and self.poses_dir.get().strip()) and not self.ed.streaming_dir.get().strip() and m.get("sa") \
+                and not self.dirty_files(): self.reload()
+
+    def on_disconnect(self): self.update_state()
+
+    def on_look(self, m):
+        """NPC Editor got an aim change; ask Interior Shuffle about it while this page is shown."""
+        if getattr(self.app, "mode", "") != "shuffle" or not self.follow.get() or m.get("none") or not m.get("static"): return
+        key = (m.get("object"), m.get("seed"))
+        if key == self._last_aim: return
+        self._last_aim = key; self.link_send({"t": "shuffle", "do": "describe"}, quiet=True)
+
+    def on_msg(self, m):
+        do = m.get("do"); msg = m.get("msg") or ""
+        if msg: self.say("Game: " + msg)
+        if do == "describe":
+            if m.get("none") or not m.get("info"):
+                self.info = None; self.l_info.config(text=msg or "No NPC in sight."); self.repaint(); return
+            try: self.info = json.loads(m["info"])
+            except Exception: self.info = None; return
+            self.info["name"] = m.get("name") or ""
+            self.show_info()
+        elif do == "quests":
+            try: self.qspots = json.loads(m.get("info") or "[]")
+            except Exception: self.qspots = []
+            self.q_lb.delete(0, "end")
+            for q in self.qspots:
+                xyz = ", ".join(f"{x:g}" for x in q.get("local", []))
+                self.q_lb.insert("end", f"{q.get('state', '?')}: ({xyz})")
+            if not self.qspots: self.say("Game: this building has no quest spawn spots (or Interior Shuffle has not run here).")
+        elif do in ("reload", "reshuffle"):
+            if self.info and self.follow.get(): self.link_send({"t": "shuffle", "do": "describe"}, quiet=True)
+        self.repaint()
+
+    def show_info(self):
+        i = self.info
+        who = i.get("texKey") or (i.get("replacedBy") and f"replacer {i['replacedBy']}") or f"vanilla {i.get('vanilla')}"
+        rule = f"{i.get('ruleFile')} rule {int(i.get('ruleIndex', -1)) + 1}" if i.get("ruleFile") else "no rule"
+        lines = [f"{i.get('name') or 'NPC'}: {who}" + (f" (original {i.get('vanilla')})" if i.get("texKey") or i.get("replacedBy") else ""),
+                 f"{'Moved' if i.get('moved') else 'Stayed'} today: {i.get('why')}" + (" (on a quest spot)" if i.get("onQuestSpot") else ""),
+                 f"Pose {i.get('pose') or 'Stand'}" + (f" (from {i.get('poseKey')})" if i.get("poseKey") else "") + f", {rule}",
+                 f"{i.get('buildingType') or 'outside'}, map {i.get('mapId')}, building {i.get('buildingKey')}, spot {i.get('spot')}"]
+        self.l_info.config(text="\n".join(lines))
+        if i.get("pose") in POSES: self.pose_pick.set(i["pose"])
+        self.show_sprite(("name", i["texKey"]) if i.get("texKey") else self.vanilla_key(i.get("replacedBy")) or self.vanilla_key(i.get("vanilla")),
+                         caption=i.get("name") or "")
+        self.repaint()
+
+    def open_its_rule(self):
+        i = self.info
+        if not i: return self.say("Check an NPC first.")
+        if not i.get("ruleFile"): return self.say("No rule decided this NPC.")
+        f = next((x for x in self.files if x.kind == "rules" and x.path.name.lower() == str(i["ruleFile"]).lower()), None)
+        if not f: return self.say(f"{i['ruleFile']} is not in this folder (the mod's own Rules.json, or another StreamingAssets folder).")
+        self.select_file(self.files.index(f)); self.fill_entries(int(i.get("ruleIndex", 0)))
+
+    def make_rule(self, stay):
+        i = self.info
+        if not i: return self.say("Check an NPC first (Check NPC).")
+        if not i.get("buildingKey") and self.scope.get() != SCOPES[3]: return self.say("Go inside a building first.")
+        r = {}
+        if i.get("texKey"): r["Replacement"] = i["texKey"]
+        elif i.get("replacedBy"): r["ReplacedBy"] = i["replacedBy"]
+        elif i.get("vanilla"): r["Vanilla"] = i["vanilla"]
+        else: return self.say("This NPC has no replacer or flat to make a rule for.")
+        sc = self.scope.get()
+        if sc in (SCOPES[0], SCOPES[1]): r["MapID"] = int(i.get("mapId", 0)); r["BuildingKey"] = int(i.get("buildingKey", 0))
+        if sc == SCOPES[0]: r["Spot"] = int(i.get("spot", 0))
+        if sc == SCOPES[2] and i.get("buildingType"): r["BuildingType"] = i["buildingType"]
+        r["Stay"] = bool(stay)
+        if i.get("name"): r["Note"] = f"{i['name']} ({sc.lower()})"
+        self.add_rule(r)
+
+    def quest_rule(self, use):
+        s = self.q_lb.curselection(); i = self.info
+        if not s or s[0] >= len(self.qspots): return self.say("Click Quest spots, then pick one in the list.")
+        h = self.ed.gl_hello or {}
+        mp, bk = (i or {}).get("mapId"), (i or {}).get("buildingKey")
+        if not bk:
+            mp, bk = h.get("mapId"), h.get("buildingKey")
+        if not bk: return self.say("Check an NPC in this building first (the rule needs the building).")
+        q = self.qspots[s[0]]
+        self.add_rule({"MapID": int(mp), "BuildingKey": int(bk), "QuestSpot": [round(float(x), 3) for x in q.get("local", [0, 0, 0])],
+                       "Use": bool(use)})
+
+    def add_rule(self, r):
+        f = self.file_for("rules")
+        if f is None: return self.say("Set the folders first (Folders).")
+        f.entries().append(r); f.dirty = True
+        self.select_file(self.files.index(f)); self.fill_entries(len(f.entries()) - 1)
+        bad = self.save_all()
+        if not bad: self.say(f"Added to {f.name}: {rule_text(r)}. Saved; the game shuffles the room again.")
+
+    def set_pose(self):
+        i = self.info
+        if not i: return self.say("Check an NPC first (Check NPC).")
+        f = self.file_for("poses")
+        if f is None: return self.say("Set the folders first (Folders).")
+        if i.get("texKey"): sec, key = "Replacement", i["texKey"]
+        elif i.get("vanilla"): sec, key = "Vanilla", i["vanilla"]
+        else: return self.say("This NPC has no texture key to set a pose for.")
+        f.data.setdefault(sec, {})[key] = self.pose_pick.get(); f.dirty = True
+        self.select_file(self.files.index(f))
+        self.fill_entries([(x[0], x[1]) for x in f.entries()].index((sec, key)))
+        if not self.save_all(): self.say(f"{f.name}: {key} = {self.pose_pick.get()}. Saved; the game shuffles the room again.")
+
+    # ------------------------------------------------------------------ middle: the NPC on the podium
+    def build_mid(self):
+        self.plat_it = self.cv.create_image(0, 0, anchor="n", tags=("shview",))
+        self.spr_it = self.cv.create_image(0, 0, anchor="s", tags=("shview",))
+        self.cap = CText(self.cv, width=320, size=16, fill=TEXT)
+        self.cv.dtag(self.cap.it, "edview"); self.cv.addtag_withtag("shview", self.cap.it)
+        self.cv.itemconfig("shview", state="hidden"); self.geo = None; self._spr = None
+
+    def show_sprite(self, key, caption=None):
+        im = None
+        if key is not None:
+            try: im = self.ed.br_frame0(key, "repl")
+            except Exception: im = None
+        self._spr = im; self._sprite_key = key
+        name = key[1] if key and key[0] == "name" else (f"{key[0]}/{key[1]}" if key else "")
+        self.cap.config(text=(caption + "\n" if caption else "") + name if key else "")
+        self.draw_mid()
+
+    def draw_mid(self):
+        g = self.geo
+        if not g: return
+        W, H, lx, rx = g
+        mx = (lx + rx) / 2; plat = E.Editor.art().get("Platform")
+        pw = int(min((rx - lx) * 0.45, 420)); ph = int(pw * (plat.height / plat.width)) if plat else 0
+        ptop = int(H * 0.62)
+        if plat is not None:
+            self._imgs["plat"] = ImageTk.PhotoImage(plat.resize((pw, ph), Image.NEAREST))
+            self.cv.itemconfig(self.plat_it, image=self._imgs["plat"]); self.cv.coords(self.plat_it, mx, ptop)
+        foot = ptop + ph * E.Editor.PLATFORM_STAND + min(30, ph * 0.2)
+        im = self._spr
+        if im is not None:
+            maxh = max(40, foot - 120); sc = min(maxh / im.height, pw * 0.8 / im.width)
+            if sc >= 1: sc = int(sc)       # whole steps keep the pixel art sharp
+            sp = im.resize((max(1, int(im.width * sc)), max(1, int(im.height * sc))), Image.NEAREST)
+            self._imgs["spr"] = ImageTk.PhotoImage(sp); self.cv.itemconfig(self.spr_it, image=self._imgs["spr"])
+        else: self.cv.itemconfig(self.spr_it, image="")
+        self.cv.coords(self.spr_it, mx, foot)
+        self.cap.place(mx, ptop + ph + 10, "n", min(420, rx - lx - 40))
+
+    # ------------------------------------------------------------------ page
+    def place(self, W, H, top):
+        lw, rw = E.Editor.pillar_widths(W)
+        lx, rx = max(260, lw), min(W - 280, W - rw)
+        self.cv.coords(self.wins[self.left], 0, top); self.cv.itemconfig(self.wins[self.left], width=lx, height=H - top)
+        self.cv.coords(self.wins[self.right], rx, 0); self.cv.itemconfig(self.wins[self.right], width=W - rx, height=H)
+        self.geo = (W, H, lx, rx); self.draw_mid(); self.repaint()
+
+    def set_visible(self, on):
+        self.cv.itemconfig("shview", state="normal" if on else "hidden")
+        if on:
+            self.cv.tag_raise("shview"); self.update_state()
+            if not self.files: self.reload()
+
+    def repaint(self):
+        if getattr(self, "_rp_job", None): self.cv.after_cancel(self._rp_job)
+        def go():
+            self._rp_job = None
+            if getattr(self.app, "mode", None) != "shuffle": return
+            self.cv.update_idletasks()
+            for p in self.panels: Glass.paint(p)
+            Glass.paint(self.app.tabs)
+        self._rp_job = self.cv.after(40, go)

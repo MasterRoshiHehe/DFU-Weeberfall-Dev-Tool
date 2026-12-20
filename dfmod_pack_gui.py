@@ -26,9 +26,10 @@ except Exception:
 import dfmod_pack
 import dfdata as D
 import weeberfall_editor
+import shuffle_editor
 
 APP = "DFMod Packer + Weeberfall Editor"
-VERSION = "0.7.6"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
+VERSION = "0.7.7"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
 REPO = "MasterRoshiHehe/DFU-Weeberfall-Dev-Tool"
 DEFAULT_MODS = r"D:\Modding\DFU\mods\DFU Source Codes\daggerfall-unity-1.1.1-cve-2025\Assets\Game\Mods"
 CFG = Path(os.environ.get("APPDATA", Path.home())) / "DfmodPacker" / "settings.json"
@@ -184,7 +185,7 @@ class App(tk.Tk):
 
         # tab strip (Daggerfall buttons, red = current tab) + version / update button
         tabs = tk.Frame(self.cv, bg="#000000", padx=0, pady=0); self.tabbtn = {}
-        for key, text in (("pack", "Projects"), ("edit", "Weeberfall Editor")):
+        for key, text in (("pack", "Projects"), ("edit", "NPC Editor"), ("shuffle", "Interior Shuffle")):
             b = tk.Button(tabs, text=text, relief="flat", cursor="hand2", command=lambda k=key: self.show(k))
             b.text_ = text; b.pack(side="left", padx=2); self.tabbtn[key] = b
         self.upd_btn = E.btn(tabs, f"v{VERSION}", self.update_dialog)
@@ -192,8 +193,10 @@ class App(tk.Tk):
         self.tabs = tabs
 
         self.editor = weeberfall_editor.Editor(self, self.cv)
-        self.wins = {w: self.cv.create_window(0, 0, window=w, anchor="nw") for w in (left, right, tabs, *self.editor.panels)}
-        self.editor.wins = self.wins
+        self.shuffle = shuffle_editor.ShuffleEditor(self, self.cv, self.editor)
+        self.wins = {w: self.cv.create_window(0, 0, window=w, anchor="nw")
+                     for w in (left, right, tabs, *self.editor.panels, *self.shuffle.panels)}
+        self.editor.wins = self.wins; self.shuffle.wins = self.wins
         self.mode = None; self.show("pack")      # always open on the Projects page
         self.cv.bind("<Configure>", self.layout)
         self.refresh(); self.after(100, self.pump)
@@ -217,7 +220,8 @@ class App(tk.Tk):
                      bg="#000000", activebackground="#000000", highlightthickness=0)
         for w in (self.left, self.right): self.cv.itemconfig(self.wins[w], state="normal" if mode == "pack" else "hidden")
         for w in self.editor.panels: self.cv.itemconfig(self.wins[w], state="normal" if mode == "edit" else "hidden")
-        self.editor.set_visible(mode == "edit")
+        for w in self.shuffle.panels: self.cv.itemconfig(self.wins[w], state="normal" if mode == "shuffle" else "hidden")
+        self.editor.set_visible(mode == "edit"); self.shuffle.set_visible(mode == "shuffle")
         self.bg_src = self.bg_srcs.get(mode) or self.bg_srcs.get("pack"); self._bg_key = None
         self.cfg["tab"] = mode; self.layout()
 
@@ -439,7 +443,7 @@ class App(tk.Tk):
                                    f"{n} mod(s) selected to build. Ctrl+S saves the project here.")
 
     def on_close(self):
-        dirty = self.editor.dirty_files()
+        dirty = self.editor.dirty_files() + self.shuffle.dirty_files()
         if dirty: return self.confirm_quit(dirty)
         self.editor.save_cfg(); self.destroy()
 
@@ -452,13 +456,13 @@ class App(tk.Tk):
         self._quitbox = box
         names = [f.name for f in dirty]
         E.lab(box, "Unsaved changes", bg=dark).pack(anchor="w")
-        txt = (f"{len(names)} NPCFR file(s) have unsaved changes (saving the project does not save them):\n\n"
+        txt = (f"{len(names)} file(s) have unsaved changes (saving the project does not save them):\n\n"
                + "\n".join(names[:15]) + (f"\n... and {len(names) - 15} more" if len(names) > 15 else ""))
         E.lab(box, txt, bg=dark, fg=E.FG, justify="left", anchor="w", wraplength=480).pack(anchor="w", pady=(6, 0))
         msg = E.lab(box, "", bg=dark, fg="#ff6060", justify="left", wraplength=480); msg.pack(anchor="w")
         def close(): self._quitbox = None; box.destroy()
         def save_all():
-            bad = self.editor.save_all()
+            bad = (self.editor.save_all() if self.editor.dirty_files() else []) + self.shuffle.save_all()
             if bad: return msg.config(text="Not saved (they would be bad JSON):\n" + "\n".join(bad[:10]))
             self.editor.save_cfg(); self.destroy()
         def discard(): self.editor.save_cfg(); self.destroy()
@@ -498,6 +502,8 @@ class App(tk.Tk):
         self.cv.coords(self.wins[self.tabs], m, m)
         if self.mode == "edit":
             self.editor.place(W, H, top, self.bg_tf); return
+        if self.mode == "shuffle":
+            self.shuffle.place(W, H, top); return
         lw, rw = self.editor.pillar_widths(W)      # menus span the pillars edge to edge, like the editor
         self.cv.coords(self.wins[self.left], 0, top); self.cv.itemconfig(self.wins[self.left], width=lw, height=H - top)
         self.cv.coords(self.wins[self.right], W - rw, 0); self.cv.itemconfig(self.wins[self.right], width=rw, height=H)
