@@ -5556,6 +5556,19 @@ class Editor:
         if self.write_frames(cr, f"{cif}_{fp}{'_Low' if low else ''}{mood}{cen}", pngs, f"{'Censored portrait' if cen else 'Portrait'} {fp} ({state})"):
             self.pick_variant(low, mood)
 
+    def add_frames(self, kind, multi, low=None, mood=None):
+        """Right-click 'Add frame…' / 'Add frames…': pick PNGs in Explorer; they become frames -0, -1, ... in the order of
+        their file names (natural order: 2 before 10), exactly like dropping them. Censored on = saved as _Cen frames."""
+        what = "sprite" if kind == "sprite" else "portrait"
+        ft = [("PNG images", "*.png"), ("All files", "*.*")]
+        if multi: picked = filedialog.askopenfilenames(title=f"Add {what} frames (pick them all; file-name order = frame order)", filetypes=ft)
+        else:
+            one = filedialog.askopenfilename(title=f"Add one {what} frame", filetypes=ft); picked = [one] if one else []
+        pngs = sorted((p for p in picked if p), key=self._natural)
+        if not pngs: return
+        if kind == "sprite": self.drop_sprite(pngs)
+        else: self.drop_portrait(pngs, self.low.get() if low is None else low, self.mood.get() if mood is None else mood)
+
     def drop_sprite(self, pngs):
         r = self.cur()
         if r is None: return self.say("Pick a record first.")
@@ -5822,12 +5835,16 @@ class Editor:
         cv = self.cv
         for k in ("orig", "repl"):
             fl = self.views[k]["flat"]
-            cv.tag_bind(fl.item, "<Button-3>", lambda e, k=k: self.ctx_image(
+            add_s = [("Add frame…", lambda: self.add_frames("sprite", False)),
+                     ("Add frames…", lambda: self.add_frames("sprite", True))] if k == "repl" else []
+            cv.tag_bind(fl.item, "<Button-3>", lambda e, k=k, add_s=add_s: self.ctx_image(
                 e, self.shown_paths(k, "flat"), self.views[k]["flat"],
-                top=[("Fit zoom", lambda: (setattr(self, "zoom_dy", 0.0), setattr(self, "zoom_dx", 0.0), self.set_zoom(1.0)))]))
+                top=[("Fit zoom", lambda: (setattr(self, "zoom_dy", 0.0), setattr(self, "zoom_dx", 0.0), self.set_zoom(1.0)))] + add_s))
             po = self.views[k]["portrait"]
-            cv.tag_bind(po.item, "<Button-3>", lambda e, k=k: self.ctx_image(
-                e, self.shown_paths(k, "portrait"), self.views[k]["portrait"], top=[("Enlarge", lambda k=k: self.portrait_popup(k))]))
+            add_p = [("Add frame…", lambda: self.add_frames("portrait", False)),
+                     ("Add frames…", lambda: self.add_frames("portrait", True))] if k == "repl" else []
+            cv.tag_bind(po.item, "<Button-3>", lambda e, k=k, add_p=add_p: self.ctx_image(
+                e, self.shown_paths(k, "portrait"), self.views[k]["portrait"], top=[("Enlarge", lambda k=k: self.portrait_popup(k))] + add_p))
         cv.tag_bind(self.bigP.item, "<Button-3>", lambda e: self.ctx_image(
             e, self.shown_paths(self._bigk, "portrait") if self._bigk else [], self.bigP,
             top=[("Fit (zoom 1x)", self.big_fit), ("Close", self.close_big)]))
@@ -5835,6 +5852,8 @@ class Editor:
             for it in (v["bg"], v["im"]):
                 cv.tag_bind(it, "<Button-3>", lambda e, v=v: self.ctx_image(e, self.ctx_paths_variant(v["low"], v["mood"]), None,
                             top=[("Show this portrait", lambda: self.var_click(v["low"], v["mood"])),
+                                 ("Add frame…", lambda: self.add_frames("portrait", False, v["low"], v["mood"])),
+                                 ("Add frames…", lambda: self.add_frames("portrait", True, v["low"], v["mood"])),
                                  ("Paste from clipboard (Ctrl+V)", lambda: self.var_paste((v["low"], v["mood"]))),
                                  ("Copy (Ctrl+C)", lambda: self.var_copy((v["low"], v["mood"])))]))
         self.flb.bind("<Button-3>", self.ctx_json)
