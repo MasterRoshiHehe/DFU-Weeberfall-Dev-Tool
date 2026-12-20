@@ -92,11 +92,20 @@ Second tab of the same exe. Edits NPC Flat Replacer JSON (`Weeberfall-NPCFR-json
 [game-link/](game-link/README.md): press the pick key (Numpad 0, settable) on an NPC in game to open its record here, and see record and image edits
 in game live, without restarting.
 
-**Test room** (under the Game link panel, link mod 1.3+): fake where you are (region, building type, building faction,
-quality), spawn the open record's original NPC in front of you, remove or hide NPCs, and teleport into a building of a
-chosen type in Daggerfall, Wayrest, Sentinel or Orsinium. **Test this record** does all of it from the record's own
-conditions. Nothing is saved: leaving the building, loading a save or switching Test mode off undoes it (the real building
-data is also put back around every save). The region override needs Harmony.
+The panel is split into categories: **Connection** (connect, port, log), **Find the NPC's record** (open the looked-at
+NPC, pick key, follow aim, candidate records), **Send edits to the game** (live records/images, send now, replace NPCs
+again), the **Test room** (link mod 1.3+) and **Clean up** at the bottom (remove looked-at / spawned NPCs, hide and bring
+back the room's NPCs, forget sent edits).
+
+Test room:
+- **Spawn NPCs**: **Spawn this record** puts exactly the open record in front of you anywhere, ignoring its conditions
+  (link 1.7+); **Spawn original NPC** spawns the vanilla NPC and lets NPC Flat Replacer choose; **Spawn service NPC**
+  spawns any guild, temple, order, shop, bank, tavern, coven or mod service NPC with a working service window (link 1.5+).
+- **Fake place**: region, building type, building faction and quality the game should believe, plus **Reroll replacers**.
+- **Travel**: teleport into a building of the chosen type in Daggerfall, Wayrest, Sentinel or Orsinium, and back outside.
+
+Nothing is saved: leaving the building, loading a save or switching Fake place off undoes it (the real building data is
+also put back around every save). The region override needs Harmony.
 
 ## Is this safe?
 

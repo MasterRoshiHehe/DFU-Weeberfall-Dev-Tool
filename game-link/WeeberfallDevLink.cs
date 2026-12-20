@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.7.0";
+        public const string Version = "1.7.1";
         static Mod mod;
         public static DevLink Instance;
 
@@ -786,7 +786,7 @@ namespace WeeberfallDevLink
                 + (string.IsNullOrEmpty(label) ? "" : " (" + label + ")") + " (" + pool.Count + " choice(s))";
         }
 
-        // "Test this record": put exactly this record on the NPC, whatever region / building / faction / priority say.
+        // "Spawn this record": put exactly this record on the NPC, whatever region / building / faction / priority say.
         public static readonly Dictionary<GameObject, string> Forced = new Dictionary<GameObject, string>();
 
         public static string Force(GameObject go, string recordJson)
@@ -1210,7 +1210,7 @@ namespace WeeberfallDevLink
         static void OnLoadStart(DaggerfallWorkshop.Game.Serialization.SaveData_v1 data)
         {
             spawned.Clear(); hidden.Clear(); haveReal = false;
-            if (On) { On = false; L.Send(new J().S("t", "ctx").B("on", false).S("msg", "Test mode switched off: a save was loaded.").End()); }
+            if (On) { On = false; L.Send(new J().S("t", "ctx").B("on", false).S("msg", "Fake place switched off: a save was loaded.").End()); }
         }
 
         static bool InBuilding { get { var gm = GameManager.Instance; return gm != null && gm.IsPlayerInsideBuilding; } }
@@ -1277,8 +1277,8 @@ namespace WeeberfallDevLink
                 hidden.Clear();
             }
             else { On = true; ApplyBuilding(); }
-            string msg = !On ? "Test mode off: the real region and building are back."
-                : "Test mode on." + (Region >= 0 && !havePatch ? " Harmony is not loaded, so the region can't be faked (the rest works)." : "")
+            string msg = !On ? "Fake place off: the real region and building are back."
+                : "Fake place on." + (Region >= 0 && !havePatch ? " Harmony is not loaded, so the region can't be faked (the rest works)." : "")
                   + (InBuilding ? "" : " Building values apply once you are inside a building.");
             ShopFlags();
             SendCtx(msg, false);
@@ -1304,7 +1304,7 @@ namespace WeeberfallDevLink
                 return null;
             }
             if (!gm.IsPlayerInside)
-            {   // outside: a holder under the town (or the world), for "Test this record" anywhere
+            {   // outside: a holder under the town (or the world), for "Spawn this record" anywhere
                 var parent = gm.StreamingWorld && gm.StreamingWorld.CurrentPlayerLocationObject ? gm.StreamingWorld.CurrentPlayerLocationObject.transform : null;
                 var holder = parent ? parent.Find("DevLink Test People") : GameObject.Find("DevLink Test People") ? GameObject.Find("DevLink Test People").transform : null;
                 if (!holder) { holder = new GameObject("DevLink Test People").transform; holder.parent = parent; }
@@ -1374,12 +1374,12 @@ namespace WeeberfallDevLink
                 d = new Dictionary<string, fsData>(d);
                 d["faction"] = new fsData((long)svc.Faction);
                 d.Remove("sgroup");
-                SendCtx("Test mode on: " + svc.Group + ", " + svc.Label + " (building " + bt + ", faction " + gm.PlayerEnterExit.BuildingDiscoveryData.factionID + ").", true);
+                SendCtx("Fake place on: " + svc.Group + ", " + svc.Label + " (building " + bt + ", faction " + gm.PlayerEnterExit.BuildingDiscoveryData.factionID + ").", true);
             }
             var node = gm == null ? null : PeopleNode(out dungeon);
             string force = DevLink.Str(d, "force");
             if (!node) { L.SendLog("Spawn: could not find a place to put the NPC here."); return; }
-            if (force == null && !gm.IsPlayerInside) { L.SendLog("Spawn: go inside a building or dungeon first (NPC Flat Replacer only replaces NPCs there; Test this record works anywhere)."); return; }
+            if (force == null && !gm.IsPlayerInside) { L.SendLog("Spawn: go inside a building or dungeon first (NPC Flat Replacer only replaces NPCs there; Spawn this record works anywhere)."); return; }
             int ta = Int(d, "ta", -1), tr = Int(d, "tr", 0), count = Math.Max(1, Math.Min(20, Int(d, "count", 1)));
             if (ta < 0) { L.SendLog("Spawn: no texture archive given."); return; }
             int faction = FactionFor(Int(d, "sgroup", -1), Int(d, "faction", -1));
@@ -1430,7 +1430,7 @@ namespace WeeberfallDevLink
                 string res = "";
                 foreach (var g in forcedNow) res = Npcfr.Force(g, force);
                 forcedNow.Clear();
-                L.SendLog("Test this record: the spawned NPC " + res + ", ignoring region, building, faction, quality and Priority. "
+                L.SendLog("Spawn this record: the spawned NPC " + res + ", ignoring region, building, faction, quality and Priority. "
                     + "It keeps this record until you remove it.");
                 return;
             }

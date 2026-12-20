@@ -3442,6 +3442,23 @@ class Editor:
         self.build_on = on; self.repaint()
 
     # ---------- Game link (companion mod "Weeberfall Dev Tool Link", source in game-link/): replaces the right menu
+    def gl_section(self, P, title, tip=None):
+        """Category header inside the Game link panel: a dark rule and a big title. Returns the header row."""
+        tk.Frame(P, bg="#000000", height=2).pack(fill="x", pady=(8, 1))
+        row = tk.Frame(P, bg=PANEL); row.pack(fill="x")
+        l = olab(row, title, size=16); l.pack(side="left")
+        if tip: Tip(l, lambda e: tip)
+        return row
+
+    def gl_buttons(self, parent, items, cols=2):
+        """Grid of buttons (text, command, tip), cols per row, all the same width."""
+        g = tk.Frame(parent, bg=PANEL); g.pack(fill="x", pady=(2, 0))
+        for c in range(cols): g.columnconfigure(c, weight=1, uniform="b")
+        for i, (text, cmd, tip) in enumerate(items):
+            b = btn(g, text, cmd); b.grid(row=i // cols, column=i % cols, sticky="ew", padx=(0 if i % cols == 0 else 3, 0), pady=(0, 2))
+            Tip(b, lambda e, t=tip: t)
+        return g
+
     def game_panel(self, parent):
         cfg = self.app.cfg
         P = tk.Frame(parent, bg=PANEL)
@@ -3463,49 +3480,67 @@ class Editor:
         Tip(hl, lambda e: "Needs the Weeberfall Dev Tool Link mod in the game. Works only on this PC (127.0.0.1); nothing in the "
                           "game or on disk is changed for good: restart the game to undo everything.")
         btn(hd, "Close", lambda: self.toggle_game(False)).pack(side="right")
-        c = OCheck(hd, "Connect", self.gl_conn); c.pack(side="right", padx=(0, 6))
+
+        # --- Connection
+        self.gl_section(P, "Connection")
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x")
+        c = OCheck(r, "Connect to the game", self.gl_conn); c.pack(side="left")
         Tip(c, lambda e: "Keeps trying to connect while the game is not running, so you can leave it on")
-        self.gl_state = olab(P, "Not connected.", fg=DIM, wraplength=300, justify="left"); self.gl_state.pack(anchor="w", fill="x")
-        self.gl_look = olab(P, "Looking at: nothing", wraplength=300, justify="left"); self.gl_look.pack(anchor="w", fill="x", pady=(2, 0))
-        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(2, 0))
-        b = btn(r, "Open it here", lambda: self.gl_send({"t": "pick"})); b.pack(side="left")
-        Tip(b, lambda e: "Open the record of the NPC you look at (or talk to) in the game. Same as the pick key in game.")
-        b = btn(r, "Set pick key", self.gl_bind_key); b.pack(side="left", padx=(3, 0))
-        Tip(b, lambda e: "Then press the key you want in the game (Escape cancels). The tool remembers it and sets it again "
-                         "every time it connects. Default: Numpad 0 (mod setting Link > PickKey).")
-        c = OCheck(r, "Follow", self.gl_follow); c.pack(side="left", padx=(6, 0))
-        Tip(c, lambda e: "Follow my aim: open the record of every NPC you look at in the game, without pressing the pick key")
-        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="x", pady=(3, 0))
-        self.gl_lb = tk.Listbox(lf, height=3, bg=BG, fg=FG, selectbackground=ACCENT, relief="sunken", bd=2, highlightthickness=0,
-                                exportselection=False, activestyle="none")
-        self.gl_lb.pack(fill="x"); self.gl_lb.bind("<<ListboxSelect>>", lambda e: self.gl_pick_cand())
-        Tip(self.gl_lb, lambda e: "Records it could be: same flat, replacement and portrait as the picked NPC. Best first: the "
-                                  "ones whose conditions fit where you are, your own files, highest Priority. Click one to open it.")
-        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(3, 0))
-        c = OCheck(r, "Live records", self.gl_rec); c.pack(side="left")
-        Tip(c, lambda e: "Each changed JSON file goes to the game about once a second while you edit (saved or not). The game "
-                         "rebuilds NPC Flat Replacer's records and replaces the NPCs around you again.")
-        c = OCheck(r, "Live images", self.gl_img); c.pack(side="left", padx=(8, 0))
-        Tip(c, lambda e: "When a PNG of the shown record changes (paste, drop, your image editor), the game loads it at once. "
-                         "New portrait files reach Dynamic Portraits too (reopen the conversation).")
-        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(3, 0))
-        b = btn(r, "Send now", self.gl_send_now); b.pack(side="left")
-        Tip(b, lambda e: "Send this record's file and all its images (sprite frames + every portrait) to the game now")
-        b = btn(r, "Refresh", lambda: self.gl_send({"t": "refresh"})); b.pack(side="left", padx=(3, 0))
-        Tip(b, lambda e: "Replace the NPCs around you again")
-        b = btn(r, "Undo", self.gl_forget); b.pack(side="left", padx=(3, 0))
-        Tip(b, lambda e: "Make the game forget every record and image sent from here (back to its own files)")
         e = tk.Entry(r, textvariable=self.gl_port, width=6, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2)
         e.pack(side="right", ipady=1); e.bind("<Return>", lambda ev: self.gl_connect(restart=True))
         Tip(e, lambda ev: "Port: must match the mod's setting Link > Port (default 47630). Enter reconnects.")
-        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="x", pady=(3, 0))
+        olab(r, "Port").pack(side="right", padx=(0, 3))
+        self.gl_state = olab(P, "Not connected.", fg=DIM, wraplength=300, justify="left"); self.gl_state.pack(anchor="w", fill="x")
+        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="x", pady=(2, 0))
         self.gl_log_t = tk.Text(lf, height=2, bg=BG, fg=FG, relief="sunken", bd=2, wrap="word", font=("Consolas", 9),
                                 state="disabled", highlightthickness=0)
         sb = ttk.Scrollbar(lf, command=self.gl_log_t.yview, style="Stone.Vertical.TScrollbar"); self.gl_log_t.config(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y"); self.gl_log_t.pack(side="left", fill="both", expand=True)
         Tip(self.gl_log_t, lambda e: "Log of what went to and came from the game")
         self.gl_log_t.tag_configure("err", foreground="#ff6060")
+
+        # --- Find an NPC's record
+        hr = self.gl_section(P, "Find the NPC's record", "Open the record of an NPC you see in the game")
+        c = OCheck(hr, "Follow aim", self.gl_follow); c.pack(side="right")
+        Tip(c, lambda e: "Follow my aim: open the record of every NPC you look at in the game, without pressing the pick key")
+        self.gl_look = olab(P, "Looking at: nothing", wraplength=300, justify="left"); self.gl_look.pack(anchor="w", fill="x")
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x", pady=(2, 0))
+        b = btn(r, "Open looked-at NPC", lambda: self.gl_send({"t": "pick"})); b.pack(side="left")
+        Tip(b, lambda e: "Open the record of the NPC you look at (or talk to) in the game. Same as the pick key in game.")
+        b = btn(r, "Set pick key", self.gl_bind_key); b.pack(side="left", padx=(3, 0))
+        Tip(b, lambda e: "Then press the key you want in the game (Escape cancels). The tool remembers it and sets it again "
+                         "every time it connects. Default: Numpad 0 (mod setting Link > PickKey).")
+        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="x", pady=(3, 0))
+        self.gl_lb = tk.Listbox(lf, height=3, bg=BG, fg=FG, selectbackground=ACCENT, relief="sunken", bd=2, highlightthickness=0,
+                                exportselection=False, activestyle="none")
+        self.gl_lb.pack(fill="x"); self.gl_lb.bind("<<ListboxSelect>>", lambda e: self.gl_pick_cand())
+        Tip(self.gl_lb, lambda e: "Records it could be: same flat, replacement and portrait as the picked NPC. Best first: the "
+                                  "ones whose conditions fit where you are, your own files, highest Priority. Click one to open it.")
+
+        # --- Live edits
+        self.gl_section(P, "Send edits to the game", "Your edits show up in the running game; restart the game to drop them all")
+        r = tk.Frame(P, bg=PANEL); r.pack(fill="x")
+        c = OCheck(r, "Live records", self.gl_rec); c.pack(side="left")
+        Tip(c, lambda e: "Each changed JSON file goes to the game about once a second while you edit (saved or not). The game "
+                         "rebuilds NPC Flat Replacer's records and replaces the NPCs around you again.")
+        c = OCheck(r, "Live images", self.gl_img); c.pack(side="left", padx=(8, 0))
+        Tip(c, lambda e: "When a PNG of the shown record changes (paste, drop, your image editor), the game loads it at once. "
+                         "New portrait files reach Dynamic Portraits too (reopen the conversation).")
+        self.gl_buttons(P, [
+            ("Send this record now", self.gl_send_now, "Send this record's file and all its images (sprite frames + every portrait) to the game now"),
+            ("Replace NPCs again", lambda: self.gl_send({"t": "refresh"}), "Let NPC Flat Replacer replace the NPCs around you again")])
+
         self.test_room_ui(P)
+
+        # --- Clean up (always last)
+        self.gl_section(P, "Clean up")
+        self.gl_buttons(P, [
+            ("Remove looked-at", lambda: self.gl_send({"t": "despawn", "what": "aim"}),
+             "Remove the NPC you look at (a room's own NPC stays hidden until Unhide room NPCs or Fake place off)"),
+            ("Remove spawned", lambda: self.gl_send({"t": "despawn", "what": "spawned"}), "Remove every NPC you spawned with this tool"),
+            ("Hide room NPCs", lambda: self.gl_send({"t": "despawn", "what": "clear"}), "Hide the room's own NPCs"),
+            ("Unhide room NPCs", lambda: self.gl_send({"t": "despawn", "what": "restore"}), "Bring the hidden or removed NPCs of the room back"),
+            ("Forget sent edits", self.gl_forget, "Make the game forget every record and image sent from here (back to its own files)")])
         self.cv.after(300, self.gl_connect); self.cv.after(400, self.gl_pump)
         return P
 
@@ -3523,21 +3558,53 @@ class Editor:
         self.tr_fac = tk.StringVar(value=self.REAL); self.tr_q = tk.StringVar(value="")
         self.tr_city = tk.StringVar(value=cfg.get("tr_city", "Daggerfall"))
         self._tr_job = None; self._tr_after = None; self._tr_loading = False
-        hd = tk.Frame(P, bg=PANEL); hd.pack(fill="x", pady=(4, 0))
-        c = OCheck(hd, "Test room", self.tr_show); c.pack(side="left")
-        Tip(c, lambda e: "Test room: fake where you are in the game (region, building type, building faction, quality), spawn and "
-                         "remove NPCs, and teleport into a building of a type. Nothing is saved: leaving, loading or Test mode off undoes it.")
-        b = btn(hd, "Test this record", self.tr_test_record); b.pack(side="right")
-        Tip(b, lambda e: "Spawn this exact record in front of you, wherever you are (inside, outside, dungeon): it ignores region, "
-                         "building, faction, quality and Priority, and keeps this record until you remove it. The Test room fields are "
-                         "also set to the place its conditions ask for (for Conversation Mode and the other NPCs). Needs link 1.7.0.")
+        tk.Frame(P, bg="#000000", height=2).pack(fill="x", pady=(8, 1))
+        c = OCheck(P, "Test room", self.tr_show, size=16); c.pack(anchor="w")
+        Tip(c, lambda e: "Show or hide the test room tools: spawn NPCs, fake where you are (region, building type, building faction, "
+                         "quality) and teleport into a building of a type. Nothing is saved: leaving, loading or Fake place off undoes it.")
         body = tk.Frame(P, bg=PANEL); self.tr_body = body
+        self.tr_anchor = anchor = tk.Frame(P, bg=PANEL, height=0); anchor.pack(fill="x")
         def show(*a):
             cfg["tr_show"] = self.tr_show.get(); self.save_cfg_soon()
-            body.pack(fill="x") if self.tr_show.get() else body.pack_forget(); self.repaint()
+            body.pack(fill="x", before=anchor) if self.tr_show.get() else body.pack_forget(); self.repaint()
         self.tr_show.trace_add("write", show)
-        r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
-        c = OCheck(r, "Test mode", self.tr_on, command=self.tr_send_ctx); c.pack(side="left")
+
+        # --- Spawn NPCs
+        self.gl_section(body, "Spawn NPCs", "Spawned NPCs stand in front of you; Clean up removes them")
+        self.gl_buttons(body, [
+            ("Spawn this record", self.tr_test_record,
+             "Spawn this exact record in front of you, wherever you are (inside, outside, dungeon): it ignores region, building, "
+             "faction, quality and Priority, and keeps this record until you remove it. The Fake place fields are also set to the "
+             "place its conditions ask for (for Conversation Mode and the other NPCs). Needs link 1.7.0."),
+            ("Spawn original NPC", self.tr_spawn,
+             "Spawn this record's ORIGINAL vanilla NPC (Original archive/record, its Social group) in front of you, indoors. "
+             "NPC Flat Replacer then picks a replacer for it like for any NPC in this place, so it may not be this record.")])
+        # service NPCs: the list comes from the game (link 1.5+), so it covers what this game and its mods really offer
+        self.tr_svcs = []
+        self.tr_sgroup = tk.StringVar(value=cfg.get("tr_sgroup", "")); self.tr_svc = tk.StringVar(value=cfg.get("tr_svc", ""))
+        g = tk.Frame(body, bg=PANEL); g.pack(fill="x", pady=(2, 0)); g.columnconfigure(1, weight=1)
+        olab(g, "Service place").grid(row=0, column=0, sticky="w", padx=(0, 3))
+        self.tr_sgroup_cb = ttk.Combobox(g, textvariable=self.tr_sgroup, values=[], state="readonly", height=20, style="Stone.TCombobox", width=10)
+        self.tr_sgroup_cb.grid(row=0, column=1, sticky="ew", pady=1)
+        Tip(self.tr_sgroup_cb, lambda e: "Kind of place: a guild, a temple, a knightly order, shops, bank and tavern, witches covens, "
+                                         "or services other mods added (the list comes from the connected game)")
+        olab(g, "Service").grid(row=1, column=0, sticky="w", padx=(0, 3))
+        self.tr_svc_cb = ttk.Combobox(g, textvariable=self.tr_svc, values=[], state="readonly", height=20, style="Stone.TCombobox", width=10)
+        self.tr_svc_cb.grid(row=1, column=1, sticky="ew", pady=1)
+        self.gl_buttons(body, [
+            ("Spawn service NPC", self.tr_spawn_service,
+             "Spawn this service NPC in front of you (this record's original sprite, or a generic one), with the service's own "
+             "faction, and fake the building it needs (type + faction, Fake place on), so clicking it opens the real service window. "
+             "Outside, it teleports you into a building of that type in the Travel town first.")], cols=1)
+        def grp_changed(*a):
+            cfg["tr_sgroup"] = self.tr_sgroup.get(); self.save_cfg_soon(); self.tr_fill_services()
+        self.tr_sgroup.trace_add("write", grp_changed)
+        self.tr_svc.trace_add("write", lambda *a: (cfg.update(tr_svc=self.tr_svc.get()), self.save_cfg_soon()))
+
+        # --- Fake place
+        self.gl_section(body, "Fake place", "Make the game believe you are somewhere else, so NPC Flat Replacer picks replacers for that place")
+        r = tk.Frame(body, bg=PANEL); r.pack(fill="x")
+        c = OCheck(r, "Fake place on", self.tr_on, command=self.tr_send_ctx); c.pack(side="left")
         Tip(c, lambda e: "On: the game uses the values below instead of the real ones (Real = keep the game's own). Off: everything real again, "
                          "hidden NPCs come back.")
         q = tk.Entry(r, textvariable=self.tr_q, width=4, bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2); q.pack(side="right", ipady=1)
@@ -3548,64 +3615,35 @@ class Editor:
         bts = [self.REAL] + [D.label(D.BUILDING_TYPES, v) for v, _ in D.BUILDING_TYPES if v >= 0]
         facs = [self.REAL] + [D.label(D.FACTIONS, v) for v, _ in D.FACTIONS if v >= 0]
         for row, (lab, var, vals) in enumerate((("Region", self.tr_region, regs), ("Building", self.tr_btype, bts), ("Faction", self.tr_fac, facs))):
-            olab(g, lab).grid(row=row, column=0, sticky="w")
+            olab(g, lab).grid(row=row, column=0, sticky="w", padx=(0, 3))
             cb = ttk.Combobox(g, textvariable=var, values=vals, state="readonly", height=20, style="Stone.TCombobox", width=10)
             cb.grid(row=row, column=1, sticky="ew", pady=1)
         for v in (self.tr_region, self.tr_btype, self.tr_fac, self.tr_q): v.trace_add("write", lambda *a: self.tr_changed())
         r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
-        for it in (("Spawn", self.tr_spawn, "Spawn this record's ORIGINAL NPC (Original archive/record, its Social group) in front of "
-                                                         "you; NPC Flat Replacer then replaces it like any NPC here"),
-                               ("Remove", lambda: self.gl_send({"t": "despawn", "what": "aim"}), "Remove the NPC you look at (the room's own NPCs are hidden "
-                                                                                              "until Restore or Test mode off)"),
-                               ("Remove spawned", lambda: self.gl_send({"t": "despawn", "what": "spawned"}), "Remove every NPC you spawned here"),
-                               None,
-                               ("Hide room", lambda: self.gl_send({"t": "despawn", "what": "clear"}), "Hide the room's own NPCs"),
-                               ("Restore", lambda: self.gl_send({"t": "despawn", "what": "restore"}), "Bring the hidden NPCs back")):
-            text, cmd, tip = it if it else (None, None, None)
-            if text is None:
-                r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0)); continue
-            b = btn(r, text, cmd); b.pack(side="left", padx=(0, 3)); Tip(b, lambda e, t=tip: t)
-        # service NPCs: the list comes from the game (link 1.5+), so it covers what this game and its mods really offer
-        self.tr_svcs = []
-        self.tr_sgroup = tk.StringVar(value=cfg.get("tr_sgroup", "")); self.tr_svc = tk.StringVar(value=cfg.get("tr_svc", ""))
-        g = tk.Frame(body, bg=PANEL); g.pack(fill="x", pady=(2, 0)); g.columnconfigure(1, weight=1)
-        olab(g, "Service").grid(row=0, column=0, sticky="w")
-        self.tr_sgroup_cb = ttk.Combobox(g, textvariable=self.tr_sgroup, values=[], state="readonly", height=20, style="Stone.TCombobox", width=10)
-        self.tr_sgroup_cb.grid(row=0, column=1, sticky="ew", pady=1)
-        Tip(self.tr_sgroup_cb, lambda e: "Kind of place: a guild, a temple, a knightly order, shops, bank and tavern, witches covens, "
-                                         "or services other mods added (the list comes from the connected game)")
-        self.tr_svc_cb = ttk.Combobox(g, textvariable=self.tr_svc, values=[], state="readonly", height=20, style="Stone.TCombobox", width=10)
-        self.tr_svc_cb.grid(row=1, column=1, sticky="ew", pady=1)
-        b = btn(g, "Spawn", self.tr_spawn_service); b.grid(row=1, column=0, sticky="w", padx=(0, 3))
-        Tip(b, lambda e: "Spawn this service NPC in front of you (this record's original sprite, or a generic one), with the service's own "
-                         "faction, and fake the building it needs (type + faction, Test mode on), so clicking it opens the real service window. "
-                         "Outside, it teleports you into a building of that type in the town below first.")
-        def grp_changed(*a):
-            cfg["tr_sgroup"] = self.tr_sgroup.get(); self.save_cfg_soon(); self.tr_fill_services()
-        self.tr_sgroup.trace_add("write", grp_changed)
-        self.tr_svc.trace_add("write", lambda *a: (cfg.update(tr_svc=self.tr_svc.get()), self.save_cfg_soon()))
-        r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
         self.tr_reroll = tk.StringVar(value=cfg.get("tr_reroll", self.REROLLS[0][0]))
         if self.tr_reroll.get() not in [x[0] for x in self.REROLLS]: self.tr_reroll.set(self.REROLLS[0][0])
-        b = btn(r, "Reroll", self.tr_do_reroll); b.pack(side="left")
+        b = btn(r, "Reroll replacers", self.tr_do_reroll); b.pack(side="left")
         Tip(b, lambda e: "Give NPCs another replacer, picked at random:\n"
                          "Game picks = only records NPC Flat Replacer itself could choose here (highest Priority, most specific).\n"
                          "Fits here = every record whose conditions fit this place, any Priority.\n"
                          "Anything = every record for that NPC's sprite, ignoring region, building, faction, quality.\n"
-                         "Holds until the NPCs are replaced again (a record edit, Refresh or a Test room change).")
+                         "Holds until the NPCs are replaced again (a record edit, Replace NPCs again or a Fake place change).")
         cb = ttk.Combobox(r, textvariable=self.tr_reroll, values=[x[0] for x in self.REROLLS], state="readonly", width=24, style="Stone.TCombobox")
         cb.pack(side="left", padx=(3, 0), fill="x", expand=True)
         self.tr_reroll.trace_add("write", lambda *a: (cfg.update(tr_reroll=self.tr_reroll.get()), self.save_cfg_soon()))
-        r = tk.Frame(body, bg=PANEL); r.pack(fill="x", pady=(2, 0))
+
+        # --- Travel
+        self.gl_section(body, "Travel", "Real teleports (like the console's): save before if you care where you stand")
+        r = tk.Frame(body, bg=PANEL); r.pack(fill="x")
         olab(r, "Town").pack(side="left")
         cb = ttk.Combobox(r, textvariable=self.tr_city, values=[c[0] for c in self.TEST_CITIES], state="readonly", width=10, style="Stone.TCombobox")
-        cb.pack(side="left", padx=(3, 3))
+        cb.pack(side="left", padx=(3, 0), fill="x", expand=True)
         self.tr_city.trace_add("write", lambda *a: (cfg.update(tr_city=self.tr_city.get()), self.save_cfg_soon()))
-        b = btn(r, "Go inside", self.tr_goto); b.pack(side="left")
-        Tip(b, lambda e: "Teleport to this town and walk into a building of the Building type above (Real = a tavern). "
-                         "This is a real teleport (like the console's): save before if you care where you stand.")
-        b = btn(r, "Back", lambda: self.gl_send({"t": "back"})); b.pack(side="left", padx=(3, 0))
-        Tip(b, lambda e: "Teleport back outside where you were before the first Go inside")
+        self.gl_buttons(body, [
+            ("Go into a building", self.tr_goto,
+             "Teleport to this town and walk into a building of the Fake place Building type (Real = a tavern). "
+             "This is a real teleport (like the console's): save before if you care where you stand."),
+            ("Back outside", lambda: self.gl_send({"t": "back"}), "Teleport back outside where you were before the first Go into a building")])
         show()
 
     def tr_fill_services(self):
@@ -3676,9 +3714,9 @@ class Editor:
     def tr_test_record(self):
         r = self.cur()
         if r is None: return self.say("Open a record first.")
-        if not (self.gl and self.gl_hello): return self.say("Test this record: the game is not connected (Game link).")
+        if not (self.gl and self.gl_hello): return self.say("Spawn this record: the game is not connected (Game link).")
         spawn = self.tr_spawn_msg(r)
-        if not spawn: return self.say("Test this record: it has no Original archive/record.")
+        if not spawn: return self.say("Spawn this record: it has no Original archive/record.")
         spawn["force"] = json.dumps(r, ensure_ascii=False)     # link 1.7+: exactly this record, wherever you stand
         self.gl_send_now()
         regs = r.get("Regions") if isinstance(r.get("Regions"), list) else []
