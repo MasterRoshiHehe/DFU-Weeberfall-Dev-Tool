@@ -833,7 +833,8 @@ class Editor:
         wd = cfg.get("weeb") or (WEEB_DEFAULT if Path(WEEB_DEFAULT).is_dir() else "")
         self.weeb_dir = tk.StringVar(value=wd)
         self.sfw_dir = tk.StringVar(value=cfg.get("sfw", "")); self.censored = tk.BooleanVar(value=bool(cfg.get("censored", False)))
-        self.cen_portrait = tk.BooleanVar(value=bool(cfg.get("cen_portrait", False)))   # portraits: Regular / Censored (_Cen set)
+        self.cen_portrait = tk.BooleanVar(value=bool(cfg.get("cen_portrait", False)))   # Regular / Censored (_Cen set)
+        self.censored.set(self.cen_portrait.get())     # one switch for portrait + sprite (the portrait window's button)
         self.sfw_index = None; self._size_cache = {}; self._iss_cache = {}
         self.others = list(cfg.get("others", [])); self.patch_dir = tk.StringVar(value=cfg.get("patch_dir", ""))
         self.view = tk.StringVar(value="All")
@@ -975,20 +976,14 @@ class Editor:
             self.big_btns[k] = (b, t)
         # Regular / Censored button in the replacement portrait frame's top-left corner: the same button switches back
         self.cen_btn = btn(self.cv, "Regular", self.toggle_cen_portrait)
-        Tip(self.cen_btn, lambda e: "Portraits: Regular or Censored. Censored shows and edits Weeberfall DE's _Cen portraits "
-                                    "(<name>_Cen-N.png, <name>_Low_Cen-N.png ...) with every feature: drop new frames, spots, mouth, "
-                                    "tags, moods. Click again to switch back.")
+        Tip(self.cen_btn, lambda e: "Regular or Censored, for the portrait AND the sprite. Censored shows and edits Weeberfall DE's "
+                                    "_Cen files (<name>_Cen-N.png, <name>_Low_Cen-N.png, <archive>_<record>_Cen-N.png ...) with every "
+                                    "feature: dropped portraits and sprites are saved as _Cen frames, spots, mouth, tags, moods. "
+                                    "Click again to switch back.")
         self.cen_btn_win = self.cv.create_window(0, 0, window=self.cen_btn, anchor="sw", tags=("edview",))
         self.mirror_btn = btn(self.cv, "Mirror", self.mirror_settings)
         Tip(self.mirror_btn, lambda e: self.mirror_tip())
         self.mirror_win = self.cv.create_window(0, 0, window=self.mirror_btn, anchor="sw", tags=("edview",))
-        # the sprite's own Regular / Censored button, above the replacement sprite (same button switches back)
-        self.cen_spr_btn = btn(self.cv, "Regular", self.toggle_censored)
-        Tip(self.cen_spr_btn, lambda e: "Sprite: Regular or Censored. Censored shows Weeberfall DE's _Cen sprite "
-                                        "(<archive>_<record>_Cen-N.png) where one exists, like the game with Censored on, and PNGs you "
-                                        "drop on the sprite are saved as _Cen frames. Regular drops replace the normal frames. "
-                                        "Portraits have their own button above the portrait.")
-        self.cen_spr_win = self.cv.create_window(0, 0, window=self.cen_spr_btn, anchor="nw", tags=("edview",))
         self.paint_cen_btn()
         # player-height arrows at the scene edges (hover shows the value)
         self.show_player = tk.BooleanVar(value=self.app.cfg.get("player_h", True))
@@ -2093,8 +2088,6 @@ class Editor:
             V["title"].place(x, 30, "s", 300)
             self.cv.coords(self.pod_btns[k][1], x, 36)
             V["flat"].set_box(x, g["foot"], (g["rx"] - g["lx"]) / 2 * 0.9, max(60, g["foot"] - sprite_top))
-            if k == "repl":     # Regular/Censored for the sprite: top-left of the replacement sprite's area
-                self.cv.coords(self.cen_spr_win, x - (g["rx"] - g["lx"]) / 2 * 0.45, sprite_top - 8)
             V["finfo"].place(x, max(g["foot"] + 8, g["ptop"] + (g["pbot"] - g["ptop"]) * 0.55), "n", int(g["pwid"] * 1.05))
             bx, by = px_ + fs / 2 - 13, cy - fs / 2 + 13                # enlarge button in the frame's top-right corner
             self.cv.coords(self.big_btns[k][0], bx - 9, by - 9, bx + 9, by + 9); self.cv.coords(self.big_btns[k][1], bx, by)
@@ -2793,14 +2786,13 @@ class Editor:
 
     def toggle_censored(self):
         """Sprite window: Regular <-> Censored (the _Cen sprite set)."""
-        self.censored.set(not self.censored.get())
-        self.save_cfg_soon(); self.reload_index_only(); self.paint_cen_btn(); self.refresh_preview()
+        self.toggle_cen_portrait(); return
         self.say("Sprite window: Censored. It shows the _Cen sprite where one exists; PNGs you drop now are saved as _Cen frames."
                  if self.censored.get() else "Sprite window: Regular.")
 
     def toggle_cen_portrait(self):
         """Portrait window: Regular <-> Censored (the _Cen portrait set, with its own spots, mouth and tags)."""
-        self.cen_portrait.set(not self.cen_portrait.get())
+        self.cen_portrait.set(not self.cen_portrait.get()); self.censored.set(self.cen_portrait.get())   # one switch: portrait + sprite
         self.save_cfg_soon(); self.reload_index_only(); self.paint_cen_btn(); self.refresh_preview()
         self._lt_vis = None
         try: self.lt_show(); self.pf_view_show()
@@ -2858,10 +2850,6 @@ class Editor:
         if b is None: return
         on = self.cen_portrait.get(); t = "Censored" if on else "Regular"
         img = btn_face(t, on, 12); b.config(image=img[0], width=img[1], height=img[2]); b._img = img
-        b = getattr(self, "cen_spr_btn", None)
-        if b is not None:
-            on = self.censored.get(); img = btn_face("Censored sprite" if on else "Regular sprite", on, 12)
-            b.config(image=img[0], width=img[1], height=img[2]); b._img = img
 
     def index_roots(self):
         """(Censored on: the censor patch first.) Weeberfall mod (only its Textures/Sound, not backups), then StreamingAssets,
@@ -5531,11 +5519,6 @@ class Editor:
         cen = D.CEN if self.censored.get() else ""
         if not tex: return
         base = f"{ra:03d}_{rr}{cen}"
-        has_old = any(re.fullmatch(re.escape(base.lower()) + r"-\d+\.png", q.name.lower()) for q in tex.iterdir() if q.is_file())
-        if not has_old and not cen and self.cen_portrait.get() and not messagebox.askyesno(
-                "Drop on the sprite", f"The sprite is set to REGULAR (the portrait is Censored).\n\nSave the {len(pngs)} PNG(s) as the "
-                f"regular sprite {base}-0.png ...?\n\nNo = cancel; switch the sprite button to Censored sprite first for _Cen frames."):
-            return
         self.write_frames(tex, base, pngs, f"{'CENSORED sprite' if cen else 'REGULAR sprite'} {ra}_{rr}")
 
     # ---------- double-click a sprite/portrait: open the shown frame in the default image editor, reload when saved
