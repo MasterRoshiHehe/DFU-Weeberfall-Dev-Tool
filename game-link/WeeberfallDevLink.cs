@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.7.2";
+        public const string Version = "1.7.3";
         static Mod mod;
         public static DevLink Instance;
 
@@ -1095,28 +1095,35 @@ namespace WeeberfallDevLink
                 var parse = t.GetMethod("ParseClickJson", S);
                 var fc = t.GetField("clickRecords", S); var fp = t.GetField("portraitRecords", S);
                 if (load == null || parse == null || fc == null || fp == null) return "";
+                // DP 1.9.0+: censored squares (ClickRegionsCen) sit in their own list; older DP has none
+                var fcc = t.GetField("clickRecordsCen", S);
                 var c = fc.GetValue(null) as IList; var p = fp.GetValue(null) as IList;
-                if (baseClick == null || c == null || p == null || c != lastC || p != lastP)
+                var cc = fcc == null ? null : fcc.GetValue(null) as IList;
+                if (baseClick == null || c == null || p == null || c != lastC || p != lastP || cc != lastCC)
                 {
                     // the files' squares, read once (DP's own load parses every NPCFR JSON: slow)
                     load.Invoke(null, null);
                     c = fc.GetValue(null) as IList; p = fp.GetValue(null) as IList;
+                    cc = fcc == null ? null : fcc.GetValue(null) as IList;
                     baseClick = new List<object>(); foreach (var o in c) baseClick.Add(o);
                     basePortrait = new List<object>(); foreach (var o in p) basePortrait.Add(o);
+                    baseClickCen = new List<object>(); if (cc != null) foreach (var o in cc) baseClickCen.Add(o);
                 }
                 c.Clear(); foreach (var o in baseClick) c.Add(o);
                 p.Clear(); foreach (var o in basePortrait) p.Add(o);
-                lastC = c; lastP = p;
-                int c0 = c.Count, p0 = p.Count;
+                if (cc != null) { cc.Clear(); foreach (var o in baseClickCen) cc.Add(o); }
+                lastC = c; lastP = p; lastCC = cc;
+                int c0 = c.Count, p0 = p.Count, cc0 = cc == null ? 0 : cc.Count;
                 foreach (var text in texts) parse.Invoke(null, new object[] { text });
                 MoveToFront(c, c0); MoveToFront(p, p0);   // the tool's versions win over the files on disk
+                if (cc != null) MoveToFront(cc, cc0);
                 return " Dynamic Portraits' Lower click squares updated.";
             }
             catch (Exception e) { Debug.LogWarning("[DevLink] Dynamic Portraits click squares: " + e.Message); return ""; }
         }
 
-        static List<object> baseClick, basePortrait;
-        static IList lastC, lastP;
+        static List<object> baseClick, basePortrait, baseClickCen;
+        static IList lastC, lastP, lastCC;
 
         // Conversation Mode remembers per portrait whether it has any _Low art (files / .dfmod only) and frames the
         // Upper spot when not. A _Low frame sent from the tool counts as art.
@@ -1742,6 +1749,11 @@ namespace WeeberfallDevLink
                 if (inst == null || fFocus == null || parse == null) return " Conversation Mode found, but not its portrait data (version changed?): not updated.";
                 fFocus.SetValue(inst, Activator.CreateInstance(fFocus.FieldType));
                 var l1 = fTagOnly == null ? null : fTagOnly.GetValue(inst) as IList; if (l1 != null) l1.Clear();
+                // CM 0.78.0+: censored spots/tags (PortraitFocusCen / PortraitTagsCen) have their own lists; reset them too
+                var fFocusCen = cm.GetField("focusRecordsCen", S | I);
+                if (fFocusCen != null) fFocusCen.SetValue(fFocusCen.IsStatic ? null : inst, Activator.CreateInstance(fFocusCen.FieldType));
+                var fTagCen = cm.GetField("tagOnlyRecordsCen", S | I);
+                var l1c = fTagCen == null ? null : fTagCen.GetValue(fTagCen.IsStatic ? null : inst) as IList; if (l1c != null) l1c.Clear();
                 var l2 = fNpcTags == null ? null : fNpcTags.GetValue(fNpcTags.IsStatic ? null : inst) as IList; if (l2 != null) l2.Clear();
                 if (moClear != null) moClear.Invoke(null, null);
                 int files = 0;
