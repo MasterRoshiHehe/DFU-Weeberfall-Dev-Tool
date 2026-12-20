@@ -3528,8 +3528,9 @@ class Editor:
         Tip(c, lambda e: "Test room: fake where you are in the game (region, building type, building faction, quality), spawn and "
                          "remove NPCs, and teleport into a building of a type. Nothing is saved: leaving, loading or Test mode off undoes it.")
         b = btn(hd, "Test this record", self.tr_test_record); b.pack(side="right")
-        Tip(b, lambda e: "Send this record to the game, fake exactly the place its conditions ask for and spawn its original NPC "
-                         "in front of you. Outside, it teleports you into a fitting building first (town below).")
+        Tip(b, lambda e: "Spawn this exact record in front of you, wherever you are (inside, outside, dungeon): it ignores region, "
+                         "building, faction, quality and Priority, and keeps this record until you remove it. The Test room fields are "
+                         "also set to the place its conditions ask for (for Conversation Mode and the other NPCs). Needs link 1.7.0.")
         body = tk.Frame(P, bg=PANEL); self.tr_body = body
         def show(*a):
             cfg["tr_show"] = self.tr_show.get(); self.save_cfg_soon()
@@ -3678,6 +3679,7 @@ class Editor:
         if not (self.gl and self.gl_hello): return self.say("Test this record: the game is not connected (Game link).")
         spawn = self.tr_spawn_msg(r)
         if not spawn: return self.say("Test this record: it has no Original archive/record.")
+        spawn["force"] = json.dumps(r, ensure_ascii=False)     # link 1.7+: exactly this record, wherever you stand
         self.gl_send_now()
         regs = r.get("Regions") if isinstance(r.get("Regions"), list) else []
         region = next((x for x in regs if isinstance(x, int) and 0 <= x < len(D.REGIONS)), -1)
@@ -3713,7 +3715,7 @@ class Editor:
         after, self._tr_after = self._tr_after, None
         if not after: return
         spawn, city = after
-        if m.get("loc") in ("Building", "Dungeon"):
+        if spawn.get("force") or m.get("loc") in ("Building", "Dungeon"):
             self.gl_send(spawn)
         else:
             v = self.tr_values()

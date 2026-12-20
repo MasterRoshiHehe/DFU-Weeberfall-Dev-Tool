@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.6.1";
+        public const string Version = "1.7.0";
         static Mod mod;
         public static DevLink Instance;
 
@@ -414,6 +414,7 @@ namespace WeeberfallDevLink
             int reset = Npcfr.ResetNpcs();
             Npcfr.RequestPass();
             for (int i = 0; i < 12; i++) yield return null;   // NPCFR waits 5 frames before its pass
+            Npcfr.ReapplyForced();
             int now = 0;
             foreach (var sn in FindObjectsOfType<StaticNPC>())
             {
@@ -783,6 +784,56 @@ namespace WeeberfallDevLink
             string label = recType.GetField("FlatTextureName") != null ? (Get(crec, "FlatTextureName") as string) : null;
             return "now " + GetInt(crec, "ReplaceTextureArchive", 0) + "_" + GetInt(crec, "ReplaceTextureRecord", 0)
                 + (string.IsNullOrEmpty(label) ? "" : " (" + label + ")") + " (" + pool.Count + " choice(s))";
+        }
+
+        // "Test this record": put exactly this record on the NPC, whatever region / building / faction / priority say.
+        public static readonly Dictionary<GameObject, string> Forced = new Dictionary<GameObject, string>();
+
+        public static string Force(GameObject go, string recordJson)
+        {
+            if (!go || string.IsNullOrEmpty(recordJson)) return "nothing to force";
+            if (replaceMethod == null) replaceMethod = frType.GetMethod("ReplaceBillboard", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (replaceMethod == null) return "NPC Flat Replacer's ReplaceBillboard not found";
+            var listType = typeof(List<>).MakeGenericType(recType);
+            var pf = Parse("__devlink_force", "[" + recordJson + "]", listType);
+            if (pf.Bad || pf.Entries.Count == 0) return "the record could not be read (bad JSON, or its replacement graphics are missing)";
+            var kv = pf.Entries[0];
+            var rec = entryRecord.GetValue(kv.Value);
+            recType.GetField("Regions").SetValue(rec, new int[] { -1 });
+            foreach (var f in new[] { "FactionId", "BuildingType", "SocialGroup" }) recType.GetField(f).SetValue(rec, -1);
+            recType.GetField("QualityMin").SetValue(rec, 1); recType.GetField("QualityMax").SetValue(rec, 20);
+            recType.GetField("LocationTypes").SetValue(rec, 0);
+            var pr = recType.GetField("Priority");
+            if (pr != null && Convert.ToInt32(pr.GetValue(rec)) < 0) pr.SetValue(rec, Convert.ChangeType(0, pr.FieldType));
+            var gm = GameManager.Instance;
+            bool dungeon = gm.IsPlayerInsideDungeon || gm.IsPlayerInsideCastle;
+            var dict = dictField.GetValue(Instance()) as IDictionary;
+            if (dict == null) return "NPC Flat Replacer has no record table";
+            uint key = kv.Key;
+            object old = dict.Contains(key) ? dict[key] : null;
+            var one = Array.CreateInstance(entryType, 1); one.SetValue(kv.Value, 0);
+            ResetOne(go);
+            dict[key] = one;
+            try
+            {
+                var ps = replaceMethod.GetParameters();
+                var lt = Enum.ToObject(ps[4].ParameterType.IsByRef ? ps[4].ParameterType.GetElementType() : ps[4].ParameterType, dungeon ? 2 : 1);
+                replaceMethod.Invoke(Instance(), new object[] { go.transform, gm.PlayerGPS, gm, gm.PlayerEnterExit.BuildingDiscoveryData, lt });
+            }
+            catch (Exception e) { return "NPC Flat Replacer refused it: " + (e.InnerException ?? e).Message; }
+            finally { if (old != null) dict[key] = old; else dict.Remove(key); }
+            Forced[go] = recordJson;
+            return "shows " + GetInt(rec, "ReplaceTextureArchive", 0) + "_" + GetInt(rec, "ReplaceTextureRecord", 0);
+        }
+
+        // after NPC Flat Replacer replaced the room again, the tested NPCs get their record back
+        public static void ReapplyForced()
+        {
+            foreach (var kv in new List<KeyValuePair<GameObject, string>>(Forced))
+            {
+                if (!kv.Key) { Forced.Remove(kv.Key); continue; }
+                Force(kv.Key, kv.Value);
+            }
         }
 
         public static void RequestPass()
@@ -1252,6 +1303,13 @@ namespace WeeberfallDevLink
                     }
                 return null;
             }
+            if (!gm.IsPlayerInside)
+            {   // outside: a holder under the town (or the world), for "Test this record" anywhere
+                var parent = gm.StreamingWorld && gm.StreamingWorld.CurrentPlayerLocationObject ? gm.StreamingWorld.CurrentPlayerLocationObject.transform : null;
+                var holder = parent ? parent.Find("DevLink Test People") : GameObject.Find("DevLink Test People") ? GameObject.Find("DevLink Test People").transform : null;
+                if (!holder) { holder = new GameObject("DevLink Test People").transform; holder.parent = parent; }
+                return holder;
+            }
             if (gm.IsPlayerInsideDungeon || gm.IsPlayerInsideCastle)
             {
                 dungeon = true;
@@ -1319,7 +1377,9 @@ namespace WeeberfallDevLink
                 SendCtx("Test mode on: " + svc.Group + ", " + svc.Label + " (building " + bt + ", faction " + gm.PlayerEnterExit.BuildingDiscoveryData.factionID + ").", true);
             }
             var node = gm == null ? null : PeopleNode(out dungeon);
-            if (!node) { L.SendLog("Spawn: go inside a building or dungeon first (NPC Flat Replacer only works there)."); return; }
+            string force = DevLink.Str(d, "force");
+            if (!node) { L.SendLog("Spawn: could not find a place to put the NPC here."); return; }
+            if (force == null && !gm.IsPlayerInside) { L.SendLog("Spawn: go inside a building or dungeon first (NPC Flat Replacer only replaces NPCs there; Test this record works anywhere)."); return; }
             int ta = Int(d, "ta", -1), tr = Int(d, "tr", 0), count = Math.Max(1, Math.Min(20, Int(d, "count", 1)));
             if (ta < 0) { L.SendLog("Spawn: no texture archive given."); return; }
             int faction = FactionFor(Int(d, "sgroup", -1), Int(d, "faction", -1));
@@ -1359,13 +1419,24 @@ namespace WeeberfallDevLink
                 var npc = go.AddComponent<StaticNPC>();
                 if (dungeon) npc.SetLayoutData(rec, 0); else npc.SetLayoutData(rec, gm.PlayerEnterExit.BuildingDiscoveryData.buildingKey);
                 spawned.Add(go);
+                if (force != null && Npcfr.Find()) forcedNow.Add(go);
                 made++;
             }
             FactionFile.FactionData fdat; string fname = gm.PlayerEntity.FactionData.GetFactionData(faction, out fdat) ? fdat.name : "?";
             L.SendLog("Spawned " + made + " x " + ta + "_" + tr + " (faction " + faction + " " + fname + ", social group " + fdat.sgroup + ", "
                 + (gender == 1 ? "female" : "male") + ").");
+            if (force != null && Npcfr.Find())
+            {
+                string res = "";
+                foreach (var g in forcedNow) res = Npcfr.Force(g, force);
+                forcedNow.Clear();
+                L.SendLog("Test this record: the spawned NPC " + res + ", ignoring region, building, faction, quality and Priority. "
+                    + "It keeps this record until you remove it.");
+                return;
+            }
             if (Npcfr.Find()) L.StartCoroutine(L.Refresh("Spawned."));
         }
+        static readonly List<GameObject> forcedNow = new List<GameObject>();
 
         public static void Despawn(string what)
         {
@@ -1381,7 +1452,7 @@ namespace WeeberfallDevLink
             else if (what == "spawned")
             {
                 foreach (var g in spawned) if (g) { UnityEngine.Object.Destroy(g); n++; }
-                spawned.Clear();
+                spawned.Clear(); Npcfr.Forced.Clear();
             }
             else if (what == "clear")   // hide the room's own NPCs
             {
