@@ -95,6 +95,7 @@ def read_creature_races(text):
         key = "".join(key.strip().split())
         if key.lower().startswith("race:"): key = key[5:]
         show = show.strip() or key
+        if key.lower() == "vampire": continue      # the editor offers Vampire itself, stored as the plain word (CM reads both)
         if key and all(k.lower() != key.lower() for k, _ in out): out.append((key, show))
     return out
 
@@ -162,6 +163,7 @@ def group_tag(r, group):
     vals = next(v for g, v, _ in TAG_GROUPS if g == group)
     tags = r.get("NpcTags") if r else None
     for t in tags if isinstance(tags, list) else []:
+        if str(t).lower() == "race:vampire" and "Vampire" in vals: return "Vampire"     # CM 0.81.2 spelling, same meaning
         for v in vals:
             if str(t).lower() == v.lower(): return v
     return None
@@ -170,6 +172,7 @@ def group_tag(r, group):
 def set_group_tag(r, group, value):
     """Set group's tag on r (None = none), keeping every other tag; removes NpcTags when it ends up empty."""
     vals = {v.lower() for g, vs, _ in TAG_GROUPS if g == group for v in vs}
+    if "vampire" in vals: vals.add("race:vampire")
     tags = [t for t in r.get("NpcTags") if str(t).lower() not in vals] if isinstance(r.get("NpcTags"), list) else []
     if value: tags.append(value)
     if tags: N.set_field(r, "NpcTags", tags)
