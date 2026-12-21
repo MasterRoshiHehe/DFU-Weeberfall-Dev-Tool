@@ -181,6 +181,7 @@ class ShuffleEditor:
         out = []
         for kind, sub in (("rules", "InteriorShuffle"), ("poses", "NpcPoses")):
             ours, theirs = self.folder(kind), g / sub
+            if ours is not None and ours.name.lower() == sub.lower() and self.is_mo2(ours): continue     # MO2 maps it there
             if ours is None or os.path.normcase(os.path.normpath(str(ours))) != os.path.normcase(os.path.normpath(str(theirs))):
                 out.append((kind, ours, theirs))
         return out
@@ -213,8 +214,16 @@ class ShuffleEditor:
         return p / ("InteriorShuffle" if kind == "rules" else "NpcPoses") if p else None
 
     @staticmethod
-    def folder_warning(path, sub):
+    def is_mo2(path):
+        """<MO2 mod>/InteriorShuffle: MO2 maps a mod folder's contents onto the game's StreamingAssets (its mods hold
+        Mods/<name>.dfmod), so this folder is StreamingAssets/InteriorShuffle for a game started from MO2."""
+        try: return path is not None and (path.parent / "meta.ini").is_file()
+        except Exception: return False
+
+    @classmethod
+    def folder_warning(cls, path, sub):
         if path is None: return ""
+        if path.name.lower() == sub.lower() and cls.is_mo2(path): return ""
         if path.name.lower() != sub.lower() or path.parent.name.lower() != "streamingassets":
             return f"Not a ...\\StreamingAssets\\{sub} folder: the game will not read these files there."
         return ""
@@ -263,6 +272,7 @@ class ShuffleEditor:
         self.files = []; self.fi = None; self.ei = None
         rd, pd = self.folder("rules"), self.folder("poses")
         mm = self.game_mismatch()
+        mo2 = [k for k, d in (("rules", rd), ("poses", pd)) if self.is_mo2(d)]
         if mm:      # the connected game reads another folder: the rules saved here would never reach it
             warn = ("THE GAME DOES NOT READ THIS FOLDER. It reads " + " and ".join(str(t) for _, _, t in mm)
                     + ". Click Use the game's folders.")
@@ -272,7 +282,14 @@ class ShuffleEditor:
             at = self.folder_lab if self.folder_lab.winfo_manager() else (self.fd_box if self.fd_on else self.fd_top)
             self.gf_btn.pack(anchor="w", pady=(2, 0), after=at)
         else: self.gf_btn.pack_forget()
-        self.folder_lab.config(text=(f"Rules: {tail(rd)}\nPoses: {tail(pd)}" if rd or pd else "Folders not set (Folders).") + (f"\n{warn}" if warn else ""),
+        if mo2 and not warn:
+            warn = ""
+            note = ("MO2 mod folder: the game sees it as StreamingAssets when you start it from MO2. MO2 may only see NEW files "
+                    "made while the game runs after a restart, so after making a new file, restart the game from MO2 once (edits to existing files "
+                    "reach it while it runs).")
+        else: note = ""
+        self.folder_lab.config(text=(f"Rules: {tail(rd)}\nPoses: {tail(pd)}" if rd or pd else "Folders not set (Folders).")
+                               + (f"\n{warn}" if warn else "") + (f"\n{note}" if note else ""),
                                fg=E.WARN if warn else DIM)
         for kind, d in (("rules", rd), ("poses", pd)):
                 sub = d.name if d else ""
