@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.8.2";
+        public const string Version = "1.8.3";
         static Mod mod;
         public static DevLink Instance;
 
@@ -223,6 +223,7 @@ namespace WeeberfallDevLink
                 case "ctx": TestRoom.SetContext(d); break;
                 case "spawn": TestRoom.Spawn(d); break;
                 case "despawn": TestRoom.Despawn(Str(d, "what") ?? "aim"); break;
+                case "svcboost": if (d.ContainsKey("on") && d["on"].IsBool && !d["on"].AsBool) SendLog(ServiceBoost.Undo()); break;
                 case "goto": StartCoroutine(TestRoom.Goto(d)); break;
                 case "reroll": DoReroll(Str(d, "what") ?? "room", Str(d, "mode") ?? "game"); break;
                 case "back": StartCoroutine(TestRoom.Back()); break;
@@ -1387,6 +1388,8 @@ namespace WeeberfallDevLink
                 d["faction"] = new fsData((long)svc.Faction);
                 d.Remove("sgroup");
                 SendCtx("Fake place on: " + svc.Group + ", " + svc.Label + " (building " + bt + ", faction " + gm.PlayerEnterExit.BuildingDiscoveryData.factionID + ").", true);
+                fsData bv;
+                if (d.TryGetValue("boost", out bv) && bv.IsBool && bv.AsBool) L.SendLog(ServiceBoost.Apply(svc));
             }
             var node = gm == null ? null : PeopleNode(out dungeon);
             string force = DevLink.Str(d, "force");
@@ -1688,6 +1691,129 @@ namespace WeeberfallDevLink
             var sb = new StringBuilder("\"");
             foreach (char c in s ?? "") { if (c == '"' || c == '\\') sb.Append('\\').Append(c); else if (c < 32) sb.Append(' '); else sb.Append(c); }
             return sb.Append('"').ToString();
+        }
+    }
+
+
+    // ==================================================================== debug power-up: what a service NPC needs from the player
+    // Mirrors DFU 1.1.1: PlayerActivate.StaticNPCClick picks the guild group (building faction's ggroup, else the NPC faction's),
+    // DaggerfallGuildServicePopupWindow.DoGuildService asks guild.CanAccessService(service) (Guild/MagesGuild/FightersGuild/
+    // ThievesGuild/DarkBrotherhood/Temple/KnightlyOrder/NonMemberGuild override it by rank), Guild.CalculateNewRank keeps a rank
+    // only while rep >= Guild.rankReqReputation[rank], DaggerfallGuildServiceTraining needs 12 h since the last training and the
+    // gold, TalkManager.GetNPCGreetingRecord lets an NPC refuse to talk unless faction rep (+ social group rep) >= a roll of -10..5.
+    // Everything changed is remembered (first old value) and put back by Undo (editor: untick the box).
+    public static class ServiceBoost
+    {
+        class Prev { public FactionFile.GuildGroups Group; public IGuild Guild; public int Rank, LastRankChange; }
+        static readonly Dictionary<int, int> oldRep = new Dictionary<int, int>();
+        static readonly List<KeyValuePair<FactionFile.GuildGroups, IGuild>> joined = new List<KeyValuePair<FactionFile.GuildGroups, IGuild>>();
+        static readonly List<Prev> removed = new List<Prev>();
+        static readonly Dictionary<IGuild, int> oldRank = new Dictionary<IGuild, int>();
+        static int goldAdded;
+        static uint? oldTraining;
+        public const int Gold = 100000;
+
+        static readonly FieldInfo LastRankField = typeof(Guild).GetField("lastRankChange", BindingFlags.NonPublic | BindingFlags.Instance);
+        static int LastRank(IGuild g) { return LastRankField != null && g is Guild ? (int)LastRankField.GetValue(g) : 0; }
+
+        static string FName(int id)
+        {
+            FactionFile.FactionData f;
+            return GameManager.Instance.PlayerEntity.FactionData.GetFactionData(id, out f) ? f.name : ("faction " + id);
+        }
+
+        static void RaiseRep(int id, int min, List<string> notes)
+        {
+            var fd = GameManager.Instance.PlayerEntity.FactionData;
+            FactionFile.FactionData f;
+            if (id <= 0 || !fd.GetFactionData(id, out f)) return;
+            int now = fd.GetReputation(id);
+            if (now >= min) return;
+            if (!oldRep.ContainsKey(id)) oldRep[id] = now;
+            fd.SetReputation(id, min);
+            notes.Add(FName(id) + " rep " + now + " -> " + min);
+        }
+
+        public static string Apply(ServiceNpcs.Svc svc)
+        {
+            var gm = GameManager.Instance; var pe = gm.PlayerEntity; var notes = new List<string>();
+            try
+            {
+                int npcFaction = svc.Faction;
+                RaiseRep(npcFaction, 20, notes);   // never refuses to talk (greeting roll is -10..5)
+                if (Services.HasGuildService(npcFaction))
+                {
+                    var gman = gm.GuildManager;
+                    int bfac = gm.PlayerEnterExit.BuildingDiscoveryData.factionID;
+                    FactionFile.FactionData bdat, ndat;
+                    var group = pe.FactionData.GetFactionData(bfac, out bdat) ? (FactionFile.GuildGroups)bdat.ggroup : FactionFile.GuildGroups.None;
+                    if (group == FactionFile.GuildGroups.None && pe.FactionData.GetFactionData(npcFaction, out ndat)) group = (FactionFile.GuildGroups)ndat.ggroup;
+                    GuildServices service = Services.GetService((GuildNpcServices)npcFaction);
+                    IGuild guild = gman.GetGuild(group, bfac);
+                    if (!guild.CanAccessService(service))
+                    {
+                        if (!guild.IsMember())
+                        {
+                            IGuild other;
+                            if (gman.GetJoinedGuildOfGuildGroup(group, out other))
+                            {   // a member of another temple / knightly order: step out of it for now (Undo puts it back as it was)
+                                removed.Add(new Prev { Group = group, Guild = other, Rank = other.Rank, LastRankChange = LastRank(other) });
+                                gman.RemoveMembership(other);
+                                notes.Add("left " + other.GetGuildName() + " for now");
+                            }
+                            guild = gman.JoinGuild(group, bfac);
+                            if (guild == null) return "Boost: joining " + group + " is not possible in this game." + Tail(notes);
+                            gman.AddMembership(group, guild);
+                            joined.Add(new KeyValuePair<FactionFile.GuildGroups, IGuild>(group, guild));
+                            notes.Add("joined " + guild.GetGuildName());
+                        }
+                        else if (!oldRank.ContainsKey(guild)) oldRank[guild] = guild.Rank;
+                        int was = guild.Rank, r = Math.Max(0, was);
+                        while (r <= 9) { guild.Rank = r; if (guild.CanAccessService(service)) break; r++; }
+                        if (r > 9) { guild.Rank = Math.Max(0, was); notes.Add(service + " is not open to any rank of " + guild.GetGuildName()); }
+                        else if (r != was) notes.Add("rank " + r + " (" + guild.GetTitle() + ")");
+                    }
+                    if (guild.IsMember())
+                        RaiseRep(guild.GetFactionId(), Guild.rankReqReputation[Math.Min(Math.Max(guild.Rank, 0), Guild.rankReqReputation.Length - 1)], notes);
+                    if (service == GuildServices.Training && pe.TimeOfLastSkillTraining != 0)
+                    {
+                        if (!oldTraining.HasValue) oldTraining = pe.TimeOfLastSkillTraining;
+                        pe.TimeOfLastSkillTraining = 0;
+                        notes.Add("training wait cleared");
+                    }
+                    if (service == GuildServices.DaedraSummoning && svc.Group != "Witches covens")
+                        notes.Add("daedra are only summoned on their own days (not changed)");
+                }
+                if (pe.GoldPieces < Gold) { goldAdded += Gold - pe.GoldPieces; notes.Add("gold " + pe.GoldPieces + " -> " + Gold); pe.GoldPieces = Gold; }
+            }
+            catch (Exception e) { return "Boost failed: " + e.Message + Tail(notes); }
+            return notes.Count == 0 ? "Boost: nothing needed, you can already use this service." : "Boost: " + string.Join(", ", notes.ToArray()) + ". Untick the box to undo.";
+        }
+
+        static string Tail(List<string> n) { return n.Count == 0 ? "" : " (" + string.Join(", ", n.ToArray()) + ")"; }
+
+        public static string Undo()
+        {
+            var gm = GameManager.Instance; if (gm == null) return "Boost: nothing to undo.";
+            var pe = gm.PlayerEntity; var gman = gm.GuildManager; int n = 0;
+            try
+            {
+                for (int i = joined.Count - 1; i >= 0; i--) { gman.RemoveMembership(joined[i].Value); n++; }
+                foreach (var kv in oldRank) { kv.Key.Rank = kv.Value; n++; }
+                foreach (var p in removed)
+                {
+                    gman.AddMembership(p.Group, p.Guild);     // Join() resets the rank: put the old one back
+                    p.Guild.Rank = p.Rank;
+                    if (LastRankField != null && p.Guild is Guild) LastRankField.SetValue(p.Guild, p.LastRankChange);
+                    n++;
+                }
+                foreach (var kv in oldRep) { pe.FactionData.SetReputation(kv.Key, kv.Value); n++; }
+                if (oldTraining.HasValue) { pe.TimeOfLastSkillTraining = oldTraining.Value; n++; }
+                if (goldAdded > 0) { pe.GoldPieces = Math.Max(0, pe.GoldPieces - goldAdded); n++; }
+            }
+            catch (Exception e) { return "Boost undo failed: " + e.Message; }
+            finally { joined.Clear(); oldRank.Clear(); removed.Clear(); oldRep.Clear(); oldTraining = null; goldAdded = 0; }
+            return n == 0 ? "Boost: nothing to undo." : "Boost undone: memberships, ranks, reputations, training wait and the added gold are back as they were.";
         }
     }
 

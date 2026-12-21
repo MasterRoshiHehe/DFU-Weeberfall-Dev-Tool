@@ -3924,6 +3924,18 @@ class Editor:
                          "Outside, it teleports you into a building of that type in the Travel town first.")
         self.tr_svc_cb = ttk.Combobox(g, textvariable=self.tr_svc, values=[], state="readonly", height=20, style="Stone.TCombobox", width=10)
         self.tr_svc_cb.grid(row=1, column=1, sticky="ew", pady=1)
+        # debug power-up: give the player what this service needs (membership, rank, rep, gold, training wait); untick = undo
+        self.tr_boost = tk.BooleanVar(value=bool(cfg.get("tr_boost", False)))
+        def boost_changed():
+            cfg["tr_boost"] = self.tr_boost.get(); self.save_cfg_soon()
+            if not self.tr_boost.get() and self.gl and self.gl_hello: self.gl_send({"t": "svcboost", "on": False})
+        c = OCheck(g, "Boost me for it (rank, rep, gold)", self.tr_boost, command=boost_changed)
+        c.grid(row=2, column=0, columnspan=2, sticky="w", pady=(1, 0))
+        Tip(c, lambda e: "When ticked, Spawn service NPC also gives you what the game checks before that NPC serves you: membership "
+                         "and the lowest guild/temple/order rank that opens this service, the reputation that rank needs, enough "
+                         "reputation with the NPC so it never refuses to talk, the training wait cleared, and gold up to 100,000. "
+                         "Untick to undo all of it (do that before you save the game if you want your character back as it was). "
+                         "Needs link 1.8.3.")
         def grp_changed(*a):
             cfg["tr_sgroup"] = self.tr_sgroup.get(); self.save_cfg_soon(); self.tr_fill_services()
         self.tr_sgroup.trace_add("write", grp_changed)
@@ -3991,6 +4003,7 @@ class Editor:
         m.pop("sgroup", None)
         c = self.tr_city_xy()
         m.update(svc=e[0], x=c[1], y=c[2])
+        if self.tr_boost.get(): m["boost"] = True
         self.gl_send(m)
 
     def tr_do_reroll(self):

@@ -23,6 +23,11 @@ Mode reads PortraitFocus from the files on disk, so its zoom spots follow after 
 Build: `python build_dfmod.py --out <folder>` packs the committed `prebuilt/WeeberfallDevLink.dll.bytes`;
 `--compile --managed <DaggerfallUnity_Data\Managed>` recompiles it with `mcs` first.
 
+## Service boost (1.8.3)
+
+`{"t":"spawn",...,"svc":key,"boost":true}` also raises membership/rank/rep/gold for that service (ServiceBoost.Apply);
+`{"t":"svcboost","on":false}` puts everything back (ServiceBoost.Undo).
+
 ## Interior Shuffle (1.8.0 - 1.8.2)
 
 1.8.2: Reload rules (sent on every Save) only re-reads the files; nothing moves. Only Shuffle again, Another day and Reroll + another day move NPCs (Interior Shuffle 1.2.3+).

@@ -105,6 +105,12 @@ Test room:
 - **Spawn NPCs**: **Spawn this record** puts exactly the open record in front of you anywhere, ignoring its conditions
   (link 1.7+); **Spawn original NPC** spawns the vanilla NPC and lets NPC Flat Replacer choose; **Spawn service NPC**
   spawns any guild, temple, order, shop, bank, tavern, coven or mod service NPC with a working service window (link 1.5+).
+  **Boost me for it (rank, rep, gold)** (link 1.8.3, off by default) also gives you what the game checks before that NPC
+  serves you, read from DFU 1.1.1 (`Guild.CanAccessService` per guild, `Guild.rankReqReputation`, training wait, greeting
+  roll): membership and the lowest rank that opens the service, the rep that rank needs, rep 20 with the NPC's own faction,
+  the 12 h training wait cleared and gold up to 100,000. Being in another temple/order steps you out of it for now.
+  Unticking undoes it all; this one IS kept in a save made while it is on. Not changed: Mages Guild daedra summoning days,
+  skills above a trainer's maximum.
 - **Fake place**: region, building type, building faction and quality the game should believe, plus **Reroll replacers**.
 - **Travel**: teleport into a building of the chosen type in Daggerfall, Wayrest, Sentinel or Orsinium, and back outside.
 
