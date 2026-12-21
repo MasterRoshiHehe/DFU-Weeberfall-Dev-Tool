@@ -142,7 +142,8 @@ class ShuffleEditor:
             btn(row, t, c).pack(side="right", padx=(3, 0))
         self.save_btn = btn(row2, "Save", self.save_all, accent=True); self.save_btn.pack(side="right")
         Tip(self.save_btn, lambda e: "Save every changed rule/pose file (Ctrl+S). While you are inside a building the game picks the "
-                                     "change up within 2 seconds (at once with the game link) and shuffles the room again.")
+                                     "change up within 2 seconds (at once with the game link). Nobody moves until you press Shuffle again or "
+                                     "Another day (Shuffle page) or enter the building again.")
         self.status.pack(side="bottom", fill="x", pady=(4, 0))
         row2.pack(side="bottom", fill="x", pady=(4, 0), before=self.status)
         row.pack(side="bottom", fill="x", pady=(4, 0), before=row2)
@@ -204,7 +205,7 @@ class ShuffleEditor:
         self.say("Now using the game's folders (" + tail(self.game_sa(), 2) + ")."
                  + (f" Copied {len(copied)} file(s) there: {', '.join(copied[:6])}." if copied else "")
                  + (f" Already there, not copied: {', '.join(skipped[:6])}." if skipped else "")
-                 + (" The game reloads the rules." if sent else ""))
+                 + (" The game reloads the rules (nobody moves until you shuffle)." if sent else ""))
 
     def folder(self, kind):
         """Rules or poses folder: as set, else <StreamingAssets>/InteriorShuffle or NpcPoses (None if nothing is known)."""
@@ -441,7 +442,7 @@ class ShuffleEditor:
             self.files.sort(key=lambda x: (x.kind != "rules", x.path.name.lower()))
             self.fi = self.files.index(f); self.fill_files(); self.select_file(self.fi)
             self.say(f"Renamed {oldname} to {name}. Files are read in name order (later ones win)."
-                     + (" The game reloads the rules." if self.link_send({"t": "shuffle", "do": "reload"}, quiet=True) else ""))
+                     + (" The game reloads the rules (nobody moves until you shuffle)." if self.link_send({"t": "shuffle", "do": "reload"}, quiet=True) else ""))
         en.bind("<Return>", ok); en.bind("<KP_Enter>", ok); en.bind("<Escape>", close); en.bind("<FocusOut>", close)
 
     def duplicate_file(self, i):
@@ -461,7 +462,7 @@ class ShuffleEditor:
         del self.files[i]; self.fi = None; self.ei = None
         self.fill_files(); self.fill_entries()
         self.say(f"Moved {f.path.name} to the Recycle Bin."
-                 + (" The game reloads the rules." if self.link_send({"t": "shuffle", "do": "reload"}, quiet=True) else ""))
+                 + (" The game reloads the rules (nobody moves until you shuffle)." if self.link_send({"t": "shuffle", "do": "reload"}, quiet=True) else ""))
 
     def add_file(self, kind, path):
         data = {"Format": RULES_FORMAT, "Rules": []} if kind == "rules" else {"Format": POSES_FORMAT, "Vanilla": {}, "Replacement": {}}
@@ -492,7 +493,7 @@ class ShuffleEditor:
         self.fill_files()
         if bad: self.say("Not saved:\n" + "\n".join(bad))
         else:
-            self.say("Saved." + (" The game reloads the rules." if self.link_send({"t": "shuffle", "do": "reload"}, quiet=True) else ""))
+            self.say("Saved." + (" The game reloads the rules (nobody moves until you shuffle)." if self.link_send({"t": "shuffle", "do": "reload"}, quiet=True) else ""))
         return bad
 
     # ------------------------------------------------------------------ entries
@@ -716,7 +717,7 @@ class ShuffleEditor:
                           "Anywhere in this building = wherever the game puts it in this building.\nThis building type = in every "
                           "building of this type.\nEverywhere = everywhere.")
         G(N, [("Stays put", lambda: self.make_rule(True), "Add a rule to the selected rule file (else DevTool.json), save it, and the "
-                                                          "game shuffles the room again: this replacer never moves (in the chosen scope)."),
+                                                          "game reloads it (nobody moves now): this replacer never moves (in the chosen scope)."),
               ("May move", lambda: self.make_rule(False), "Same, but the replacer may move even if it is a shopkeeper, banker or barkeep.")])
         r = tk.Frame(N, bg=PANEL); r.pack(fill="x", pady=(2, 0))
         cb = ttk.Combobox(r, textvariable=self.pose_pick, values=POSES, state="readonly", width=8, style="Stone.TCombobox"); cb.pack(side="left")
@@ -736,8 +737,8 @@ class ShuffleEditor:
         self.s_lb.pack(fill="x", pady=(2, 0))
         Tip(self.s_lb, lambda e: "Extra spots of the locked NPC in this building (interior-local x, y, z of the feet)")
         G(S, [("Add spot", self.add_spot, "Add the place you look at in the game (the floor point, or the spot of the NPC "
-                                                    "you look at) as a spot the locked NPC may also go to. Saved at once; the room "
-                                                    "shuffles again."),
+                                                    "you look at) as a spot the locked NPC may also go to. Saved at once; nobody moves "
+                                                    "until you press Shuffle again or Another day."),
               ("Remove spot", self.remove_spot, "Remove the selected spot from the locked NPC")])
 
         # --- Shuffle
@@ -777,7 +778,7 @@ class ShuffleEditor:
                                  "on, it turns white in the game.")
         self.q_lb.bind("<<ListboxSelect>>", lambda e: self.send_markers())
         G(Q, [("Not for NPCs", lambda: self.quest_rule(False), "Add a rule: shuffled NPCs are never moved onto the selected quest "
-                                                               "spot (quests still use it). Saved at once; the room shuffles again."),
+                                                               "spot (quests still use it). Saved at once; nobody moves until you shuffle."),
               ("Allow NPCs", lambda: self.quest_rule(True), "Add a rule: shuffled NPCs may use the selected quest spot again")])
 
         self._tab_btns = {}; self._tab_faces = {}
@@ -902,8 +903,9 @@ class ShuffleEditor:
         r["AlsoAt"].append(p); f.dirty = True
         self.select_file(self.files.index(f)); self.fill_entries(f.entries().index(r))
         if not self.save_all():
-            self.say(f"Spot ({', '.join(f'{x:g}' for x in p)}) added for {L.get('name') or 'the locked NPC'}. Saved; the room "
-                     "shuffles again. Picked spots follow the normal daily move chance, so use Another day to see it there.")
+            self.say(f"Spot ({', '.join(f'{x:g}' for x in p)}) added for {L.get('name') or 'the locked NPC'}. Saved; nobody "
+                     "moved. Press Shuffle again or Another day (Shuffle page) to see it; picked spots follow the normal "
+                     "daily move chance.")
         self.fill_spots()
 
     def pick_quest_at(self, m):
@@ -1066,7 +1068,7 @@ class ShuffleEditor:
         f.entries().append(r); f.dirty = True
         self.select_file(self.files.index(f)); self.fill_entries(len(f.entries()) - 1)
         bad = self.save_all()
-        if not bad: self.say(f"Added to {f.name}: {rule_text(r)}. Saved; the game shuffles the room again.")
+        if not bad: self.say(f"Added to {f.name}: {rule_text(r)}. Saved. Press Shuffle again (Shuffle page) to see it.")
 
     def set_pose(self):
         i = self.info
@@ -1079,7 +1081,7 @@ class ShuffleEditor:
         f.data.setdefault(sec, {})[key] = self.pose_pick.get(); f.dirty = True
         self.select_file(self.files.index(f))
         self.fill_entries([(x[0], x[1]) for x in f.entries()].index((sec, key)))
-        if not self.save_all(): self.say(f"{f.name}: {key} = {self.pose_pick.get()}. Saved; the game shuffles the room again.")
+        if not self.save_all(): self.say(f"{f.name}: {key} = {self.pose_pick.get()}. Saved. Press Shuffle again (Shuffle page) to see it.")
 
     # ------------------------------------------------------------------ middle: the NPC on the podium
     def build_mid(self):

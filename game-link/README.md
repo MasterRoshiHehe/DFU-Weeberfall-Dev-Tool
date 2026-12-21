@@ -23,7 +23,9 @@ Mode reads PortraitFocus from the files on disk, so its zoom spots follow after 
 Build: `python build_dfmod.py --out <folder>` packs the committed `prebuilt/WeeberfallDevLink.dll.bytes`;
 `--compile --managed <DaggerfallUnity_Data\Managed>` recompiles it with `mcs` first.
 
-## Interior Shuffle (1.8.0, 1.8.1)
+## Interior Shuffle (1.8.0 - 1.8.2)
+
+1.8.2: Reload rules (sent on every Save) only re-reads the files; nothing moves. Only Shuffle again, Another day and Reroll + another day move NPCs (Interior Shuffle 1.2.3+).
 
 For the tool's Interior Shuffle tab: describe the looked-at NPC (replacer, spot, pose, moved or not and why), reload the
 rule files, shuffle the building again (today or another day's roll), list its quest spawn spots and show them as coloured posts (1.8.1), and give the floor point you look at (1.8.1, for extra spots). Calls Interior Shuffle

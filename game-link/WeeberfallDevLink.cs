@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.8.1";
+        public const string Version = "1.8.2";
         static Mod mod;
         public static DevLink Instance;
 
@@ -1869,7 +1869,7 @@ namespace WeeberfallDevLink
                     case "reload":
                         Call("ReloadRules");
                         link.Send(j.S("msg", "Interior Shuffle read its rule and pose files again"
-                            + (inside ? " and shuffled this building again." : " (go inside a building to see it).")).End());
+                            + (inside ? " (nobody moved; press Shuffle again or Another day to see the change)." : " (go inside a building to see it).")).End());
                         return;
                     case "reshuffle":
                         {
