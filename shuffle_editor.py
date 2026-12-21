@@ -156,7 +156,10 @@ class ShuffleEditor:
         sb.pack(side="right", fill="y"); lb.pack(side="left", fill="both", expand=True)
         return lb
 
-    def say(self, text): self.status.config(text=text)
+    def say(self, text):
+        self.status.config(text=text)
+        sm = getattr(self, "s_msg", None)      # the Spots page shows its results right under its buttons too
+        if sm is not None and self.app.cfg.get("sh_page") == "spots": sm.config(text=text); self.repaint()
 
     # ------------------------------------------------------------------ folders / files
     def game_sa(self):
@@ -739,10 +742,11 @@ class ShuffleEditor:
         G(S, [("Add custom spot", self.add_spot, "Add the floor point you look at in the game (anywhere, NPC billboards are "
                                                   "looked through) as a spot the locked NPC may also go to. Saved at once; nobody "
                                                   "moves until you press Shuffle again or Another day."),
-              ("Add this spot", self.add_this_spot, "Add the spot of the NPC on the right podium (the one you look at), or, with no "
-                                                    "NPC there, the quest spawn spot you look at, as a spot the locked NPC may also "
-                                                    "go to. Saved at once; nobody moves until you shuffle."),
+              ("Add this spot", self.add_this_spot, "Add the own spot of the NPC you look at in the game (it shows on the right "
+                                                    "podium), or, when you look at no NPC, the quest spawn spot you look at, as a spot "
+                                                    "the locked NPC may also go to. Saved at once; nobody moves until you shuffle."),
               ("Remove spot", self.remove_spot, "Remove the selected spot from the locked NPC")])
+        self.s_msg = olab(S, "", fg=DIM, wraplength=320, justify="left"); self.s_msg.pack(anchor="w", fill="x", pady=(2, 0))
 
         # --- Shuffle
         H = pg["shuffle"]
@@ -873,17 +877,26 @@ class ShuffleEditor:
         self.aim("spot")
 
     def add_this_spot(self):
-        """The right podium's NPC's own spot (homeLocal), else the quest spot looked at."""
-        L, i = self.locked, self.info
-        if not L: return self.say("Lock an NPC first (Lock NPC).")
-        if i and i.get("homeLocal") and str(i.get("spot")) != str(L.get("spot")):
+        """Asks the game what you look at now: an NPC (not the locked one) gives its own spot, else the quest spot looked at."""
+        if not self.locked: return self.say("Lock an NPC first (Lock NPC).")
+        self._this_pending = True
+        if not self.link_send({"t": "shuffle", "do": "describe"}): self._this_pending = False
+        else: self.say("Asking the game what you look at...")
+
+    def add_this_from(self, i):
+        L = self.locked
+        if not L: return
+        if i and str(i.get("spot")) != str(L.get("spot")):
             if str(i.get("mapId")) != str(L.get("mapId")) or str(i.get("buildingKey")) != str(L.get("buildingKey")):
                 return self.say("That NPC is in another building than the locked NPC.")
-            try: p = [round(float(x), 3) for x in i["homeLocal"]]
-            except Exception: p = None
-            if p and len(p) == 3:
-                who = i.get("texKey") or i.get("replacedBy") or i.get("vanilla") or "that NPC"
-                return self.add_point(p, f"the spot of {who} (spot {i.get('spot')})")
+            try: p = [round(float(x), 3) for x in i.get("homeLocal") or []]
+            except Exception: p = []
+            if len(p) != 3:
+                return self.say(f"The game has no spot for {i.get('texKey') or i.get('name') or 'that NPC'} (Interior Shuffle has not "
+                                "placed it). Use Add custom spot on the floor where it stands.")
+            who = i.get("texKey") or i.get("replacedBy") or i.get("vanilla") or "that NPC"
+            return self.add_point(p, f"the spot of {who} (spot {i.get('spot')})")
+        self.qspots = []                       # fetch this building's quest spots fresh
         self.aim("questadd")
 
     def add_point(self, p, what):
@@ -935,7 +948,8 @@ class ShuffleEditor:
         best = min(range(len(self.qspots)), key=lambda i: (self.qspots[i]["local"][0] - p[0]) ** 2 + (self.qspots[i]["local"][2] - p[2]) ** 2)
         q = self.qspots[best]["local"]
         if (q[0] - p[0]) ** 2 + (q[2] - p[2]) ** 2 > 4:
-            return self.say("Look at an NPC (it shows on the right podium) or at a quest spot: no quest spot within 2 m of where you look."
+            return self.say("You look at no NPC (other than the locked one) and no quest spot within 2 m. Look at an NPC or a quest "
+                            "spot (Quest spots page: Show in game shows them), or use Add custom spot."
                             if add else "No quest spot within 2 m of where you look.")
         self.q_lb.selection_clear(0, "end"); self.q_lb.selection_set(best); self.q_lb.see(best); self.send_markers()
         if not add: return self.say(f"Selected quest spot {best + 1} ({self.qspots[best].get('state')}).")
@@ -1001,12 +1015,17 @@ class ShuffleEditor:
         do = m.get("do"); msg = m.get("msg") or ""
         if msg: self.say("Game: " + msg)
         if do == "describe":
+            pend, self._this_pending = getattr(self, "_this_pending", False), False
             if m.get("none") or not m.get("info"):
-                self.info = None; self.l_info.config(text=msg or "No NPC in sight."); self.repaint(); return
+                self.info = None; self.l_info.config(text=msg or "No NPC in sight."); self.repaint()
+                if pend: self.add_this_from(None)
+                return
             try: self.info = json.loads(m["info"])
-            except Exception: self.info = None; return
-            self.info["name"] = m.get("name") or ""
-            self.show_info()
+            except Exception: self.info = None
+            if self.info is not None:
+                self.info["name"] = m.get("name") or ""
+                self.show_info()
+            if pend: self.add_this_from(self.info)
         elif do == "quests":
             if m.get("buildingKey"): self._quest_bk = (m.get("mapId"), m.get("buildingKey"))
             try: self.qspots = json.loads(m.get("info") or "[]")
@@ -1015,8 +1034,11 @@ class ShuffleEditor:
             for q in self.qspots:
                 xyz = ", ".join(f"{x:g}" for x in q.get("local", []))
                 self.q_lb.insert("end", f"{q.get('state', '?')}: ({xyz})")
-            if not self.qspots: self.say("Game: this building has no quest spawn spots (or Interior Shuffle has not run here).")
             m2, self._aim_retry = getattr(self, "_aim_retry", None), None
+            if not self.qspots:
+                self.say("You look at no NPC (other than the locked one), and this building has no quest spawn spots. Look at an NPC, "
+                         "or use Add custom spot." if m2 and m2[1] else
+                         "Game: this building has no quest spawn spots (or Interior Shuffle has not run here).")
             if m2 and self.qspots: self.pick_quest_at(*m2)
         elif do == "aimpoint":
             self.on_aimpoint(m)
