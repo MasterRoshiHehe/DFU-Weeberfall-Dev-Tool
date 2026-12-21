@@ -2,7 +2,7 @@
 (StreamingAssets/NpcPoses/*.json) in the NPC Editor's layout, and use the game link to look at an NPC in game, see why it
 moved or stayed, and make a "stays here" rule for its replacer in one click.
 File format and link API: research/interior-shuffle-rules-contract.md (Interior Shuffle 1.1.0+)."""
-import json, random, re, tkinter as tk
+import json, os, random, re, tkinter as tk
 from pathlib import Path
 from tkinter import ttk, filedialog
 from PIL import Image, ImageTk
@@ -115,7 +115,11 @@ class ShuffleEditor:
         self.fd_box = solid(f); self.fd_on = False; self.fd_top = top
         self.folder_lab = plain(f, "", fg=DIM); self.folder_lab.pack(anchor="w", fill="x", pady=(2, 0))
         self.folder_lab.bind("<Configure>", lambda e: self.folder_lab.config(wraplength=max(100, e.width - 8)))
-        Tip(self.folder_lab, lambda e: f"Rules: {self.folder('rules') or '(not set)'}\nPoses: {self.folder('poses') or '(not set)'}")
+        Tip(self.folder_lab, lambda e: f"Rules: {self.folder('rules') or '(not set)'}\nPoses: {self.folder('poses') or '(not set)'}"
+                                       + (f"\nThe connected game reads: {self.game_sa()}" if self.game_sa() else ""))
+        self.gf_btn = btn(f, "Use the game's folders", self.use_game_folders, accent=True)
+        Tip(self.gf_btn, lambda e: "Switch to the InteriorShuffle and NpcPoses folders of the StreamingAssets folder the connected game "
+                                   f"really reads ({self.game_sa()}), and copy your rule and pose files there (the old copies stay).")
         hdr = tk.Frame(f, bg=PANEL); hdr.pack(fill="x", pady=(6, 0))
         olab(hdr, "Files").pack(side="left")
         self.nf_btn = btn(hdr, "New file", self.toggle_new_file); self.nf_btn.pack(side="left", padx=(6, 0))
@@ -154,12 +158,52 @@ class ShuffleEditor:
     def say(self, text): self.status.config(text=text)
 
     # ------------------------------------------------------------------ folders / files
-    def sa(self):
-        s = self.ed.streaming_dir.get().strip()
-        if not s:
-            h = getattr(self.ed, "gl_hello", None) or {}
-            s = (h.get("sa") or "").strip()
+    def game_sa(self):
+        """The StreamingAssets folder the connected game really reads (link hello), else None."""
+        h = getattr(self.ed, "gl_hello", None) or {}
+        s = (h.get("sa") or "").strip()
         return Path(s) if s else None
+
+    def sa(self):
+        """For empty folder settings: the connected game's StreamingAssets first (that is what it reads), else the NPC
+        Editor's StreamingAssets folder; remembered, so it also works while the game is closed."""
+        g = self.game_sa()
+        if g:
+            if self.app.cfg.get("shuffle_game_sa") != str(g): self.app.cfg["shuffle_game_sa"] = str(g); self.ed.save_cfg_soon()
+            return g
+        s = self.app.cfg.get("shuffle_game_sa") or self.ed.streaming_dir.get().strip()
+        return Path(s) if s else None
+
+    def game_mismatch(self):
+        """[(kind, our folder, the game's folder)] where the game would not read our files."""
+        g = self.game_sa()
+        if not g: return []
+        out = []
+        for kind, sub in (("rules", "InteriorShuffle"), ("poses", "NpcPoses")):
+            ours, theirs = self.folder(kind), g / sub
+            if ours is None or os.path.normcase(os.path.normpath(str(ours))) != os.path.normcase(os.path.normpath(str(theirs))):
+                out.append((kind, ours, theirs))
+        return out
+
+    def use_game_folders(self):
+        """Follow the game's own folders; copy the files from the old folders there (the old copies stay)."""
+        mm = self.game_mismatch()
+        if not mm: return self.say("The folders already are the game's.")
+        import shutil
+        copied, skipped = [], []
+        for kind, ours, theirs in mm:
+            if ours and ours.is_dir():
+                for fp in sorted(ours.glob("*.json")):
+                    dst = theirs / fp.name
+                    if dst.exists(): skipped.append(fp.name); continue
+                    theirs.mkdir(parents=True, exist_ok=True); shutil.copy2(fp, dst); copied.append(fp.name)
+            (self.rules_dir if kind == "rules" else self.poses_dir).set("")
+        self.keep_cfg(); self.reload(force=True)
+        sent = self.link_send({"t": "shuffle", "do": "reload"}, quiet=True)
+        self.say("Now using the game's folders (" + tail(self.game_sa(), 2) + ")."
+                 + (f" Copied {len(copied)} file(s) there: {', '.join(copied[:6])}." if copied else "")
+                 + (f" Already there, not copied: {', '.join(skipped[:6])}." if skipped else "")
+                 + (" The game reloads the rules." if sent else ""))
 
     def folder(self, kind):
         """Rules or poses folder: as set, else <StreamingAssets>/InteriorShuffle or NpcPoses (None if nothing is known)."""
@@ -218,7 +262,16 @@ class ShuffleEditor:
         self._rl_warned = False
         self.files = []; self.fi = None; self.ei = None
         rd, pd = self.folder("rules"), self.folder("poses")
-        warn = " ".join(x for x in (self.folder_warning(rd, "InteriorShuffle"), self.folder_warning(pd, "NpcPoses")) if x)
+        mm = self.game_mismatch()
+        if mm:      # the connected game reads another folder: the rules saved here would never reach it
+            warn = ("THE GAME DOES NOT READ THIS FOLDER. It reads " + " and ".join(str(t) for _, _, t in mm)
+                    + ". Click Use the game's folders.")
+        else:
+            warn = " ".join(x for x in (self.folder_warning(rd, "InteriorShuffle"), self.folder_warning(pd, "NpcPoses")) if x)
+        if mm:
+            at = self.folder_lab if self.folder_lab.winfo_manager() else (self.fd_box if self.fd_on else self.fd_top)
+            self.gf_btn.pack(anchor="w", pady=(2, 0), after=at)
+        else: self.gf_btn.pack_forget()
         self.folder_lab.config(text=(f"Rules: {tail(rd)}\nPoses: {tail(pd)}" if rd or pd else "Folders not set (Folders).") + (f"\n{warn}" if warn else ""),
                                fg=E.WARN if warn else DIM)
         for kind, d in (("rules", rd), ("poses", pd)):
@@ -887,8 +940,8 @@ class ShuffleEditor:
 
     def on_hello(self, m):
         self.update_state()
-        if not (self.rules_dir.get().strip() and self.poses_dir.get().strip()) and not self.ed.streaming_dir.get().strip() and m.get("sa") \
-                and not self.dirty_files(): self.reload()
+        if m.get("sa") and not self.dirty_files(): self.reload()      # follow the game's folders / show the mismatch warning
+        if self.game_mismatch(): self.say("The connected game reads other rule/pose folders than this page: see the warning above.")
 
     def on_disconnect(self): self.update_state()
 
