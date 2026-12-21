@@ -122,7 +122,7 @@ Format: `research/interior-shuffle-rules-contract.md` in the project files.
 - **Right:** the selected rule's fields: who (replacer texture key, replacer archive/record, original flat), where (map, building, building type, spot) and Stays put / May move. A quest spot rule blocks one quest spawn spot instead.
 - **Game link** (needs Weeberfall Dev Tool Link 1.8.1, Interior Shuffle 1.2.1 and the NPC Editor's link connection). Everything is done with buttons in the tool, no keys in game:
   - **NPC:** Check NPC (or Follow aim) shows the looked-at NPC's replacer, spot, pose, whether it moved today and why, and which rule decided it. Stays put / May move adds a rule for its replacer (this spot only, anywhere in this building, this building type, or everywhere), saves it, and the game reloads it; nobody moves until you press Shuffle again or Another day. Set its pose writes Stand/Sit/Fixed.
-  - **Spots:** Lock NPC ("I am configuring this NPC"), then look at free floor in the game and click Add spot: the locked NPC may also go there (rule key `AlsoAt`). Remove spot takes one out.
+  - **Spots:** Lock NPC ("I am configuring this NPC"), then look at the game and add spots the locked NPC may also go to (rule key `AlsoAt`): **Add custom spot** = the floor point you look at, anywhere; **Add this spot** = the spot of the NPC on the right podium (the one you look at), or with no NPC there the quest spawn spot you look at. Remove spot takes one out.
   - **Shuffle:** Shuffle again, Another day, Reload rules, and NPC Flat Replacer rerolls (Reroll replacers, or Reroll + another day for new replacers and new positions).
   - **Quest spots:** Show in game (coloured posts), Select looked-at, List, and Not for NPCs / Allow NPCs for the selected spot.
 
