@@ -683,8 +683,13 @@ class ShuffleEditor:
             if not self.who_of(self.info) or not self.info.get("buildingKey"):
                 return self.say("Lock: check an NPC inside a building first.")
             self.locked = dict(self.info)
+            L = self.slots["L"]; i = self.info      # the locked NPC stays on the left podium; the right one shows what comes next
+            self.show_sprite(("name", i["texKey"]) if i.get("texKey") else self.vanilla_key(i.get("replacedBy")) or self.vanilla_key(i.get("vanilla")),
+                             caption=i.get("name") or "", slot="L")
+            self.show_sprite(None, slot="R")
         else:
             self.locked = None
+            self.show_sprite(None, slot="R")
         img = btn_face("Lock NPC", self.locked is not None, 12); self.lock_btn.config(image=img[0], width=img[1], height=img[2]); self.lock_btn._img = img
         self.fill_spots()
 
@@ -914,42 +919,56 @@ class ShuffleEditor:
 
     # ------------------------------------------------------------------ middle: the NPC on the podium
     def build_mid(self):
-        self.plat_it = self.cv.create_image(0, 0, anchor="n", tags=("shview",))
-        self.spr_it = self.cv.create_image(0, 0, anchor="s", tags=("shview",))
-        self.cap = CText(self.cv, width=320, size=16, fill=TEXT)
-        self.cv.dtag(self.cap.it, "edview"); self.cv.addtag_withtag("shview", self.cap.it)
-        self.cv.itemconfig("shview", state="hidden"); self.geo = None; self._spr = None
+        """Two podiums like the NPC Editor: the left one previews (the checked NPC / selected rule); once an NPC is locked it
+        stays on the left and whatever you look at or pick next shows on the right."""
+        self.slots = {}
+        for k in ("L", "R"):
+            sl = dict(plat=self.cv.create_image(0, 0, anchor="n", tags=("shview",)),
+                      spr=self.cv.create_image(0, 0, anchor="s", tags=("shview",)),
+                      title=CText(self.cv, width=300, size=16, fill=TEXT), cap=CText(self.cv, width=300, size=14, fill=FG),
+                      im=None, key=None, text="")
+            for t in (sl["title"], sl["cap"]): self.cv.dtag(t.it, "edview"); self.cv.addtag_withtag("shview", t.it)
+            self.slots[k] = sl
+        self.cv.itemconfig("shview", state="hidden"); self.geo = None
 
-    def show_sprite(self, key, caption=None):
+    def show_sprite(self, key, caption=None, slot=None):
+        slot = slot or ("R" if getattr(self, "locked", None) else "L")
         im = None
         if key is not None:
             try: im = self.ed.br_frame0(key, "repl")
             except Exception: im = None
-        self._spr = im; self._sprite_key = key
+        sl = self.slots[slot]
+        sl["im"], sl["key"] = im, key
         name = key[1] if key and key[0] == "name" else (f"{key[0]}/{key[1]}" if key else "")
-        self.cap.config(text=(caption + "\n" if caption else "") + name if key else "")
+        sl["text"] = ((caption + "\n" if caption else "") + name) if key else ""
         self.draw_mid()
 
     def draw_mid(self):
         g = self.geo
         if not g: return
         W, H, lx, rx = g
-        mx = (lx + rx) / 2; plat = E.Editor.art().get("Platform")
-        pw = int(min((rx - lx) * 0.45, 420)); ph = int(pw * (plat.height / plat.width)) if plat else 0
-        ptop = int(H * 0.62)
-        if plat is not None:
-            self._imgs["plat"] = ImageTk.PhotoImage(plat.resize((pw, ph), Image.NEAREST))
-            self.cv.itemconfig(self.plat_it, image=self._imgs["plat"]); self.cv.coords(self.plat_it, mx, ptop)
+        mw = rx - lx; plat = E.Editor.art().get("Platform")
+        ratio = (plat.height / plat.width) if plat else 0.58
+        pw = int(min(mw / 2 * 0.86, H * 0.22 / ratio)); ph = int(pw * ratio)
+        ptop = int(H * 0.66) - ph // 2
+        if plat is not None and self._imgs.get("plat_size") != (pw, ph):
+            self._imgs["plat"] = ImageTk.PhotoImage(plat.resize((pw, ph), Image.NEAREST)); self._imgs["plat_size"] = (pw, ph)
         foot = ptop + ph * E.Editor.PLATFORM_STAND + min(30, ph * 0.2)
-        im = self._spr
-        if im is not None:
-            maxh = max(40, foot - 120); sc = min(maxh / im.height, pw * 0.8 / im.width)
-            if sc >= 1: sc = int(sc)       # whole steps keep the pixel art sharp
-            sp = im.resize((max(1, int(im.width * sc)), max(1, int(im.height * sc))), Image.NEAREST)
-            self._imgs["spr"] = ImageTk.PhotoImage(sp); self.cv.itemconfig(self.spr_it, image=self._imgs["spr"])
-        else: self.cv.itemconfig(self.spr_it, image="")
-        self.cv.coords(self.spr_it, mx, foot)
-        self.cap.place(mx, ptop + ph + 10, "n", min(420, rx - lx - 40))
+        locked = getattr(self, "locked", None) is not None
+        titles = {"L": "Configuring" if locked else "Preview", "R": "Looking at" if locked else ""}
+        for k, cx in (("L", lx + mw / 4), ("R", lx + mw * 3 / 4)):
+            sl = self.slots[k]
+            if plat is not None: self.cv.itemconfig(sl["plat"], image=self._imgs["plat"]); self.cv.coords(sl["plat"], cx, ptop)
+            im = sl["im"]
+            if im is not None:
+                maxh = max(40, foot - 140); sc = min(maxh / im.height, pw * 0.8 / im.width)
+                if sc >= 1: sc = int(sc)       # whole steps keep the pixel art sharp
+                sp = im.resize((max(1, int(im.width * sc)), max(1, int(im.height * sc))), Image.NEAREST)
+                self._imgs["spr" + k] = ImageTk.PhotoImage(sp); self.cv.itemconfig(sl["spr"], image=self._imgs["spr" + k])
+            else: self.cv.itemconfig(sl["spr"], image="")
+            self.cv.coords(sl["spr"], cx, foot)
+            sl["title"].config(text=titles[k]); sl["title"].place(cx, 70, "n", int(mw / 2 - 20))
+            sl["cap"].config(text=sl["text"]); sl["cap"].place(cx, ptop + ph + 10, "n", int(mw / 2 - 20))
 
     # ------------------------------------------------------------------ page
     def place(self, W, H, top):

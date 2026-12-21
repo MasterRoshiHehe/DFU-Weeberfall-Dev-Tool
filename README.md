@@ -118,6 +118,7 @@ Format: `research/interior-shuffle-rules-contract.md` in the project files.
 
 - **Left:** rule files (`StreamingAssets/InteriorShuffle/*.json`) and pose files (`StreamingAssets/NpcPoses/*.json`), and the rules or pose lines of the selected file. Files are read in name order; the last matching rule wins.
 - **Folders** (also in the NPC Editor's Folders dialog): set the rules folder and the poses folder. Empty means `<StreamingAssets>/InteriorShuffle` and `<StreamingAssets>/NpcPoses`. The game reads only those two folders; a warning shows when a folder is elsewhere.
+- **Middle:** two podiums like the NPC Editor. The left one previews the checked NPC or selected rule; after Lock NPC the locked NPC stays on the left and the NPC you look at next shows on the right.
 - **Right:** the selected rule's fields: who (replacer texture key, replacer archive/record, original flat), where (map, building, building type, spot) and Stays put / May move. A quest spot rule blocks one quest spawn spot instead.
 - **Game link** (needs Weeberfall Dev Tool Link 1.8.1, Interior Shuffle 1.2.0 and the NPC Editor's link connection). Everything is done with buttons in the tool, no keys in game:
   - **NPC:** Check NPC (or Follow aim) shows the looked-at NPC's replacer, spot, pose, whether it moved today and why, and which rule decided it. Stays put / May move adds a rule for its replacer (this spot only, anywhere in this building, this building type, or everywhere), saves it, and the game shuffles the room again. Set its pose writes Stand/Sit/Fixed.
