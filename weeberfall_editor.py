@@ -4049,7 +4049,15 @@ class Editor:
         m.pop("sgroup", None)
         c = self.tr_city_xy()
         m.update(svc=e[0], x=c[1], y=c[2])
-        if self.tr_boost.get(): m["boost"] = True
+        if self.tr_boost.get():
+            v = str((self.gl_hello or {}).get("version") or "0")
+            try: old = tuple(int(x) for x in v.split(".")[:3]) < (1, 8, 3)
+            except ValueError: old = True
+            if old:
+                return self.say(f"Boost me for it needs Weeberfall Dev Tool Link 1.8.3 or newer in the game; the game runs {v}. Copy "
+                                "'weeberfall dev tool link.dfmod' from the Build folder (or this app's release zip) over the one your "
+                                "game loads, restart the game, then spawn again. Nothing was spawned.")
+            m["boost"] = True
         self.gl_send(m)
 
     def tr_do_reroll(self):
