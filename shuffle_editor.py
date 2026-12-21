@@ -8,6 +8,7 @@ from tkinter import ttk, filedialog
 from PIL import Image, ImageTk
 
 import weeberfall_editor as E
+import dfdata as D
 from weeberfall_editor import PANEL, BG, FG, TEXT, DIM, BAD, btn, btn_face, olab, OCheck, Tip, CText, Glass
 
 RULES_FORMAT = "InteriorShuffle rules v1"
@@ -121,6 +122,7 @@ class ShuffleEditor:
         Tip(self.nf_btn, lambda e: "Make a new rule or pose file (click again to close)")
         self.nf_hdr = hdr; self.nf_box = tk.Frame(f, bg=PANEL); self.nf_on = False
         self.flb = self._listbox(f, 5); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file())
+        self.flb.bind("<Button-3>", self.ctx_file); self.flb.bind("<F2>", lambda e: self.rename_file())
         Tip(self.flb, lambda e: "Rule files are read in name order after the mod's own Rules.json; the LAST matching rule wins, so later "
                                 "files win. Pose files work the same way (later files win). * = unsaved.")
         self.elab = olab(f, "Rules"); self.elab.pack(anchor="w", pady=(6, 0))
@@ -304,6 +306,92 @@ class ShuffleEditor:
         btn(r2, "Create file", create, accent=True).pack(side="left")
         en.focus_set(); en.bind("<Return>", lambda e: create())
         self.repaint()
+
+    # ------------------------------------------------------------------ right-click menu of the file list
+    def ctx_file(self, e):
+        i = self.flb.nearest(e.y); bb = self.flb.bbox(i)
+        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(self.files): return
+        if i != self.fi: self.select_file(i)
+        f = self.files[i]; p = f.path; ed = self.ed
+        R = lambda t, fn: (lambda: self.run(t, fn))
+        m = ed._menu()
+        m.add_command(label=f"Rename…  ({p.name})", command=R("Rename", lambda: self.rename_file(i)))
+        m.add_command(label="Duplicate", command=R("Duplicate", lambda: self.duplicate_file(i)))
+        m.add_separator()
+        on_disk = p.exists()
+        st = "normal" if on_disk else "disabled"
+        m.add_command(label="Open", command=R("Open", lambda: ed._shell(p)), state=st)
+        m.add_command(label="Open in Notepad", command=R("Notepad", lambda: __import__("subprocess").Popen(["notepad.exe", str(p)])), state=st)
+        m.add_command(label="Open with…", command=R("Open with", lambda: ed.open_with(p)), state=st)
+        m.add_separator()
+        m.add_command(label="Show in Explorer", command=R("Show in Explorer", lambda: ed.show_in_explorer(p)), state=st)
+        m.add_command(label="Copy full path", command=lambda: (self.cv.clipboard_clear(), self.cv.clipboard_append(str(p)), self.say(f"Copied the path of {p.name}.")))
+        m.add_command(label="Copy file name", command=lambda: (self.cv.clipboard_clear(), self.cv.clipboard_append(p.name), self.say(f"Copied {p.name}.")))
+        m.add_separator()
+        d = ed._menu()
+        d.add_command(label=f"Yes, move {p.name} to the Recycle Bin" + (" (unsaved changes are lost)" if f.dirty else ""),
+                      command=R("Delete", lambda: self.delete_file(i)))
+        m.add_cascade(label="Delete…", menu=d)
+        if on_disk: m.add_command(label="Properties", command=R("Properties", lambda: ed.file_properties(p)))
+        self._ctx = m
+        try: m.tk_popup(e.x_root, e.y_root)
+        finally: m.grab_release()
+        return "break"
+
+    def run(self, what, fn):
+        try: fn()
+        except Exception as ex: self.say(f"{what} failed: {ex}")
+
+    def rename_file(self, i=None):
+        """Rename in place: an entry over the file's row (Enter = rename, Escape or clicking elsewhere = cancel)."""
+        i = self.fi if i is None else i
+        if i is None or i >= len(self.files): return
+        f = self.files[i]; bb = self.flb.bbox(i)
+        if bb is None: self.flb.see(i); self.flb.update_idletasks(); bb = self.flb.bbox(i)
+        if bb is None: return
+        old = getattr(self, "_ren", None)
+        if old is not None: old.destroy()
+        var = tk.StringVar(value=f.path.stem)
+        en = tk.Entry(self.flb, textvariable=var, bg=BG, fg=FG, insertbackground=FG, relief="solid", bd=1)
+        en.place(x=0, y=bb[1] - 2, relwidth=1, height=bb[3] + 6); self._ren = en
+        en.focus_set(); en.select_range(0, "end")
+        def close(*a):
+            if self._ren is en: self._ren = None
+            en.destroy()
+        def ok(*a):
+            name = re.sub(r'[\\/:*?"<>|]', "", var.get().strip()).replace(" ", "_")
+            close()
+            if not name or name == f.path.stem: return
+            if not name.lower().endswith(".json"): name += ".json"
+            new = f.path.with_name(name)
+            if new.exists() or any(x.path == new for x in self.files if x is not f): return self.say(f"{name} already exists.")
+            if f.path.exists(): f.path.rename(new)
+            if self._last.get(f.kind) == f.path: self._last[f.kind] = new
+            oldname, f.path = f.path.name, new
+            self.files.sort(key=lambda x: (x.kind != "rules", x.path.name.lower()))
+            self.fi = self.files.index(f); self.fill_files(); self.select_file(self.fi)
+            self.say(f"Renamed {oldname} to {name}. Files are read in name order (later ones win)."
+                     + (" The game reloads the rules." if self.link_send({"t": "shuffle", "do": "reload"}, quiet=True) else ""))
+        en.bind("<Return>", ok); en.bind("<KP_Enter>", ok); en.bind("<Escape>", close); en.bind("<FocusOut>", close)
+
+    def duplicate_file(self, i):
+        f = self.files[i]; n = 2
+        while True:
+            new = f.path.with_name(f"{f.path.stem}_{n}.json")
+            if not new.exists() and all(x.path != new for x in self.files): break
+            n += 1
+        g = SFile(f.kind, new, json.loads(json.dumps(f.data))); g.dirty = True
+        self.files.append(g); self.files.sort(key=lambda x: (x.kind != "rules", x.path.name.lower()))
+        self.fill_files(); self.select_file(self.files.index(g))
+        self.say(f"Copied to {new.name} (not saved yet). Note: both files' rules count until you change one.")
+
+    def delete_file(self, i):
+        f = self.files[i]
+        if f.path.exists(): D.trash(f.path)
+        del self.files[i]; self.fi = None; self.ei = None
+        self.fill_files(); self.fill_entries()
+        self.say(f"Moved {f.path.name} to the Recycle Bin."
+                 + (" The game reloads the rules." if self.link_send({"t": "shuffle", "do": "reload"}, quiet=True) else ""))
 
     def add_file(self, kind, path):
         data = {"Format": RULES_FORMAT, "Rules": []} if kind == "rules" else {"Format": POSES_FORMAT, "Vanilla": {}, "Replacement": {}}
