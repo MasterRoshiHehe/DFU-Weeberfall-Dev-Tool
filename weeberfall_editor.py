@@ -3965,7 +3965,8 @@ class Editor:
         Tip(self.tr_sgroup_cb, lambda e: "Kind of place: a guild, a temple, a knightly order, shops, bank and tavern, witches covens, "
                                          "or services other mods added (the list comes from the connected game)")
         b = btn(g, "Spawn service NPC", self.tr_spawn_service); b.grid(row=1, column=0, sticky="w", padx=(0, 3))
-        Tip(b, lambda e: "Spawn this service NPC in front of you (this record's original sprite, or a generic one), with the service's own "
+        Tip(b, lambda e: "Spawn this service NPC in front of you as exactly the open record (like Spawn this record; with no record open, a "
+                         "generic NPC that NPC Flat Replacer dresses), with the service's own "
                          "faction, and fake the building it needs (type + faction, Fake place on), so clicking it opens the real service window. "
                          "Outside, it teleports you into a building of that type in the Travel town first.")
         self.tr_svc_cb = ttk.Combobox(g, textvariable=self.tr_svc, values=[], state="readonly", height=20, style="Stone.TCombobox", width=10)
@@ -4047,6 +4048,9 @@ class Editor:
         r = self.cur()
         m = (r and self.tr_spawn_msg(r)) or {"t": "spawn", "ta": 182, "tr": 0}
         m.pop("sgroup", None)
+        if r is not None and r.get("TextureArchive") == m.get("ta"):
+            m["force"] = json.dumps(r, ensure_ascii=False)   # exactly the open record, not whatever NPC Flat Replacer picks
+            self.gl_send_now()
         c = self.tr_city_xy()
         m.update(svc=e[0], x=c[1], y=c[2])
         if self.tr_boost.get():
