@@ -69,9 +69,6 @@ TAG_GROUPS = [
      "How old the NPC looks, relative to their race's lifespan: Child, Young (18-25), Adult (26-39), Mature (40-59), "
      "Elderly (60+). - = untagged = Adult. Conversation Mode: lines, voice pitch, what they say when asked their age. "
      "Child safety still comes from the faction, not this tag."),
-    ("Vampire", ["Vampire"],
-     "Vampire = this NPC is secretly a vampire. Hidden in game (never shown in the NPC info). Conversation Mode: clues, "
-     "day/night behaviour and the reveal path. - = not a vampire."),
 ]
 
 
@@ -120,16 +117,21 @@ def _load_creature_races():
 
 
 _load_creature_races()
-TAG_GROUPS.append(("Creature race", ["Race:" + k for k, _ in CREATURE_RACES],
+# Vampire sits in the same list (user 2026-12-21: no box of its own); it is still stored as the plain word "Vampire", which
+# Conversation Mode reads as NpcTag:Vampire, so nothing changes for CM.
+TAG_GROUPS.append(("Creature race", ["Race:" + k for k, _ in CREATURE_RACES] + ["Vampire"],
                    "Creature race, only for creatures/daedra/monsters whose name bank gives the wrong race (e.g. a Flame "
-                   "Atronach on the Imperial bank). Conversation Mode shows and uses it instead of the name bank's race. "
-                   "- = the name bank's race. List: " + CREATURE_RACES_FROM + " (Conversation Mode's Web.txt [List:CreatureRaces])."))
+                   "Atronach on the Imperial bank). Conversation Mode shows and uses it instead of the name bank's race.\n"
+                   "Vampire (secret) = this NPC is secretly a vampire: hidden in game (never shown in the NPC info); Conversation "
+                   "Mode: clues, day/night behaviour and the reveal path.\n"
+                   "- = the name bank's race, not a vampire. List: " + CREATURE_RACES_FROM + " (Conversation Mode's Web.txt "
+                   "[List:CreatureRaces]) + Vampire."))
 # Shown in the picker next to the stored word (the JSON keeps the plain word). Ages: human-equivalent years
 # (research/age-tag-spec.md: user 2026-12-19: Young 18-25, Adult 26-39, Mature 40-59, Elderly 60+; Conversation Mode scales by race lifespan).
 TAG_DISPLAY = {"Age": {"Young": "Young (18-25)", "Adult": "Adult (26-39)", "Mature": "Mature (40-59)", "Elderly": "Elderly (60+)"},
-               "Creature race": {"Race:" + k: v for k, v in CREATURE_RACES}}
+               "Creature race": dict({"Race:" + k: v for k, v in CREATURE_RACES}, Vampire="Vampire (secret)")}
 # Groups that follow the NPC: set on one record, copied to every record of the same replacement NPC in every file.
-TAG_FOLLOWS_NPC = ("Age", "Vampire", "Creature race")
+TAG_FOLLOWS_NPC = ("Age", "Creature race")
 
 
 def tag_show(group, word):
@@ -193,32 +195,56 @@ def _work_area_bottom(w):
     except Exception: pass
     return w.winfo_screenheight()
 
+def _monitor_work(x, y):
+    """Work area (l t r b, taskbar excluded) of the monitor that holds screen point x, y; None if not on Windows."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        class MI(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("mon", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+        h = ctypes.windll.user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)     # MONITOR_DEFAULTTONEAREST
+        mi = MI(); mi.cb = ctypes.sizeof(MI)
+        if h and ctypes.windll.user32.GetMonitorInfoW(h, ctypes.byref(mi)):
+            r = mi.work; return r.left, r.top, r.right, r.bottom
+    except Exception: pass
+    return None
+
+
 def fit_dropdowns(root):
-    """Replace Tk's own popdown placement (it only checks the full screen height, so on Windows lists open down behind the
-    taskbar or past the app's bottom edge). A list opens down only if it fits above the taskbar AND inside the app window;
-    otherwise it opens upward. Call once after the Tk root exists."""
-    root.tk.call("set", "::weeb_work_bottom", _work_area_bottom(root))
+    """Replace Tk's own popdown placement. Tk only knows the main screen, so with several monitors a list could open on the
+    wrong monitor or behind the taskbar. The list opens right under (or, if it does not fit, right above) its box, on the
+    monitor the box is on, inside that monitor's work area and the app window. Call once after the Tk root exists."""
+    def mon(x, y):
+        try: x, y = int(float(x)), int(float(y))
+        except ValueError: x = y = 0
+        r = _monitor_work(x, y)
+        if r is None: r = (0, 0, root.winfo_screenwidth(), _work_area_bottom(root))
+        return "%d %d %d %d" % r
+    root.tk.createcommand("weeb_monitor", mon)
     root.tk.eval(r"""
 proc ttk::combobox::PlacePopdown {cb popdown} {
     set x [winfo rootx $cb]; set y [winfo rooty $cb]; set w [winfo width $cb]; set h [winfo height $cb]
     set H [winfo reqheight $popdown]
     set top [winfo toplevel $cb]
-    set limit [expr {min([winfo screenheight $popdown], $::weeb_work_bottom, [winfo rooty $top] + [winfo height $top])}]
-    if {$y + $h + $H > $limit && $y - $H >= 0} {
+    lassign [weeb_monitor [expr {$x + $w / 2}] [expr {$y + $h / 2}]] ml mt mr mb
+    set limit [expr {min($mb, [winfo rooty $top] + [winfo height $top])}]
+    set upper [expr {max($mt, [winfo rooty $top])}]
+    if {$y + $h + $H > $limit && $y - $H >= $upper} {
         set Y [expr {$y - $H}]
     } elseif {$y + $h + $H > $limit} {
-        set Y [expr {max(0, $limit - $H)}]
+        set Y [expr {max($mt, $limit - $H)}]
     } else {
         set Y [expr {$y + $h}]
     }
-    # as wide as the longest entry (never narrower than the box), kept on screen
+    # as wide as the longest entry (never narrower than the box), kept on the box's monitor
     set W $w
     catch {
         set lf [$popdown.f.l cget -font]
         foreach v [$cb cget -values] { set W [expr {max($W, [font measure $lf $v] + 28)}] }
     }
-    set W [expr {min($W, [winfo screenwidth $popdown])}]
-    if {$x + $W > [winfo screenwidth $popdown]} { set x [expr {[winfo screenwidth $popdown] - $W}] }
+    set W [expr {min($W, $mr - $ml)}]
+    if {$x + $W > $mr} { set x [expr {$mr - $W}] }
+    if {$x < $ml} { set x $ml }
     wm geometry $popdown ${W}x${H}+${x}+${Y}
 }
 """)
@@ -322,6 +348,7 @@ class Glass:
         while stack:
             w = stack.pop()
             if isinstance(w, OText): w.render(); continue
+            if getattr(w, "_solid", False): continue          # solid box (readable text over any art): not see-through
             if isinstance(w, tk.Frame) and not isinstance(w, tk.Toplevel):
                 g = getattr(w, "_glass", None)
                 if g is not None and not g.winfo_exists(): g = None     # its children were cleared (e.g. a closed form)
@@ -5215,7 +5242,7 @@ class Editor:
                      f"{nf} file(s)" + (f" ({unscaled} not scaled: vanilla size unknown, set arena2)" if unscaled else "") + ".")
 
     # ---------- Sync across replacements (in-window panel)
-    SYNC_FIRST = ["NpcTag:Age", "NpcTag:Vampire", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags",
+    SYNC_FIRST = ["NpcTag:Age", "NpcTag:Creature race", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags",
                   "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide"]
     SYNC_NEVER = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "NpcTags"}
 
@@ -5293,6 +5320,7 @@ class Editor:
         lab(box, "Entries", bg=dark).pack(anchor="w", pady=(8, 0))
         fr = tk.Frame(box, bg=dark); fr.pack(anchor="w", fill="x")
         saved = set(self.app.cfg.get("sync_fields", ["NpcTag:Age"]))
+        if "NpcTag:Vampire" in saved: saved.add("NpcTag:Creature race")      # Vampire moved into the creature list (0.7.8)
         vars_ = {}
         for n, field in enumerate(self.sync_fields()):
             v = tk.BooleanVar(value=field in saved); vars_[field] = v

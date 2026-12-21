@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.8.0";
+        public const string Version = "1.8.1";
         static Mod mod;
         public static DevLink Instance;
 
@@ -1882,15 +1882,123 @@ namespace WeeberfallDevLink
                             return;
                         }
                     case "quests":
-                        if (!inside) { link.Send(j.S("info", "[]").S("msg", "Go inside a building first.").End()); return; }
-                        link.Send(j.S("info", (string)Call("QuestSpots") ?? "[]").End());
-                        return;
+                        {
+                            if (!inside) { link.Send(j.S("info", "[]").S("msg", "Go inside a building first.").End()); return; }
+                            string q = (string)Call("QuestSpots") ?? "[]";
+                            if (markersOn) ShowMarkers(q, selected);
+                            var qbd = gm.PlayerEnterExit.BuildingDiscoveryData;
+                            link.Send(j.S("info", q).I("mapId", gm.PlayerGPS.CurrentMapID).I("buildingKey", qbd.buildingKey).End());
+                            return;
+                        }
+                    case "aimpoint":
+                        {
+                            if (!inside) { link.Send(j.S("msg", "Go inside a building first.").End()); return; }
+                            var interior = gm.PlayerEnterExit.Interior;
+                            string npcName;
+                            Vector3? p = FloorPoint(out npcName);
+                            if (p == null || interior == null) { link.Send(j.S("msg", "No floor where you look.").End()); return; }
+                            Vector3 l = interior.transform.InverseTransformPoint(p.Value);
+                            var bd = gm.PlayerEnterExit.BuildingDiscoveryData;
+                            link.Send(j.S("local", Vec(l)).I("mapId", gm.PlayerGPS.CurrentMapID).I("buildingKey", bd.buildingKey)
+                                .S("name", npcName ?? "").End());
+                            DaggerfallUI.AddHUDText("Dev Tool: spot " + Vec(l));
+                            return;
+                        }
+                    case "qmarks":
+                        {
+                            fsData v;
+                            markersOn = d.TryGetValue("on", out v) && v.IsBool && v.AsBool;
+                            if (d.TryGetValue("sel", out v) && v.IsInt64) selected = (int)v.AsInt64;
+                            if (markersOn && inside) ShowMarkers((string)Call("QuestSpots") ?? "[]", selected);
+                            else ClearMarkers();
+                            link.Send(j.B("on", markersOn).End());
+                            return;
+                        }
                     default:
                         link.Send(j.S("msg", "Unknown Interior Shuffle command: " + what).End());
                         return;
                 }
             }
             catch (Exception e) { link.Send(j.B("none", true).S("msg", "Interior Shuffle: " + e.Message).End()); }
+        }
+
+        static string Vec(Vector3 v)
+        {
+            var c = System.Globalization.CultureInfo.InvariantCulture;
+            return "[" + v.x.ToString("0.###", c) + "," + v.y.ToString("0.###", c) + "," + v.z.ToString("0.###", c) + "]";
+        }
+
+        // The floor point you look at: first solid hit (NPC billboards and triggers are looked through), then straight down.
+        static Vector3? FloorPoint(out string npcName)
+        {
+            npcName = null;
+            var cam = GameManager.Instance.MainCamera;
+            if (!cam) return null;
+            var ray = new Ray(cam.transform.position, cam.transform.forward);
+            var hits = Physics.RaycastAll(ray, 60f, ~0, QueryTriggerInteraction.Ignore);
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            foreach (var h in hits)
+            {
+                var tr = h.transform;
+                if (tr.GetComponentInParent<PlayerMotor>()) continue;
+                var sn = tr.GetComponent<StaticNPC>();
+                if (sn || tr.GetComponent<MobilePersonNPC>()) { if (npcName == null) npcName = sn ? sn.DisplayName : tr.name; continue; }
+                Vector3 p = h.point;
+                if (Vector3.Dot(h.normal, Vector3.up) > 0.7f) return p;                       // floor (or a table top)
+                Vector3 back = p - ray.direction * 0.4f + Vector3.up * 0.2f;                  // a wall: drop down in front of it
+                RaycastHit down;
+                if (Physics.Raycast(back, Vector3.down, out down, 20f, ~0, QueryTriggerInteraction.Ignore)) return down.point;
+                return null;
+            }
+            return null;
+        }
+
+        // Quest spawn spots shown in the room: thin coloured posts (no collider), parented to the interior so they go with it.
+        static bool markersOn;
+        static int selected = -1;
+        static readonly List<GameObject> markers = new List<GameObject>();
+
+        static void ClearMarkers()
+        {
+            foreach (var m in markers) if (m) UnityEngine.Object.Destroy(m);
+            markers.Clear();
+        }
+
+        static void ShowMarkers(string json, int sel)
+        {
+            ClearMarkers();
+            var interior = GameManager.Instance.PlayerEnterExit.Interior;
+            fsData data;
+            if (interior == null || fsJsonParser.Parse(json, out data).Failed || !data.IsList) return;
+            int i = 0;
+            foreach (var item in data.AsList)
+            {
+                int index = i++;
+                if (!item.IsDictionary || !item.AsDictionary.ContainsKey("local") || !item.AsDictionary["local"].IsList) continue;
+                var l = item.AsDictionary["local"].AsList;
+                if (l.Count != 3) continue;
+                Func<fsData, float> num = x => x.IsDouble ? (float)x.AsDouble : x.IsInt64 ? x.AsInt64 : 0f;
+                Vector3 foot = interior.transform.TransformPoint(new Vector3(num(l[0]), num(l[1]), num(l[2])));
+                string state = item.AsDictionary.ContainsKey("state") && item.AsDictionary["state"].IsString ? item.AsDictionary["state"].AsString : "";
+                Color c = state == "blocked" ? Color.red : state == "used" ? Color.yellow : state == "occupied" ? Color.cyan : Color.green;
+                bool isSel = index == sel;
+                float h = isSel ? 2.4f : 1.4f;
+                var go = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                var col = go.GetComponent<Collider>();
+                if (col) UnityEngine.Object.Destroy(col);
+                go.name = "DevTool quest spot " + index;
+                go.transform.SetParent(interior.transform, true);
+                go.transform.position = foot + Vector3.up * (h / 2f);
+                go.transform.localScale = new Vector3(isSel ? 0.25f : 0.15f, h / 2f, isSel ? 0.25f : 0.15f);
+                var r = go.GetComponent<Renderer>();
+                if (r)
+                {
+                    var sh = Shader.Find("Unlit/Color");
+                    if (sh != null) r.material = new Material(sh);
+                    r.material.color = isSel ? Color.white : c;
+                }
+                markers.Add(go);
+            }
         }
     }
 

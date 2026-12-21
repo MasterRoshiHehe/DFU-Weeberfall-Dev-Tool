@@ -29,7 +29,7 @@ import weeberfall_editor
 import shuffle_editor
 
 APP = "DFMod Packer + Weeberfall Editor"
-VERSION = "0.7.7"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
+VERSION = "0.7.8"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
 REPO = "MasterRoshiHehe/DFU-Weeberfall-Dev-Tool"
 DEFAULT_MODS = r"D:\Modding\DFU\mods\DFU Source Codes\daggerfall-unity-1.1.1-cve-2025\Assets\Game\Mods"
 CFG = Path(os.environ.get("APPDATA", Path.home())) / "DfmodPacker" / "settings.json"
@@ -184,11 +184,14 @@ class App(tk.Tk):
         self.right = right
 
         # tab strip (Daggerfall buttons, red = current tab) + version / update button
+        # Projects (+ version) on top; the editors (NPC Editor, Interior Shuffle) in a row under it
         tabs = tk.Frame(self.cv, bg="#000000", padx=0, pady=0); self.tabbtn = {}
-        for key, text in (("pack", "Projects"), ("edit", "NPC Editor"), ("shuffle", "Interior Shuffle")):
-            b = tk.Button(tabs, text=text, relief="flat", cursor="hand2", command=lambda k=key: self.show(k))
+        rows = [tk.Frame(tabs, bg="#000000") for _ in range(2)]
+        rows[0].pack(anchor="w"); rows[1].pack(anchor="w", pady=(3, 0))
+        for key, text, r in (("pack", "Projects", 0), ("edit", "NPC Editor", 1), ("shuffle", "Interior Shuffle", 1)):
+            b = tk.Button(rows[r], text=text, relief="flat", cursor="hand2", command=lambda k=key: self.show(k))
             b.text_ = text; b.pack(side="left", padx=2); self.tabbtn[key] = b
-        self.upd_btn = E.btn(tabs, f"v{VERSION}", self.update_dialog)
+        self.upd_btn = E.btn(rows[0], f"v{VERSION}", self.update_dialog)
         self.upd_btn.pack(side="left", padx=(10, 2)); self.latest = None
         self.tabs = tabs
 
@@ -498,7 +501,7 @@ class App(tk.Tk):
             self.bg_pil = self.editor.compose_projects_bg(W, H, self.bg_src); self.bg_img = ImageTk.PhotoImage(self.bg_pil)
             self.cv.itemconfig(self.bg_item, image=self.bg_img); self._bg_key = ("pack", W, H)
         if not hasattr(self, "wins"): return
-        m = 12; top = 52; side = max(270, int(W * 0.235))
+        m = 12; top = m + max(40, self.tabs.winfo_reqheight()) + 8; side = max(270, int(W * 0.235))
         self.cv.coords(self.wins[self.tabs], m, m)
         if self.mode == "edit":
             self.editor.place(W, H, top, self.bg_tf); return
