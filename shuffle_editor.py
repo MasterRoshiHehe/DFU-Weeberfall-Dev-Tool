@@ -843,7 +843,7 @@ class ShuffleEditor:
             self.locked = dict(self.info)
             L = self.slots["L"]; i = self.info      # the locked NPC stays on the left podium; the right one shows what comes next
             self.show_sprite(("name", i["texKey"]) if i.get("texKey") else self.vanilla_key(i.get("replacedBy")) or self.vanilla_key(i.get("vanilla")),
-                             caption=i.get("name") or "", slot="L")
+                             caption=self.orig_line(i), slot="L")
             self.show_sprite(None, slot="R")
         else:
             self.locked = None
@@ -857,7 +857,8 @@ class ShuffleEditor:
         if not L:
             self.lock_lab.config(text="No NPC locked."); return self.repaint()
         who = L.get("texKey") or L.get("replacedBy") or L.get("vanilla")
-        self.lock_lab.config(text=f"Configuring: {L.get('name') or 'NPC'} ({who}), spot {L.get('spot')} in building {L.get('buildingKey')}")
+        self.lock_lab.config(text=f"Configuring: {who}" + (f" (original {L.get('vanilla')})" if L.get("texKey") or L.get("replacedBy") else "")
+                                  + f", spot {L.get('spot')} in building {L.get('buildingKey')}")
         f, r = self.lock_rule()
         for q in (r or {}).get("AlsoAt", []):
             self.s_lb.insert("end", "(" + ", ".join(f"{x:g}" for x in q) + ")")
@@ -997,18 +998,23 @@ class ShuffleEditor:
             if self.qspots or self.qm_on: self.link_send({"t": "shuffle", "do": "quests"}, quiet=True)   # states change after a shuffle
         self.repaint()
 
+    @staticmethod
+    def orig_line(i):
+        return f"original {i['vanilla']}" if i.get("vanilla") and (i.get("texKey") or i.get("replacedBy")) else ""
+
     def show_info(self):
         i = self.info
         who = i.get("texKey") or (i.get("replacedBy") and f"replacer {i['replacedBy']}") or f"vanilla {i.get('vanilla')}"
         rule = f"{i.get('ruleFile')} rule {int(i.get('ruleIndex', -1)) + 1}" if i.get("ruleFile") else "no rule"
-        lines = [f"{i.get('name') or 'NPC'}: {who}" + (f" (original {i.get('vanilla')})" if i.get("texKey") or i.get("replacedBy") else ""),
+        lines = [f"{who}" + (f"   original {i.get('vanilla')}" if i.get("texKey") or i.get("replacedBy") else ""),
                  f"{'Moved' if i.get('moved') else 'Stayed'} today: {i.get('why')}" + (" (on a quest spot)" if i.get("onQuestSpot") else ""),
                  f"Pose {i.get('pose') or 'Stand'}" + (f" (from {i.get('poseKey')})" if i.get("poseKey") else "") + f", {rule}",
-                 f"{i.get('buildingType') or 'outside'}, map {i.get('mapId')}, building {i.get('buildingKey')}, spot {i.get('spot')}"]
+                 f"{i.get('buildingType') or 'outside'}, map {i.get('mapId')}, building {i.get('buildingKey')}, spot {i.get('spot')}",
+                 f"(name in game: {i.get('name') or '?'}; only a label, rules use the PNG name)"]
         self.l_info.config(text="\n".join(lines))
         if i.get("pose") in POSES: self.pose_pick.set(i["pose"])
         self.show_sprite(("name", i["texKey"]) if i.get("texKey") else self.vanilla_key(i.get("replacedBy")) or self.vanilla_key(i.get("vanilla")),
-                         caption=i.get("name") or "")
+                         caption=self.orig_line(i))
         self.repaint()
 
     def open_its_rule(self):
@@ -1098,7 +1104,7 @@ class ShuffleEditor:
         sl = self.slots[slot]
         sl["im"], sl["key"] = im, key
         name = key[1] if key and key[0] == "name" else (f"{key[0]}/{key[1]}" if key else "")
-        sl["text"] = ((caption + "\n" if caption else "") + name) if key else ""
+        sl["text"] = (name + ("\n" + caption if caption else "")) if key else ""     # the PNG name is what the rules key on
         self.draw_mid()
 
     def draw_mid(self):
