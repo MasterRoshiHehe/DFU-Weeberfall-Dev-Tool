@@ -3137,6 +3137,46 @@ class Editor:
         while n in used: n += 1
         return arch, n
 
+    @staticmethod
+    def _same_png(a, b):
+        """b already holds a's picture: the same file, or the same bytes."""
+        try:
+            if not Path(b).is_file(): return False
+            if os.path.samefile(a, b): return True
+            return Path(a).stat().st_size == Path(b).stat().st_size and Path(a).read_bytes() == Path(b).read_bytes()
+        except OSError: return False
+
+    def numbers_from_names(self, arch, sprites, portraits):
+        """(record, portrait id, notes) taken from the dropped files' own names (69069_6-0.png, TFAC00I0.RCI_6906906-0.png) when
+        nothing else uses them; None where the names don't give one. A frame name already in the Textures folder only counts as
+        free when it is that very picture (dropped from there, or an identical copy)."""
+        notes, rec, fp = [], None, None
+        w = self.weeb_dir.get(); tex = None
+        if w and Path(w).is_dir():
+            tex = next((q for q in Path(w).iterdir() if q.is_dir() and q.name.lower() == "textures"), None) or Path(w) / "Textures"
+        nums = {(int(m.group(1)), int(m.group(2))) for p in sprites for m in [re.match(r"^0*(\d+)_(\d+)-\d+$", Path(p).stem)] if m}
+        if sprites and len(nums) == 1:
+            a, n = next(iter(nums))
+            if all(re.match(r"^0*\d+_\d+-\d+$", Path(p).stem) for p in sprites):
+                taken = any(x.get("ReplaceTextureArchive") == a and x.get("ReplaceTextureRecord") == n for g in self.files for x in g.records)
+                clash = tex is not None and any((tex / f"{a:03d}_{n}-{i}.png").exists() and not self._same_png(p, tex / f"{a:03d}_{n}-{i}.png")
+                                                for i, p in enumerate(sprites))
+                if a != arch: notes.append(f"the file name says archive {a}, this file uses {arch}")
+                elif taken: notes.append(f"{a}_{n} from the file name is already a record")
+                elif clash: notes.append(f"other pictures already use {a}_{n}")
+                else: rec = n
+        ids = {int(m.group(1)) for p in portraits for m in [re.match(r"^TFAC00I0\.RCI_(\d+)-\d+$", Path(p).stem, re.I)] if m}
+        if portraits and len(ids) == 1 and all(re.match(r"^TFAC00I0\.RCI_\d+-\d+$", Path(p).stem, re.I) for p in portraits):
+            i0 = next(iter(ids))
+            cr = tex and (next((q for q in tex.iterdir() if q.is_dir() and q.name.lower() == "cifrci"), None) if tex.is_dir() else None)
+            taken = any(x.get("FlatPortrait") == i0 for g in self.files for x in g.records)
+            clash = cr is not None and any((cr / f"TFAC00I0.RCI_{i0}-{i}.png").exists() and not self._same_png(p, cr / f"TFAC00I0.RCI_{i0}-{i}.png")
+                                           for i, p in enumerate(portraits))
+            if taken: notes.append(f"Portrait ID {i0} from the file name is already used")
+            elif clash: notes.append(f"other portraits already use {i0}")
+            else: fp = i0
+        return rec, fp, notes
+
     def new_npc_dialog(self):
         if not self.files: return messagebox.showinfo("New NPC", "Load the NPCFR folder first (Folders…).")
         d = tk.Toplevel(self.cv, bg=PANEL, padx=12, pady=10); d.title("New NPC"); d.transient(self.cv.winfo_toplevel())
@@ -3169,14 +3209,18 @@ class Editor:
         def update(*a):
             f = self.files[names.index(fvar.get())]; arch, rec = self.next_free_record(f)
             ocb.config(values=originals())
-            fp = arch * 100 + rec
+            nrec, nfp, notes = self.numbers_from_names(arch, st["sprite"], st["portrait"])
+            if nrec is not None: rec = nrec
+            fp = nfp if nfp is not None else arch * 100 + rec
             for k, z in zones.items():
                 n = len(st[k])
                 z.config(fg=FG if n else DIM, text=(f"{n} file(s): " + ", ".join(Path(p).name for p in st[k][:4]) + (" ..." if n > 4 else "")) if n
                          else z.cget("text") if "drop files" in z.cget("text") else z.cget("text"))
             o = D.parse_label(ovar.get().split("_")[0]) if ovar.get() else None
-            info.config(text=f"New record: {arch}_{rec} (sprite {arch}_{rec}-0.png ...), Portrait ID {fp}"
-                             + (f", replaces {ovar.get().split(' - ')[0]}" if o is not None else ", pick the NPC it replaces"))
+            info.config(text=f"New record: {arch}_{rec} (sprite {arch}_{rec}-0.png ...{', from the file name' if nrec is not None else ''}), "
+                             f"Portrait ID {fp}{' (from the file name)' if nfp is not None else ''}"
+                             + (f", replaces {ovar.get().split(' - ')[0]}" if o is not None else ", pick the NPC it replaces")
+                             + (f". Not from the file name: {'; '.join(notes)}." if notes else ""))
             return f, arch, rec, fp
 
         def add(k, paths):
@@ -3212,11 +3256,13 @@ class Editor:
             for k2 in ("Width", "Height"): r.pop(k2, None)
             r["UseExactDimensions"] = False
             N.set_field(r, "Replacement", N.replacement_label(r))
-            for i, p in enumerate(st["sprite"]): shutil.copyfile(p, tex / f"{arch:03d}_{rec}-{i}.png")
+            for i, p in enumerate(st["sprite"]):       # a frame already there with this very picture is left as it is (no copy)
+                if not self._same_png(p, tex / f"{arch:03d}_{rec}-{i}.png"): shutil.copyfile(p, tex / f"{arch:03d}_{rec}-{i}.png")
             if st["portrait"]:
                 cr = next((q for q in tex.iterdir() if q.is_dir() and q.name.lower() == "cifrci"), None) or tex / "CifRci"
                 cr.mkdir(parents=True, exist_ok=True)
-                for i, p in enumerate(st["portrait"]): shutil.copyfile(p, cr / f"TFAC00I0.RCI_{fp}-{i}.png")
+                for i, p in enumerate(st["portrait"]):
+                    if not self._same_png(p, cr / f"TFAC00I0.RCI_{fp}-{i}.png"): shutil.copyfile(p, cr / f"TFAC00I0.RCI_{fp}-{i}.png")
             self.snap(fi=self.files.index(f)); f.records.append(r); f.dirty = True; d.destroy()
             self.reload_index_only(); self.select_file(self.files.index(f)); self.fill_files(); self.fill_records(); self.select_rec(len(f.records) - 1)
             self.say(f"New NPC {arch}_{rec} added to {f.name} (not saved yet). Fill in the rest on the right, then Save file.")
