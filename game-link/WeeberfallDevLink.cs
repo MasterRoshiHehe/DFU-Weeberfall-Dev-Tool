@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.8.3";
+        public const string Version = "1.8.4";
         static Mod mod;
         public static DevLink Instance;
 
@@ -1708,7 +1708,7 @@ namespace WeeberfallDevLink
         static readonly Dictionary<int, int> oldRep = new Dictionary<int, int>();
         static readonly List<KeyValuePair<FactionFile.GuildGroups, IGuild>> joined = new List<KeyValuePair<FactionFile.GuildGroups, IGuild>>();
         static readonly List<Prev> removed = new List<Prev>();
-        static readonly Dictionary<IGuild, int> oldRank = new Dictionary<IGuild, int>();
+        static readonly Dictionary<IGuild, int> oldRank = new Dictionary<IGuild, int>(), oldRankDay = new Dictionary<IGuild, int>();
         static int goldAdded;
         static uint? oldTraining;
         public const int Gold = 100000;
@@ -1767,11 +1767,15 @@ namespace WeeberfallDevLink
                             joined.Add(new KeyValuePair<FactionFile.GuildGroups, IGuild>(group, guild));
                             notes.Add("joined " + guild.GetGuildName());
                         }
-                        else if (!oldRank.ContainsKey(guild)) oldRank[guild] = guild.Rank;
+                        else if (!oldRank.ContainsKey(guild)) { oldRank[guild] = guild.Rank; oldRankDay[guild] = LastRank(guild); }
                         int was = guild.Rank, r = Math.Max(0, was);
                         while (r <= 9) { guild.Rank = r; if (guild.CanAccessService(service)) break; r++; }
                         if (r > 9) { guild.Rank = Math.Max(0, was); notes.Add(service + " is not open to any rank of " + guild.GetGuildName()); }
-                        else if (r != was) notes.Add("rank " + r + " (" + guild.GetTitle() + ")");
+                        else if (r != was)
+                        {   // restart the 28-day rank check, else Guild.UpdateRank recalculates from rep AND skills and demotes
+                            if (guild is Guild) ((Guild)guild).ImportLastRankChange(DaggerfallUnity.Instance.WorldTime.Now.ToClassicDaggerfallTime());
+                            notes.Add("rank " + r + " (" + guild.GetTitle() + ")");
+                        }
                     }
                     if (guild.IsMember())
                         RaiseRep(guild.GetFactionId(), Guild.rankReqReputation[Math.Min(Math.Max(guild.Rank, 0), Guild.rankReqReputation.Length - 1)], notes);
@@ -1799,7 +1803,11 @@ namespace WeeberfallDevLink
             try
             {
                 for (int i = joined.Count - 1; i >= 0; i--) { gman.RemoveMembership(joined[i].Value); n++; }
-                foreach (var kv in oldRank) { kv.Key.Rank = kv.Value; n++; }
+                foreach (var kv in oldRank)
+                {
+                    kv.Key.Rank = kv.Value; n++;
+                    int day; if (LastRankField != null && kv.Key is Guild && oldRankDay.TryGetValue(kv.Key, out day)) LastRankField.SetValue(kv.Key, day);
+                }
                 foreach (var p in removed)
                 {
                     gman.AddMembership(p.Group, p.Guild);     // Join() resets the rank: put the old one back
@@ -1812,7 +1820,7 @@ namespace WeeberfallDevLink
                 if (goldAdded > 0) { pe.GoldPieces = Math.Max(0, pe.GoldPieces - goldAdded); n++; }
             }
             catch (Exception e) { return "Boost undo failed: " + e.Message; }
-            finally { joined.Clear(); oldRank.Clear(); removed.Clear(); oldRep.Clear(); oldTraining = null; goldAdded = 0; }
+            finally { joined.Clear(); oldRank.Clear(); oldRankDay.Clear(); removed.Clear(); oldRep.Clear(); oldTraining = null; goldAdded = 0; }
             return n == 0 ? "Boost: nothing to undo." : "Boost undone: memberships, ranks, reputations, training wait and the added gold are back as they were.";
         }
     }

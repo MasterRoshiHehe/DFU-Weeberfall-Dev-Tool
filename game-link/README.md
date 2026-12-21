@@ -23,7 +23,7 @@ Mode reads PortraitFocus from the files on disk, so its zoom spots follow after 
 Build: `python build_dfmod.py --out <folder>` packs the committed `prebuilt/WeeberfallDevLink.dll.bytes`;
 `--compile --managed <DaggerfallUnity_Data\Managed>` recompiles it with `mcs` first.
 
-## Service boost (1.8.3)
+## Service boost (1.8.3, 1.8.4: a raised rank also restarts the 28-day rank check so it is not demoted)
 
 `{"t":"spawn",...,"svc":key,"boost":true}` also raises membership/rank/rep/gold for that service (ServiceBoost.Apply);
 `{"t":"svcboost","on":false}` puts everything back (ServiceBoost.Undo).
