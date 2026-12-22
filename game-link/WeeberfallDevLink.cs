@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.8.4";
+        public const string Version = "1.8.5";
         static Mod mod;
         public static DevLink Instance;
 
@@ -1981,6 +1981,35 @@ namespace WeeberfallDevLink
             catch (TargetInvocationException e) { throw e.InnerException ?? e; }
         }
 
+        /// <summary>Put every NPC of this building back on its own (vanilla) spot: Interior Shuffle's HomeFoot.
+        /// Returns how many moved back, -1 when Interior Shuffle hasn't run here. Nothing is saved; the next shuffle
+        /// or entry rolls again.</summary>
+        static int EveryoneHome(GameManager gm)
+        {
+            var t = T(); if (t == null) throw new Exception("Interior Shuffle is not running");
+            var api = t.GetMethod("EveryoneHome", BindingFlags.Static | BindingFlags.Public);
+            if (api != null) { object r = api.Invoke(null, null); return r is int ? (int)r : 0; }
+            var st = t.Assembly.GetType("InteriorShuffle.InteriorShuffleSpot", false);
+            var interior = gm.PlayerEnterExit.Interior;
+            Transform people = interior != null ? interior.transform.Find(DaggerfallInterior.peopleFlats) : null;
+            if (st == null || people == null) return -1;
+            FieldInfo home = st.GetField("HomeFoot"), day = st.GetField("DayFoot"), moved = st.GetField("Moved"),
+                      onQ = st.GetField("OnQuestSpot"), why = st.GetField("Why");
+            int seen = 0, back = 0;
+            foreach (Transform p in people)
+            {
+                var c = p.GetComponent(st);
+                if (c == null) continue;
+                seen++;
+                Vector3 h = (Vector3)home.GetValue(c), dd = (Vector3)day.GetValue(c);
+                if ((h - dd).sqrMagnitude > 0.0001f) { p.position += h - dd; back++; }   // same centre offset at both feet
+                day.SetValue(c, h); moved.SetValue(c, false);
+                if (onQ != null) onQ.SetValue(c, false);
+                if (why != null) why.SetValue(c, "home (editor: Everyone home)");
+            }
+            return seen == 0 ? -1 : back;
+        }
+
         public static void Handle(DevLink link, Dictionary<string, fsData> d)
         {
             string what = DevLink.Str(d, "do") ?? "";
@@ -2005,6 +2034,15 @@ namespace WeeberfallDevLink
                         link.Send(j.S("msg", "Interior Shuffle read its rule and pose files again"
                             + (inside ? " (nobody moved; press Shuffle again or Another day to see the change)." : " (go inside a building to see it).")).End());
                         return;
+                    case "home":
+                        {
+                            if (!inside) { link.Send(j.S("msg", "Go inside a building first.").End()); return; }
+                            int n = EveryoneHome(gm);
+                            link.Send(j.S("msg", n < 0 ? "Interior Shuffle has not run in this building yet: everyone is on their own spot."
+                                : "Everyone is back on their own (vanilla) spot" + (n > 0 ? " (" + n + " moved back)" : " (nobody had moved)")
+                                + ". Until you press Shuffle again or Another day, or enter the building again.").End());
+                            return;
+                        }
                     case "reshuffle":
                         {
                             int salt = 0;

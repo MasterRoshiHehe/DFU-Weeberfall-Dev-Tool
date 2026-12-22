@@ -894,6 +894,9 @@ class ShuffleEditor:
                "Everyone home, then shuffle this building again with today's roll"),
               ("Another day", lambda: self.link_send({"t": "shuffle", "do": "reshuffle", "salt": random.randint(1, 99999)}),
                "Shuffle this building with another day's roll (until you leave the building)"),
+              ("Everyone home", self.everyone_home,
+               "Put every NPC in this building back on its own (vanilla) spot. Nothing is saved: Shuffle again, Another day or "
+               "entering the building again shuffles as usual."),
               ("Reload rules", lambda: self.link_send({"t": "shuffle", "do": "reload"}), "Make the game read the rule and pose files again now")])
         r = tk.Frame(H, bg=PANEL); r.pack(fill="x", pady=(4, 0))
         olab(r, "Replacers").pack(side="left")
@@ -1155,6 +1158,15 @@ class ShuffleEditor:
         gl = getattr(self.ed, "gl", None)
         return bool(gl and gl.connected and getattr(self.ed, "gl_hello", None))
 
+    def everyone_home(self):
+        v = str((self.ed.gl_hello or {}).get("version") or "0")
+        try: old = tuple(int(x) for x in v.split(".")[:3]) < (1, 8, 5)
+        except ValueError: old = True
+        if self.connected() and old:
+            return self.say(f"Everyone home needs Weeberfall Dev Tool Link 1.8.5 or newer in the game; the game runs {v}. Copy "
+                            "'weeberfall dev tool link.dfmod' from the Build folder over the one your game loads and restart the game.")
+        self.link_send({"t": "shuffle", "do": "home"})
+
     def link_send(self, m, quiet=False):
         if not self.connected():
             if not quiet: self.say("The game is not connected: open the NPC Editor's Game link (Connect) and start the game with the "
@@ -1220,7 +1232,7 @@ class ShuffleEditor:
             if m2 and self.qspots: self.pick_quest_at(*m2)
         elif do == "aimpoint":
             self.on_aimpoint(m)
-        elif do in ("reload", "reshuffle"):
+        elif do in ("reload", "reshuffle", "home"):
             if self.info and self.follow.get(): self.link_send({"t": "shuffle", "do": "describe"}, quiet=True)
             if self.qspots or self.qm_on: self.link_send({"t": "shuffle", "do": "quests"}, quiet=True)   # states change after a shuffle
         self.repaint()
