@@ -973,11 +973,17 @@ class ShuffleEditor:
         return None
 
     def lock_rule(self, make=False):
-        """The locked NPC's one record (who + MapID + BuildingKey + Spot), in any loaded rule file; made (with AlsoAt) if asked."""
+        """The locked NPC's one record (who + MapID + BuildingKey, NO Spot: a replacer can spawn on any spot its vanilla sprite
+        has in the building, e.g. two dancer poles, and its picked spots must work from each), in any loaded rule file; made
+        (with AlsoAt) if asked. An older record pinned to the NPC's spot is turned into the building-wide one."""
         L = self.locked
         if not L or not self.who_of(L): return None, None
-        ident = dict(self.who_of(L), MapID=int(L.get("mapId", 0)), BuildingKey=int(L.get("buildingKey", 0)), Spot=int(L.get("spot", 0)))
+        ident = dict(self.who_of(L), MapID=int(L.get("mapId", 0)), BuildingKey=int(L.get("buildingKey", 0)))
         f, r = self.find_rule(ident)
+        if r is None:
+            f, r = self.find_rule(dict(ident, Spot=int(L.get("spot", 0))))
+            if r is not None and isinstance(r.get("AlsoAt"), list) and make: r.pop("Spot", None); f.dirty = True
+            elif r is not None and not isinstance(r.get("AlsoAt"), list): f = r = None     # a plain Stay rule for that spot stays as it is
         if r is None and make: f, r = self.new_npc_rule(ident, L)
         if r is not None and make and not isinstance(r.get("AlsoAt"), list): r["AlsoAt"] = []
         return f, r
@@ -1096,7 +1102,10 @@ class ShuffleEditor:
             except (TypeError, ValueError): h = d = []
             if len(h) == 3 and len(d) == 3 and (d[0] - h[0]) ** 2 + (d[2] - h[2]) ** 2 > 0.25:
                 return self.add_point([round(x, 3) for x in d], f"the place {who} stands on today")
-            return self.say(f"This is {who}'s own place: it is always one of its places, no need to add it.")
+            if len(h) != 3: return self.say(f"The game has no spot for {who} (Interior Shuffle has not placed it). Use Add custom spot.")
+            # its own place counts too: the same replacer can spawn on another spot of the same vanilla sprite (two dancer
+            # poles), and from there this one is a place to go; on this spot Interior Shuffle just skips it
+            return self.add_point([round(x, 3) for x in h], f"{who}'s own place (used when this replacer spawns on another spot)")
         if i and str(i.get("spot")) != str(L.get("spot")):
             if str(i.get("mapId")) != str(L.get("mapId")) or str(i.get("buildingKey")) != str(L.get("buildingKey")):
                 return self.say("That NPC is in another building than the locked NPC.")
