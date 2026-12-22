@@ -22,7 +22,7 @@ ANY = "Any"
 POSES = ["Stand", "Sit", "Fixed"]
 STAY_VALUES = ["Stays put", "May move", "Not set"]
 KINDS = ["NPC rule", "Quest spot rule"]
-SCOPES = ["This spot only", "Anywhere in this building", "This building type", "Everywhere"]
+SCOPES = ["This spot only", "Anywhere in buildings like this", "This building type", "Everywhere"]
 INT_KEYS = ("MapID", "BuildingKey", "Spot")
 
 
@@ -68,7 +68,7 @@ def rule_text(r):
     st = ["Stays put"] if r.get("Stay") is True else ["May move"] if r.get("Stay") is False else []
     if n: st.append(f"{n} extra spot{'s' if n != 1 else ''}")
     if not st: st = ["(not set)"]
-    if not (isinstance(r.get("Spot"), int) or isinstance(r.get("BuildingKey"), int)):
+    if not (isinstance(r.get("Spot"), int) or isinstance(r.get("BuildingKey"), int) or r.get("Layout")):
         st.append("in every " + str(r["BuildingType"]) if r.get("BuildingType") else "everywhere")
     return f"{who}: {', '.join(st)}"
 
@@ -78,6 +78,7 @@ def rule_where(r):
     p = []
     for k, t in (("Replacement", "replacer"), ("ReplacedBy", "replacer"), ("Vanilla", "original")):
         if r.get(k): p.append(f"{t} {r[k]}")
+    if r.get("Layout"): p.append(f"every building with layout {r['Layout']}")
     if isinstance(r.get("MapID"), int): p.append(f"map {r['MapID']}")
     if isinstance(r.get("BuildingKey"), int): p.append(f"building {r['BuildingKey']}")
     if r.get("BuildingType"): p.append(str(r["BuildingType"]))
@@ -89,7 +90,7 @@ def rule_where(r):
     return ", ".join(p) or "matches everyone everywhere"
 
 
-IDENT = ("Replacement", "ReplacedBy", "Vanilla", "MapID", "BuildingKey", "BuildingType", "Spot")
+IDENT = ("Replacement", "ReplacedBy", "Vanilla", "Layout", "MapID", "BuildingKey", "BuildingType", "Spot")
 QUEST_FILE = "QuestSpots.json"
 OTHER_FILE = "Other.json"
 
@@ -555,11 +556,16 @@ class ShuffleEditor:
             return self.say("Load the NPC Flat Replacer folder in the NPC Editor first: Tidy reads the Descriptions and file names there.")
         auto_note = re.compile(r"(: extra spots|\((" + "|".join(re.escape(x.lower()) for x in SCOPES) + r")\))$")
         groups, order, quests = {}, [], []
+        conv = 0
         for f in src:
             for r in f.entries():
+                if isinstance(r.get("MapID"), int) and isinstance(r.get("BuildingKey"), int) and not r.get("Layout"):
+                    lay = self.layout_of(r["MapID"], r["BuildingKey"])
+                    if lay:       # one building's rules -> every building with its layout (user 12-22: all Red Lanterns)
+                        r = {("Layout" if k == "MapID" else k): (lay if k == "MapID" else v) for k, v in r.items() if k != "BuildingKey"}; conv += 1
                 if isinstance(r.get("QuestSpot"), list):
                     q = r["QuestSpot"]
-                    quests[:] = [x for x in quests if not (x.get("MapID") == r.get("MapID") and x.get("BuildingKey") == r.get("BuildingKey")
+                    quests[:] = [x for x in quests if not (x.get("Layout") == r.get("Layout") and x.get("MapID") == r.get("MapID") and x.get("BuildingKey") == r.get("BuildingKey")
                                                            and sum((a - b) ** 2 for a, b in zip(x["QuestSpot"], q)) < 0.25)]
                     quests.append(with_description(r.get("Description") or "Quest spot (" + ", ".join(f"{x:g}" for x in q) + ")", r))
                     continue
@@ -581,7 +587,7 @@ class ShuffleEditor:
             d = g.pop("Description", None) or desc or g.get("Replacement") or g.get("ReplacedBy") or (g.get("Vanilla") and f"vanilla {g['Vanilla']}")
             out.setdefault(self.file_for_rule(g, info), []).append(with_description(d, g))
         for q in quests: out.setdefault(self.file_for_rule(q), []).append(q)
-        rank = lambda r: (isinstance(r.get("QuestSpot"), list), isinstance(r.get("Spot"), int), isinstance(r.get("BuildingKey"), int),
+        rank = lambda r: (isinstance(r.get("QuestSpot"), list), isinstance(r.get("Spot"), int), isinstance(r.get("BuildingKey"), int), bool(r.get("Layout")),
                           bool(r.get("BuildingType")), str(r.get("Description") or "").lower())
         for name, rules in out.items():
             f = self.rules_file(name)
@@ -596,6 +602,7 @@ class ShuffleEditor:
             n = sum(len(v) for v in out.values())
             unnamed = sorted(x for x in out if re.fullmatch(r"Building -?\d+\.json", x))
             self.say(f"Tidied: {n} record(s) in {', '.join(sorted(out))}" + (f"; {len(gone)} old file(s) to the Recycle Bin" if gone else "") + "."
+                     + (f" {conv} rule(s) for one building now apply to every building with its layout." if conv else "")
                      + (f" {', '.join(unnamed)}: the game hasn't told this app the building's name yet (needs link 1.8.6, inside that "
                         "building, any Shuffle button or Check NPC); rename the file yourself or Tidy again then." if unnamed else ""))
 
@@ -677,7 +684,7 @@ class ShuffleEditor:
         self.right = tk.Frame(self.cv, bg=PANEL); outer = E.skin(self.right, seed=2); outer.config(padx=6, pady=6)
         self.r_title = olab(outer, "Rule", size=16); self.r_title.pack(anchor="w")
         self.form = tk.Frame(outer, bg=PANEL); self.form.pack(fill="x"); self.form.columnconfigure(1, weight=1)
-        self.v = {k: tk.StringVar() for k in ("kind", "Stay", "Replacement", "ReplacedBy", "Vanilla", "MapID", "BuildingKey",
+        self.v = {k: tk.StringVar() for k in ("kind", "Stay", "Replacement", "ReplacedBy", "Vanilla", "MapID", "BuildingKey", "Layout",
                                                 "BuildingType", "Spot", "Note", "Description", "qx", "qy", "qz", "Use", "psec", "pkey", "pose")}
         self.rows = {}; self.ents = {}
         def row(key, label, widget, tip):
@@ -696,6 +703,8 @@ class ShuffleEditor:
         row("ReplacedBy", "Replacer a/r", ent("ReplacedBy"), "archive/record of an NPC Flat Replacer replacement that uses a game texture, "
                                                              "e.g. 182/3. Empty = any.")
         row("Vanilla", "Original a/r", ent("Vanilla"), "archive/record of the original flat, e.g. 182/3. Empty = any.")
+        row("Layout", "Layout", ent("Layout"), "The building's interior (RMB block#record). Every building with this layout "
+                                               "matches, e.g. all Red Lanterns. Empty = any. The game link fills it.")
         row("MapID", "Map ID", ent("MapID"), "The town/place (PlayerGPS.CurrentMapID). Empty = anywhere. The game link fills it.")
         row("BuildingKey", "Building key", ent("BuildingKey"), "The building inside that place. Empty = any building. The game link fills it.")
         row("BuildingType", "Building type", combo("BuildingType", [ANY] + BTYPES), "Only in this kind of building. Any = all.")
@@ -732,8 +741,9 @@ class ShuffleEditor:
                 self.v["kind"].set(KINDS[1] if qs else KINDS[0])
                 for k in ("MapID", "BuildingKey", "Spot"): self.v[k].set(str(e[k]) if k in e else "")
                 self.v["BuildingType"].set(e.get("BuildingType") or ANY); self.v["Note"].set(e.get("Note") or "")
-                self.v["Description"].set(e.get("Description") or "")
-                want = {"kind", "Description", "MapID", "BuildingKey", "BuildingType"} | ({"Note"} if e.get("Note") else set())
+                self.v["Description"].set(e.get("Description") or ""); self.v["Layout"].set(e.get("Layout") or "")
+                want = {"kind", "Description", "BuildingType"} | ({"Layout"} if e.get("Layout") else set()) \
+                    | ({"MapID", "BuildingKey"} if not e.get("Layout") or "MapID" in e or "BuildingKey" in e else set()) | ({"Note"} if e.get("Note") else set())
                 if qs:
                     for k, x in zip(("qx", "qy", "qz"), (e["QuestSpot"] + [0, 0, 0])[:3]): self.v[k].set(f"{x:g}" if isinstance(x, (int, float)) else "")
                     self.v["Use"].set("Allowed" if e.get("Use", True) else "Blocked"); want |= {"QuestSpot", "Use"}
@@ -804,6 +814,10 @@ class ShuffleEditor:
             else: self.ents[k].config(bg=BAD); return
         elif k == "Description":
             f.entries()[self.ei] = r = with_description(val.strip(), r)
+        elif k == "Layout":
+            s = val.strip()
+            if s: r[k] = s
+            else: r.pop(k, None)
         elif k in ("Replacement", "ReplacedBy", "Vanilla", "Note"):
             s = val.strip()
             if k in ("ReplacedBy", "Vanilla") and s and not self.vanilla_key(s): self.ents[k].config(bg=BAD); return
@@ -978,12 +992,20 @@ class ShuffleEditor:
         (with AlsoAt) if asked. An older record pinned to the NPC's spot is turned into the building-wide one."""
         L = self.locked
         if not L or not self.who_of(L): return None, None
-        ident = dict(self.who_of(L), MapID=int(L.get("mapId", 0)), BuildingKey=int(L.get("buildingKey", 0)))
+        mp, bk = int(L.get("mapId", 0)), int(L.get("buildingKey", 0))
+        ident = dict(self.who_of(L), **self.where_keys(mp, bk))
         f, r = self.find_rule(ident)
-        if r is None:
-            f, r = self.find_rule(dict(ident, Spot=int(L.get("spot", 0))))
-            if r is not None and isinstance(r.get("AlsoAt"), list) and make: r.pop("Spot", None); f.dirty = True
-            elif r is not None and not isinstance(r.get("AlsoAt"), list): f = r = None     # a plain Stay rule for that spot stays as it is
+        if r is None:      # older records: this building only, or pinned to the NPC's spot -> turned into the new one
+            bld = dict(self.who_of(L), MapID=mp, BuildingKey=bk)
+            for old in (bld, dict(bld, Spot=int(L.get("spot", 0))), dict(ident, Spot=int(L.get("spot", 0)))):
+                if old == ident: continue
+                f, r = self.find_rule(old)
+                if r is not None and isinstance(r.get("AlsoAt"), list):
+                    if make:
+                        for x in ("Spot", "MapID", "BuildingKey", "Layout"): r.pop(x, None)
+                        r.update((k, v) for k, v in ident.items() if k not in r); f.dirty = True
+                    break
+                f = r = None       # a plain Stay rule for that building/spot stays as it is
         if r is None and make: f, r = self.new_npc_rule(ident, L)
         if r is not None and make and not isinstance(r.get("AlsoAt"), list): r["AlsoAt"] = []
         return f, r
@@ -1011,16 +1033,35 @@ class ShuffleEditor:
                 if all(r.get(k) == ident.get(k) for k in IDENT): return f, r
         return None, None
 
-    def remember_place(self, mp, bk, name, town):
-        """Building names come from the game (link 1.8.6): rule files of one building are named after it."""
+    def remember_place(self, mp, bk, name, town, layout=""):
+        """Building names and layouts come from the game (link 1.8.6 / 1.8.7). Rules for every building with one layout
+        (e.g. all Red Lanterns) live in a file named after the building; rules for one building only get the town too."""
         nm = f"{name} - {town}" if town and town.lower() not in name.lower() else name
-        k = f"{int(mp)}:{int(bk)}"; mem = self.app.cfg.setdefault("is_places", {})
-        if mem.get(k) != nm: mem[k] = nm; self.ed.save_cfg_soon()
+        k = f"{int(mp)}:{int(bk)}"; mem = self.app.cfg.setdefault("is_places", {}); new = {"name": nm, "layout": layout}
+        lays = self.app.cfg.setdefault("is_layouts", {})
+        ch = mem.get(k) != new or (layout and lays.get(layout) != name)
+        mem[k] = new
+        if layout: lays[layout] = name
+        if ch: self.ed.save_cfg_soon()
+
+    def layout_of(self, mp, bk):
+        e = (self.app.cfg.get("is_places") or {}).get(f"{mp}:{bk}")
+        return e.get("layout") if isinstance(e, dict) else None
+
+    def where_keys(self, mp, bk):
+        """Where-keys of a building rule: its Layout (all buildings like it) when the game told it, else MapID + BuildingKey."""
+        lay = self.layout_of(mp, bk)
+        return {"Layout": lay} if lay else {"MapID": int(mp), "BuildingKey": int(bk)}
+
+    def layout_file(self, lay):
+        nm = (self.app.cfg.get("is_layouts") or {}).get(lay) or f"Layout {lay}"
+        return re.sub(r'[<>:"/\\|?*]+', "", nm).strip(" .") + ".json"
 
     def place_file(self, mp, bk):
         """File name for the rules of one building: its game name, else a file that already holds only that building's
         rules (not named after an NPC Flat Replacer file), else Building <key>.json."""
         nm = (self.app.cfg.get("is_places") or {}).get(f"{mp}:{bk}")
+        if isinstance(nm, dict): nm = nm.get("name")
         if nm: return re.sub(r'[<>:"/\\|?*]+', "", nm).strip(" .") + ".json"
         npcfr = {f.name.lower() for f in (getattr(self.ed, "files", None) or [])} | {OTHER_FILE.lower(), QUEST_FILE.lower()}
         for f in self.files:
@@ -1032,6 +1073,7 @@ class ShuffleEditor:
     def file_for_rule(self, r, info=None):
         """Where a rule lives: rules about one building in that building's file (so a place you set up is one file),
         rules for a building type or everywhere in the file named like the NPC's NPC Flat Replacer file (else Other.json)."""
+        if r.get("Layout"): return self.layout_file(r["Layout"])
         if isinstance(r.get("BuildingKey"), int) and isinstance(r.get("MapID"), int): return self.place_file(r["MapID"], r["BuildingKey"])
         nf, _ = self.npcfr_of(info or {"texKey": r.get("Replacement"), "replacedBy": r.get("ReplacedBy"), "vanilla": r.get("Vanilla")})
         return nf or OTHER_FILE
@@ -1242,7 +1284,8 @@ class ShuffleEditor:
 
     def on_msg(self, m):
         do = m.get("do"); msg = m.get("msg") or ""
-        if m.get("placeKey") and m.get("placeName"): self.remember_place(m["placeMap"], m["placeKey"], m["placeName"], m.get("placeTown") or "")
+        if m.get("placeKey") and m.get("placeName"):
+            self.remember_place(m["placeMap"], m["placeKey"], m["placeName"], m.get("placeTown") or "", m.get("placeLayout") or "")
         if msg: self.say("Game: " + msg)
         if do == "describe":
             pend, self._this_pending = getattr(self, "_this_pending", False), False
@@ -1312,7 +1355,7 @@ class ShuffleEditor:
         if not ident: return self.say("This NPC has no replacer or flat to make a rule for.")
         ident = dict(ident)
         sc = self.scope.get()
-        if sc in (SCOPES[0], SCOPES[1]): ident["MapID"] = int(i.get("mapId", 0)); ident["BuildingKey"] = int(i.get("buildingKey", 0))
+        if sc in (SCOPES[0], SCOPES[1]): ident.update(self.where_keys(int(i.get("mapId", 0)), int(i.get("buildingKey", 0))))
         if sc == SCOPES[0]: ident["Spot"] = int(i.get("spot", 0))
         if sc == SCOPES[2] and i.get("buildingType"): ident["BuildingType"] = i["buildingType"]
         f, r = self.find_rule(ident)
@@ -1327,20 +1370,21 @@ class ShuffleEditor:
         if not s or s[0] >= len(self.qspots): return self.say("Select a quest spot first (List, or Select looked-at).")
         mp, bk = getattr(self, "_quest_bk", (None, None))
         if not bk: return self.say("List the quest spots again (the rule needs the building).")
+        where = self.where_keys(int(mp), int(bk))
         q = [round(float(x), 3) for x in self.qspots[s[0]].get("local", [0, 0, 0])]
         for f in self.files:      # the same spot already has a rule: just switch it
             if f.kind != "rules": continue
             for r in f.entries():
                 qs = r.get("QuestSpot")
-                if isinstance(qs, list) and len(qs) == 3 and r.get("MapID") == int(mp) and r.get("BuildingKey") == int(bk) \
+                if isinstance(qs, list) and len(qs) == 3 and all(r.get(k2) == v2 for k2, v2 in where.items()) \
                         and sum((a - b) ** 2 for a, b in zip(qs, q)) < 0.25:
                     r["Use"] = bool(use); f.dirty = True
                     self.select_file(self.files.index(f)); self.fill_entries(f.entries().index(r))
                     if not self.save_all(): self.say(f"{f.name}: quest spot {'allowed' if use else 'not for NPCs'} now. Saved.")
                     return
-        f = self.rules_file(self.place_file(int(mp), int(bk)))
+        r = dict({"Description": f"Quest spot ({', '.join(f'{x:g}' for x in q)})"}, **where, QuestSpot=q, Use=bool(use))
+        f = self.rules_file(self.file_for_rule(r))
         if f is None: return self.say("Set the folders first (Folders).")
-        r = {"Description": f"Quest spot ({', '.join(f'{x:g}' for x in q)})", "MapID": int(mp), "BuildingKey": int(bk), "QuestSpot": q, "Use": bool(use)}
         f.entries().append(r); f.dirty = True
         self.select_file(self.files.index(f)); self.fill_entries(len(f.entries()) - 1)
         if not self.save_all(): self.say(f"{f.name}: {rule_text(r)}. Saved.")

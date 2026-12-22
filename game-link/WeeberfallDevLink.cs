@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.8.6";
+        public const string Version = "1.8.7";
         static Mod mod;
         public static DevLink Instance;
 
@@ -2025,6 +2025,18 @@ namespace WeeberfallDevLink
                     try { town = gm.PlayerGPS.CurrentLocation.Name ?? ""; } catch { }
                     j.I("placeMap", gm.PlayerGPS.CurrentMapID).I("placeKey", pdb.buildingKey)
                      .S("placeName", string.IsNullOrEmpty(pdb.displayName) ? pdb.buildingType.ToString() : pdb.displayName).S("placeTown", town);
+                    // the interior layout (RMB block + record): every building with it has the same rooms (1.8.7)
+                    try
+                    {
+                        var inr = gm.PlayerEnterExit.Interior;
+                        // Interior Shuffle 1.2.8+ owns the string (the same one its Layout rules match); older versions have no
+                        // Layout rules, so nothing is sent and the editor keeps MapID + BuildingKey
+                        var lk = T() != null ? T().GetMethod("LayoutKey", BindingFlags.Static | BindingFlags.Public) : null;
+                        string lay = lk != null ? lk.Invoke(null, null) as string : null;
+                        if (!string.IsNullOrEmpty(lay)) j.S("placeLayout", lay);
+                        if (inr != null) j.I("placeFaction", inr.BuildingData.FactionId);
+                    }
+                    catch { }
                 }
                 switch (what)
                 {
