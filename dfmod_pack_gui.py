@@ -29,7 +29,7 @@ import weeberfall_editor
 import shuffle_editor
 
 APP = "DFMod Packer + Weeberfall Editor"
-VERSION = "0.7.25"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
+VERSION = "0.7.26"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
 REPO = "MasterRoshiHehe/DFU-Weeberfall-Dev-Tool"
 DEFAULT_MODS = r"D:\Modding\DFU\mods\DFU Source Codes\daggerfall-unity-1.1.1-cve-2025\Assets\Game\Mods"
 CFG = Path(os.environ.get("APPDATA", Path.home())) / "DfmodPacker" / "settings.json"
@@ -266,20 +266,21 @@ class App(tk.Tk):
         if not rel or self._ver(rel.get("tag_name")) <= self._ver(VERSION):
             return threading.Thread(target=self.check_update, args=(True,), daemon=True).start()
         exe = next((a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".exe")), None)
-        d = tk.Toplevel(self, bg=PANEL, padx=10, pady=10); d.title("Update"); d.transient(self); d.geometry("620x440")
-        tk.Label(d, text=f"{rel.get('name') or rel.get('tag_name')} is out (you have v{VERSION}).", bg=PANEL, fg=FG,
-                 font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
-        t = tk.Text(d, wrap="word", bg=BG, fg=FG, relief="flat", height=14); t.pack(fill="both", expand=True, pady=6)
+        W = weeberfall_editor      # same Daggerfall look as the NPC Editor windows: stone panel, yellow text, stone/red buttons
+        d = tk.Toplevel(self, bg=W.PANEL, padx=12, pady=10); d.title("Update"); d.transient(self); d.geometry("640x460")
+        W.lab(d, f"{rel.get('name') or rel.get('tag_name')} is out (you have v{VERSION}).", font=("Georgia", 11, "bold")).pack(anchor="w")
+        t = tk.Text(d, wrap="word", bg=W.BG, fg=W.FG, relief="sunken", bd=2, height=14, font=("Georgia", 10),
+                    padx=6, pady=4, highlightthickness=0); t.pack(fill="both", expand=True, pady=6)
         t.insert("1.0", rel.get("body") or "(no release notes)"); t.config(state="disabled")
-        row = tk.Frame(d, bg=PANEL); row.pack(fill="x")
+        row = tk.Frame(d, bg=W.PANEL); row.pack(fill="x")
         import webbrowser
-        self.btn_(row, "Open on GitHub", lambda: webbrowser.open(rel.get("html_url") or f"https://github.com/{REPO}/releases")).pack(side="left")
-        self.btn_(row, "Skip this version", lambda: (self.cfg.__setitem__("skip_update", rel.get("tag_name")), self.store_cfg(), d.destroy())).pack(side="left", padx=4)
+        W.btn(row, "Open on GitHub", lambda: webbrowser.open(rel.get("html_url") or f"https://github.com/{REPO}/releases")).pack(side="left")
+        W.btn(row, "Skip this version", lambda: (self.cfg.__setitem__("skip_update", rel.get("tag_name")), self.store_cfg(), d.destroy())).pack(side="left", padx=4)
         if exe and getattr(sys, "frozen", False):
-            self.btn_(row, f"Download and install ({exe.get('size', 0) // 1048576} MB)", lambda: self.install_update(exe, d), accent=True).pack(side="right")
+            W.btn(row, f"Download and install ({exe.get('size', 0) // 1048576} MB)", lambda: self.install_update(exe, d), accent=True).pack(side="right")
         else:
-            tk.Label(row, text="No .exe attached to this release: download it from GitHub." if not exe else
-                     "Running from source: update with git pull.", bg=PANEL, fg=DIM, wraplength=260, justify="left").pack(side="right")
+            W.lab(row, "No .exe attached to this release: download it from GitHub." if not exe else
+                  "Running from source: update with git pull.", fg=W.DIM, wraplength=260, justify="left").pack(side="right")
 
     def install_update(self, asset, dlg):
         """Download the new exe next to this one, then a small .bat swaps them once this app has closed and starts it."""
