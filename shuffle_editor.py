@@ -158,6 +158,7 @@ class ShuffleEditor:
                                 "files win. Pose files work the same way (later files win). * = unsaved.")
         self.elab = olab(f, "Rules"); self.elab.pack(anchor="w", pady=(6, 0))
         self.elb = self._listbox(f, 8); self.elb.bind("<<ListboxSelect>>", lambda e: self.pick_entry())
+        self.elb.bind("<Button-3>", self.ctx_entry)
         Tip(self.elb, lambda e: self.entry_tip(e) or "Rules of this file, checked top to bottom: the last one that matches an NPC wins.")
         self.status = olab(f, "", fg=DIM, wraplength=310, justify="left")
         row = tk.Frame(f, bg=PANEL); row2 = tk.Frame(f, bg=PANEL)
@@ -355,6 +356,44 @@ class ShuffleEditor:
 
     def cur_file(self): return self.files[self.fi] if self.fi is not None and self.fi < len(self.files) else None
 
+    def ctx_entry(self, e):
+        """Right-click a rule: open its NPC in the NPC Editor."""
+        f = self.cur_file()
+        if not f or f.kind != "rules" or not self.elb.size(): return
+        i = self.elb.nearest(e.y); bb = self.elb.bbox(i)
+        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(f.entries()): return
+        if i != self.ei: self.elb.selection_clear(0, "end"); self.elb.selection_set(i); self.pick_entry()
+        r = f.entries()[i]; key = r.get("Replacement") or r.get("ReplacedBy")
+        m = self.ed._menu()
+        m.add_command(label="Open in NPC Editor", state="normal" if key else "disabled",
+                      command=lambda: self.run("Open in NPC Editor", lambda: self.ed.open_npcfr(key=key)))
+        self._ctx = m
+        try: m.tk_popup(e.x_root, e.y_root)
+        finally: m.grab_release()
+        return "break"
+
+    def open_rules_file(self, name):
+        """Show this page with the rule file of this name (named like the NPC Flat Replacer file)."""
+        self.app.show("shuffle")
+        i = next((k for k, f in enumerate(self.files) if f.kind == "rules" and f.path.name.lower() == str(name).lower()), None)
+        if i is None: return self.say(f"No Interior Shuffle rules for {name} yet (they are made when you add a rule for one of its NPCs).")
+        self.select_file(i)
+
+    def open_rule_for_record(self, rec):
+        """Show this page with the rule(s) of this NPC Flat Replacer record (its texture key ReplaceTextureArchive_Record)."""
+        self.app.show("shuffle")
+        a, n = rec.get("ReplaceTextureArchive"), rec.get("ReplaceTextureRecord")
+        if not (isinstance(a, int) and isinstance(n, int)): return self.say("This record has no replacement archive/record.")
+        keys = {f"{a}_{n}", f"{a:03d}_{n}"}; rb = f"{a}/{n}"
+        for k, f in enumerate(self.files):
+            if f.kind != "rules": continue
+            for j, r in enumerate(f.entries()):
+                if r.get("Replacement") in keys or r.get("ReplacedBy") == rb:
+                    self.select_file(k); self.fill_entries(j); self.pick_entry()
+                    return self.say(f"{f.name}: {rule_text(r)}")
+        self.say(f"No Interior Shuffle rule for {a}_{n} ({rec.get('Description') or 'no description'}) yet. Check the NPC in the game "
+                 "(game link, NPC page) to make one.")
+
     def entry_tip(self, e):
         f = self.cur_file()
         if not f or f.kind != "rules" or not self.elb.size(): return ""
@@ -422,6 +461,9 @@ class ShuffleEditor:
         f = self.files[i]; p = f.path; ed = self.ed
         R = lambda t, fn: (lambda: self.run(t, fn))
         m = ed._menu()
+        if f.kind == "rules":
+            m.add_command(label="Open in NPC Editor", command=R("Open in NPC Editor", lambda: ed.open_npcfr(file_name=p.name)))
+            m.add_separator()
         m.add_command(label=f"Rename…  ({p.name})", command=R("Rename", lambda: self.rename_file(i)))
         m.add_command(label="Duplicate", command=R("Duplicate", lambda: self.duplicate_file(i)))
         m.add_separator()

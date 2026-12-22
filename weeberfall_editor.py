@@ -941,6 +941,7 @@ class Editor:
         olab(L, "Records").pack(anchor="w", pady=(6, 0))
         self.rlb = self._listbox(L, 6); self.rlb.config(selectmode="extended")
         self.rlb.bind("<<ListboxSelect>>", lambda e: self.pick_record()); Tip(self.rlb, self.rec_tip)
+        self.rlb.bind("<Button-3>", self.ctx_record)
         row = tk.Frame(f, bg=PANEL); row2 = tk.Frame(f, bg=PANEL)
         for t, c in (("New NPC", self.new_npc_dialog), ("Copy", self.dup_record), ("Delete", self.del_record)):
             btn(row, t, c).pack(side="left", padx=(0, 3))
@@ -5962,12 +5963,47 @@ class Editor:
         self._watch_until = time.time() + 1800
         if start: self.cv.after(1000, self.check_watch)
 
+    def ctx_record(self, e):
+        """Right-click a record: open its Interior Shuffle rules."""
+        row = self.rlb.nearest(e.y); bb = self.rlb.bbox(row)
+        if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or row >= len(self.rmap): return
+        if self.ri != self.rmap[row]: self.rlb.selection_clear(0, "end"); self.rlb.selection_set(row); self.pick_record()
+        r = self.cur(); sh = getattr(self.app, "shuffle", None)
+        if r is None or sh is None: return
+        m = self._menu()
+        m.add_command(label="Open in Shuffle editor", command=lambda: self.ctx_run("Open in Shuffle editor", lambda: sh.open_rule_for_record(r)))
+        self._ctx = m
+        try: m.tk_popup(e.x_root, e.y_root)
+        finally: m.grab_release()
+        return "break"
+
+    def open_npcfr(self, file_name=None, key=None):
+        """Show the NPC Editor with the NPCFR file of this name, or the record whose texture key is key (69169_22 / 69169/22)."""
+        self.app.show("edit")
+        if key:
+            m = re.fullmatch(r"0*(\d+)[_/](\d+)", str(key).strip())
+            if m:
+                a, n = int(m.group(1)), int(m.group(2))
+                for fi, f in sorted(enumerate(self.files), key=lambda x: getattr(x[1], "source", None) is not None):
+                    for ri, x in enumerate(f.records):
+                        if x.get("ReplaceTextureArchive") == a and x.get("ReplaceTextureRecord") == n:
+                            self.select_file(fi); self.select_rec(ri)
+                            return self.say(f"{f.name}: {x.get('Description') or key}")
+            return self.say(f"No NPC Flat Replacer record uses the texture {key} (loaded files only).")
+        fi = next((i for i, f in enumerate(self.files) if f.name.lower() == str(file_name or "").lower()), None)
+        if fi is None: return self.say(f"No NPC Flat Replacer file named {file_name} is loaded.")
+        self.select_file(fi)
+
     def ctx_json(self, e):
         i = self.flb.nearest(e.y); bb = self.flb.bbox(i)
         if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(self.fmap): return
         fi = self.fmap[i]; f = self.files[fi]; p = Path(f.path); R = lambda t, fn: (lambda: self.ctx_run(t, fn))
         if fi != self.fi: self.flb.selection_clear(0, "end"); self.flb.selection_set(i); self.pick_file()
         m = self._menu()
+        sh = getattr(self.app, "shuffle", None)
+        if sh is not None:
+            m.add_command(label="Open in Shuffle editor", command=R("Open in Shuffle editor", lambda: sh.open_rules_file(p.name)))
+            m.add_separator()
         m.add_command(label=f"Open  ({p.name})", command=R("Open", lambda: self._shell(p)))
         m.add_command(label="Open in Notepad", command=R("Notepad", lambda: __import__("subprocess").Popen(["notepad.exe", str(p)])))
         m.add_command(label="Open with…", command=R("Open with", lambda: self.open_with(p)))
