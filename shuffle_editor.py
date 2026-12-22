@@ -58,20 +58,47 @@ class SFile:
 
 
 def rule_text(r):
-    def where():
-        p = []
-        if isinstance(r.get("MapID"), int): p.append(f"map {r['MapID']}")
-        if isinstance(r.get("BuildingKey"), int): p.append(f"building {r['BuildingKey']}")
-        if r.get("BuildingType"): p.append(str(r["BuildingType"]))
-        if isinstance(r.get("Spot"), int): p.append(f"spot {r['Spot']}")
-        return (" @ " + ", ".join(p)) if p else ""
+    """One list line: the NPC's Description (from its NPC Flat Replacer record, else the texture name), then a short state."""
     if isinstance(r.get("QuestSpot"), list):
         q = ",".join(f"{x:g}" if isinstance(x, (int, float)) else "?" for x in r["QuestSpot"])
-        return f"Quest spot ({q}) {'allowed' if r.get('Use', True) else 'blocked'}" + where()
-    who = r.get("Replacement") or (r.get("ReplacedBy") and f"replacer {r['ReplacedBy']}") or (r.get("Vanilla") and f"vanilla {r['Vanilla']}") or "anyone"
+        return (r.get("Description") or f"Quest spot ({q})") + (": NPCs may use it" if r.get("Use", True) else ": not for NPCs")
+    who = r.get("Description") or r.get("Replacement") or (r.get("ReplacedBy") and f"replacer {r['ReplacedBy']}") \
+        or (r.get("Vanilla") and f"vanilla {r['Vanilla']}") or "anyone"
     n = len(r["AlsoAt"]) if isinstance(r.get("AlsoAt"), list) else 0
-    st = "Stays" if r.get("Stay") is True else "May move" if r.get("Stay") is False else "Extra spots" if n else "(not set)"
-    return f"{st}: {who}{where()}" + (f" +{n} spot{'s' if n != 1 else ''}" if n and st != "Extra spots" else f" ({n})" if n else "")
+    st = ["Stays put"] if r.get("Stay") is True else ["May move"] if r.get("Stay") is False else []
+    if n: st.append(f"{n} extra spot{'s' if n != 1 else ''}")
+    if not st: st = ["(not set)"]
+    if not (isinstance(r.get("Spot"), int) or isinstance(r.get("BuildingKey"), int)):
+        st.append("in every " + str(r["BuildingType"]) if r.get("BuildingType") else "everywhere")
+    return f"{who}: {', '.join(st)}"
+
+
+def rule_where(r):
+    """Second line (tooltip): what the rule matches and where."""
+    p = []
+    for k, t in (("Replacement", "replacer"), ("ReplacedBy", "replacer"), ("Vanilla", "original")):
+        if r.get(k): p.append(f"{t} {r[k]}")
+    if isinstance(r.get("MapID"), int): p.append(f"map {r['MapID']}")
+    if isinstance(r.get("BuildingKey"), int): p.append(f"building {r['BuildingKey']}")
+    if r.get("BuildingType"): p.append(str(r["BuildingType"]))
+    if isinstance(r.get("Spot"), int): p.append(f"spot {r['Spot']}")
+    if isinstance(r.get("QuestSpot"), list): p.append("quest spot (" + ", ".join(f"{x:g}" for x in r["QuestSpot"] if isinstance(x, (int, float))) + ")")
+    if isinstance(r.get("AlsoAt"), list) and r["AlsoAt"]:
+        p.append("extra spots " + "; ".join("(" + ", ".join(f"{x:g}" for x in q) + ")" for q in r["AlsoAt"]))
+    if r.get("Note"): p.append(f"note: {r['Note']}")
+    return ", ".join(p) or "matches everyone everywhere"
+
+
+IDENT = ("Replacement", "ReplacedBy", "Vanilla", "MapID", "BuildingKey", "BuildingType", "Spot")
+QUEST_FILE = "QuestSpots.json"
+OTHER_FILE = "Other.json"
+
+
+def with_description(desc, r):
+    """The rule with Description as its first key (like the NPC Flat Replacer records)."""
+    out = {"Description": desc} if desc else {}
+    out.update((k, v) for k, v in r.items() if k != "Description")
+    return out
 
 
 class ShuffleEditor:
@@ -131,7 +158,7 @@ class ShuffleEditor:
                                 "files win. Pose files work the same way (later files win). * = unsaved.")
         self.elab = olab(f, "Rules"); self.elab.pack(anchor="w", pady=(6, 0))
         self.elb = self._listbox(f, 8); self.elb.bind("<<ListboxSelect>>", lambda e: self.pick_entry())
-        Tip(self.elb, lambda e: "Rules of this file, checked top to bottom: the last one that matches an NPC wins.")
+        Tip(self.elb, lambda e: self.entry_tip(e) or "Rules of this file, checked top to bottom: the last one that matches an NPC wins.")
         self.status = olab(f, "", fg=DIM, wraplength=310, justify="left")
         row = tk.Frame(f, bg=PANEL); row2 = tk.Frame(f, bg=PANEL)
         for t, c, tip in (("New", self.new_entry, "Add a rule (or a pose line) under the selected one"),
@@ -328,6 +355,12 @@ class ShuffleEditor:
 
     def cur_file(self): return self.files[self.fi] if self.fi is not None and self.fi < len(self.files) else None
 
+    def entry_tip(self, e):
+        f = self.cur_file()
+        if not f or f.kind != "rules" or not self.elb.size(): return ""
+        i = self.elb.nearest(e.y)
+        return rule_where(f.entries()[i]) if 0 <= i < len(f.entries()) else ""
+
     def fill_entries(self, keep=None):
         f = self.cur_file(); self.elb.delete(0, "end")
         self.elab.config(text="Pose lines" if f and f.kind == "poses" else "Rules")
@@ -407,6 +440,13 @@ class ShuffleEditor:
                       command=R("Delete", lambda: self.delete_file(i)))
         m.add_cascade(label="Delete…", menu=d)
         if on_disk: m.add_command(label="Properties", command=R("Properties", lambda: ed.file_properties(p)))
+        if f.kind == "rules":
+            m.add_separator()
+            t = ed._menu()
+            t.add_command(label="Yes: one record per NPC (Description first), in files named like its NPC Flat Replacer file, "
+                                "quest spots in QuestSpots.json; emptied files go to the Recycle Bin",
+                          command=R("Tidy", self.tidy_rules))
+            m.add_cascade(label="Tidy all rule files…", menu=t)
         self._ctx = m
         try: m.tk_popup(e.x_root, e.y_root)
         finally: m.grab_release()
@@ -458,6 +498,59 @@ class ShuffleEditor:
         self.files.append(g); self.files.sort(key=lambda x: (x.kind != "rules", x.path.name.lower()))
         self.fill_files(); self.select_file(self.files.index(g))
         self.say(f"Copied to {new.name} (not saved yet). Note: both files' rules count until you change one.")
+
+    def tidy_rules(self):
+        """Put every rule file in the NPC Flat Replacer layout: one record per NPC and place (its Stay and extra spots
+        together, Description first), in a file named like the NPC Flat Replacer file of its replacer (else Other.json),
+        quest spot rules in QuestSpots.json. Same matching as before: Stay = the last one that set it, extra spots all kept,
+        general rules before specific ones in each file (so the specific one still wins)."""
+        src = [f for f in self.files if f.kind == "rules"]
+        if not src: return self.say("No rule files to tidy.")
+        if self.folder("rules") is None: return self.say("Set the folders first (Folders).")
+        if not getattr(self.ed, "files", None):
+            return self.say("Load the NPC Flat Replacer folder in the NPC Editor first: Tidy reads the Descriptions and file names there.")
+        auto_note = re.compile(r"(: extra spots|\((" + "|".join(re.escape(x.lower()) for x in SCOPES) + r")\))$")
+        groups, order, quests = {}, [], []
+        for f in src:
+            for r in f.entries():
+                if isinstance(r.get("QuestSpot"), list):
+                    q = r["QuestSpot"]
+                    quests[:] = [x for x in quests if not (x.get("MapID") == r.get("MapID") and x.get("BuildingKey") == r.get("BuildingKey")
+                                                           and sum((a - b) ** 2 for a, b in zip(x["QuestSpot"], q)) < 0.25)]
+                    quests.append(with_description(r.get("Description") or "Quest spot (" + ", ".join(f"{x:g}" for x in q) + ")", r))
+                    continue
+                key = tuple((k, r.get(k)) for k in IDENT)
+                g = groups.get(key)
+                if g is None:
+                    g = groups[key] = {k: r[k] for k in IDENT if k in r}; order.append(key)
+                if r.get("Description") and not g.get("Description"): g["Description"] = r["Description"]
+                if "Stay" in r: g["Stay"] = r["Stay"]
+                for pnt in r.get("AlsoAt") or []:
+                    al = g.setdefault("AlsoAt", [])
+                    if not any(sum((a - b) ** 2 for a, b in zip(pnt, x)) < 0.25 for x in al): al.append(pnt)
+                if r.get("Note") and not auto_note.search(str(r["Note"])): g["Note"] = r["Note"]
+        out = {}
+        for key in order:
+            g = groups[key]
+            info = {"texKey": g.get("Replacement"), "replacedBy": g.get("ReplacedBy"), "vanilla": g.get("Vanilla")}
+            nf, desc = self.npcfr_of(info)
+            d = g.pop("Description", None) or desc or g.get("Replacement") or g.get("ReplacedBy") or (g.get("Vanilla") and f"vanilla {g['Vanilla']}")
+            out.setdefault(nf or OTHER_FILE, []).append(with_description(d, g))
+        if quests: out[QUEST_FILE] = quests
+        rank = lambda r: (isinstance(r.get("Spot"), int), isinstance(r.get("BuildingKey"), int), bool(r.get("BuildingType")),
+                          str(r.get("Description") or "").lower())
+        for name, rules in out.items():
+            f = self.rules_file(name)
+            f.data["Rules"] = sorted(rules, key=rank); f.dirty = True
+        gone = [f for f in self.files if f.kind == "rules" and f.path.name not in out]
+        for f in gone:
+            if f.path.exists(): D.trash(f.path)
+            self.files.remove(f)
+        self.fi = None; self.fill_files()
+        bad = self.save_all()
+        if not bad:
+            n = sum(len(v) for v in out.values())
+            self.say(f"Tidied: {n} record(s) in {', '.join(sorted(out))}" + (f"; {len(gone)} old file(s) to the Recycle Bin" if gone else "") + ".")
 
     def delete_file(self, i):
         f = self.files[i]
@@ -538,7 +631,7 @@ class ShuffleEditor:
         self.r_title = olab(outer, "Rule", size=16); self.r_title.pack(anchor="w")
         self.form = tk.Frame(outer, bg=PANEL); self.form.pack(fill="x"); self.form.columnconfigure(1, weight=1)
         self.v = {k: tk.StringVar() for k in ("kind", "Stay", "Replacement", "ReplacedBy", "Vanilla", "MapID", "BuildingKey",
-                                                "BuildingType", "Spot", "Note", "qx", "qy", "qz", "Use", "psec", "pkey", "pose")}
+                                                "BuildingType", "Spot", "Note", "Description", "qx", "qy", "qz", "Use", "psec", "pkey", "pose")}
         self.rows = {}; self.ents = {}
         def row(key, label, widget, tip):
             l = olab(self.form, label); r = len(self.rows)
@@ -547,6 +640,8 @@ class ShuffleEditor:
         def ent(key): e = tk.Entry(self.form, textvariable=self.v[key], bg=BG, fg=FG, insertbackground=FG, relief="sunken", bd=2); self.ents[key] = e; return e
         def combo(key, vals): return ttk.Combobox(self.form, textvariable=self.v[key], values=vals, state="readonly", style="Stone.TCombobox", width=12)
         row("kind", "Kind", combo("kind", KINDS), "NPC rule: who stays or may move. Quest spot rule: a quest spawn spot NPCs may not use.")
+        row("Description", "Description", ent("Description"), "What the list shows. New rules copy it from the NPC's NPC Flat Replacer "
+                                                              "record (its Description), else the texture name. The game ignores it.")
         row("Stay", "Moves?", combo("Stay", STAY_VALUES), "Stays put = never moves and nobody else gets its spot. May move = moves even if it "
                                                            "is a shopkeeper, banker or barkeep. Quest NPCs never move whatever the rules say.")
         row("Replacement", "Replacer", ent("Replacement"), "NPC Flat Replacer texture name without its frame number, e.g. 69036_4 "
@@ -590,7 +685,8 @@ class ShuffleEditor:
                 self.v["kind"].set(KINDS[1] if qs else KINDS[0])
                 for k in ("MapID", "BuildingKey", "Spot"): self.v[k].set(str(e[k]) if k in e else "")
                 self.v["BuildingType"].set(e.get("BuildingType") or ANY); self.v["Note"].set(e.get("Note") or "")
-                want = {"kind", "MapID", "BuildingKey", "BuildingType", "Note"}
+                self.v["Description"].set(e.get("Description") or "")
+                want = {"kind", "Description", "MapID", "BuildingKey", "BuildingType"} | ({"Note"} if e.get("Note") else set())
                 if qs:
                     for k, x in zip(("qx", "qy", "qz"), (e["QuestSpot"] + [0, 0, 0])[:3]): self.v[k].set(f"{x:g}" if isinstance(x, (int, float)) else "")
                     self.v["Use"].set("Allowed" if e.get("Use", True) else "Blocked"); want |= {"QuestSpot", "Use"}
@@ -659,6 +755,8 @@ class ShuffleEditor:
             if not s: r.pop(k, None); self.ents[k].config(bg=BG)
             elif re.fullmatch(r"-?\d+", s): r[k] = int(s); self.ents[k].config(bg=BG)
             else: self.ents[k].config(bg=BAD); return
+        elif k == "Description":
+            f.entries()[self.ei] = r = with_description(val.strip(), r)
         elif k in ("Replacement", "ReplacedBy", "Vanilla", "Note"):
             s = val.strip()
             if k in ("ReplacedBy", "Vanilla") and s and not self.vanilla_key(s): self.ents[k].config(bg=BAD); return
@@ -825,21 +923,50 @@ class ShuffleEditor:
         return None
 
     def lock_rule(self, make=False):
-        """The rule holding the locked NPC's extra spots: who + MapID + BuildingKey + Spot + AlsoAt (in any loaded rule file)."""
+        """The locked NPC's one record (who + MapID + BuildingKey + Spot), in any loaded rule file; made (with AlsoAt) if asked."""
         L = self.locked
-        if not L: return None, None
-        want = dict(self.who_of(L), MapID=int(L.get("mapId", 0)), BuildingKey=int(L.get("buildingKey", 0)), Spot=int(L.get("spot", 0)))
+        if not L or not self.who_of(L): return None, None
+        ident = dict(self.who_of(L), MapID=int(L.get("mapId", 0)), BuildingKey=int(L.get("buildingKey", 0)), Spot=int(L.get("spot", 0)))
+        f, r = self.find_rule(ident)
+        if r is None and make: f, r = self.new_npc_rule(ident, L)
+        if r is not None and make and not isinstance(r.get("AlsoAt"), list): r["AlsoAt"] = []
+        return f, r
+
+    # ---- the rule files mirror the NPC Flat Replacer files: one record per NPC, Description first
+    def npcfr_of(self, info):
+        """(NPCFR file name, Description) of the replacer this NPC shows (texKey 69169_22 = ReplaceTextureArchive 69169,
+        ReplaceTextureRecord 22; replacedBy "a/r" the same numbers), the Weeberfall files first."""
+        key = info.get("texKey") or info.get("replacedBy") or ""
+        m = re.fullmatch(r"0*(\d+)[_/](\d+)", str(key).strip())
+        if not m: return None, None
+        a, n = int(m.group(1)), int(m.group(2))
+        for nf in sorted(getattr(self.ed, "files", []), key=lambda x: getattr(x, "source", None) is not None):
+            for x in nf.records:
+                if x.get("ReplaceTextureArchive") == a and x.get("ReplaceTextureRecord") == n:
+                    return nf.name, (str(x.get("Description") or "").strip() or None)
+        return None, None
+
+    def find_rule(self, ident):
+        """(file, rule) whose who/where keys are exactly ident (no quest spot rule), in any loaded rule file."""
         for f in self.files:
             if f.kind != "rules": continue
             for r in f.entries():
-                if isinstance(r.get("AlsoAt"), list) and all(r.get(k) == v for k, v in want.items()) \
-                        and not any(k in r for k in ("Replacement", "ReplacedBy", "Vanilla") if k not in want):
-                    return f, r
-        if not make: return None, None
-        f = self.file_for("rules")
+                if isinstance(r.get("QuestSpot"), list): continue
+                if all(r.get(k) == ident.get(k) for k in IDENT): return f, r
+        return None, None
+
+    def rules_file(self, name):
+        """The rule file of this name in the rules folder (made if missing)."""
+        d = self.folder("rules")
+        if d is None: return None
+        path = d / name
+        return next((x for x in self.files if x.kind == "rules" and x.path.name.lower() == name.lower()), None) or self.add_file("rules", path)
+
+    def new_npc_rule(self, ident, info):
+        nf, desc = self.npcfr_of(info)
+        f = self.rules_file(nf or OTHER_FILE)
         if f is None: return None, None
-        r = dict(want, AlsoAt=[])
-        if L.get("name"): r["Note"] = f"{L['name']}: extra spots"
+        r = with_description(desc or info.get("texKey") or info.get("replacedBy") or (info.get("vanilla") and f"vanilla {info['vanilla']}"), ident)
         f.entries().append(r); f.dirty = True
         return f, r
 
@@ -1087,18 +1214,19 @@ class ShuffleEditor:
         i = self.info
         if not i: return self.say("Check an NPC first (Check NPC).")
         if not i.get("buildingKey") and self.scope.get() != SCOPES[3]: return self.say("Go inside a building first.")
-        r = {}
-        if i.get("texKey"): r["Replacement"] = i["texKey"]
-        elif i.get("replacedBy"): r["ReplacedBy"] = i["replacedBy"]
-        elif i.get("vanilla"): r["Vanilla"] = i["vanilla"]
-        else: return self.say("This NPC has no replacer or flat to make a rule for.")
+        ident = self.who_of(i)
+        if not ident: return self.say("This NPC has no replacer or flat to make a rule for.")
+        ident = dict(ident)
         sc = self.scope.get()
-        if sc in (SCOPES[0], SCOPES[1]): r["MapID"] = int(i.get("mapId", 0)); r["BuildingKey"] = int(i.get("buildingKey", 0))
-        if sc == SCOPES[0]: r["Spot"] = int(i.get("spot", 0))
-        if sc == SCOPES[2] and i.get("buildingType"): r["BuildingType"] = i["buildingType"]
-        r["Stay"] = bool(stay)
-        if i.get("name"): r["Note"] = f"{i['name']} ({sc.lower()})"
-        self.add_rule(r)
+        if sc in (SCOPES[0], SCOPES[1]): ident["MapID"] = int(i.get("mapId", 0)); ident["BuildingKey"] = int(i.get("buildingKey", 0))
+        if sc == SCOPES[0]: ident["Spot"] = int(i.get("spot", 0))
+        if sc == SCOPES[2] and i.get("buildingType"): ident["BuildingType"] = i["buildingType"]
+        f, r = self.find_rule(ident)
+        if r is None: f, r = self.new_npc_rule(ident, i)
+        if r is None: return self.say("Set the folders first (Folders).")
+        r["Stay"] = bool(stay); f.dirty = True
+        self.select_file(self.files.index(f)); self.fill_entries(f.entries().index(r))
+        if not self.save_all(): self.say(f"{f.name}: {rule_text(r)}. Saved. Press Shuffle again (Shuffle page) to see it.")
 
     def quest_rule(self, use):
         s = self.q_lb.curselection()
@@ -1116,7 +1244,12 @@ class ShuffleEditor:
                     self.select_file(self.files.index(f)); self.fill_entries(f.entries().index(r))
                     if not self.save_all(): self.say(f"{f.name}: quest spot {'allowed' if use else 'not for NPCs'} now. Saved.")
                     return
-        self.add_rule({"MapID": int(mp), "BuildingKey": int(bk), "QuestSpot": q, "Use": bool(use)})
+        f = self.rules_file(QUEST_FILE)
+        if f is None: return self.say("Set the folders first (Folders).")
+        r = {"Description": f"Quest spot ({', '.join(f'{x:g}' for x in q)})", "MapID": int(mp), "BuildingKey": int(bk), "QuestSpot": q, "Use": bool(use)}
+        f.entries().append(r); f.dirty = True
+        self.select_file(self.files.index(f)); self.fill_entries(len(f.entries()) - 1)
+        if not self.save_all(): self.say(f"{f.name}: {rule_text(r)}. Saved.")
 
     def add_rule(self, r):
         f = self.file_for("rules")
