@@ -485,8 +485,9 @@ class ShuffleEditor:
         if f.kind == "rules":
             m.add_separator()
             t = ed._menu()
-            t.add_command(label="Yes: one record per NPC (Description first), in files named like its NPC Flat Replacer file, "
-                                "quest spots in QuestSpots.json; emptied files go to the Recycle Bin",
+            t.add_command(label="Yes: one record per NPC (Description first); everything about one building (its quest spots too) "
+                                "in one file named after the building, other rules in files named like the NPC Flat Replacer file; "
+                                "emptied files go to the Recycle Bin",
                           command=R("Tidy", self.tidy_rules))
             m.add_cascade(label="Tidy all rule files…", menu=t)
         self._ctx = m
@@ -543,8 +544,9 @@ class ShuffleEditor:
 
     def tidy_rules(self):
         """Put every rule file in the NPC Flat Replacer layout: one record per NPC and place (its Stay and extra spots
-        together, Description first), in a file named like the NPC Flat Replacer file of its replacer (else Other.json),
-        quest spot rules in QuestSpots.json. Same matching as before: Stay = the last one that set it, extra spots all kept,
+        together, Description first). Rules about one building (and its quest spots) go in one file named after the
+        building; building-type and everywhere rules in a file named like the NPC Flat Replacer file of the replacer
+        (else Other.json). Same matching as before: Stay = the last one that set it, extra spots all kept,
         general rules before specific ones in each file (so the specific one still wins)."""
         src = [f for f in self.files if f.kind == "rules"]
         if not src: return self.say("No rule files to tidy.")
@@ -577,10 +579,10 @@ class ShuffleEditor:
             info = {"texKey": g.get("Replacement"), "replacedBy": g.get("ReplacedBy"), "vanilla": g.get("Vanilla")}
             nf, desc = self.npcfr_of(info)
             d = g.pop("Description", None) or desc or g.get("Replacement") or g.get("ReplacedBy") or (g.get("Vanilla") and f"vanilla {g['Vanilla']}")
-            out.setdefault(nf or OTHER_FILE, []).append(with_description(d, g))
-        if quests: out[QUEST_FILE] = quests
-        rank = lambda r: (isinstance(r.get("Spot"), int), isinstance(r.get("BuildingKey"), int), bool(r.get("BuildingType")),
-                          str(r.get("Description") or "").lower())
+            out.setdefault(self.file_for_rule(g, info), []).append(with_description(d, g))
+        for q in quests: out.setdefault(self.file_for_rule(q), []).append(q)
+        rank = lambda r: (isinstance(r.get("QuestSpot"), list), isinstance(r.get("Spot"), int), isinstance(r.get("BuildingKey"), int),
+                          bool(r.get("BuildingType")), str(r.get("Description") or "").lower())
         for name, rules in out.items():
             f = self.rules_file(name)
             f.data["Rules"] = sorted(rules, key=rank); f.dirty = True
@@ -592,7 +594,10 @@ class ShuffleEditor:
         bad = self.save_all()
         if not bad:
             n = sum(len(v) for v in out.values())
-            self.say(f"Tidied: {n} record(s) in {', '.join(sorted(out))}" + (f"; {len(gone)} old file(s) to the Recycle Bin" if gone else "") + ".")
+            unnamed = sorted(x for x in out if re.fullmatch(r"Building -?\d+\.json", x))
+            self.say(f"Tidied: {n} record(s) in {', '.join(sorted(out))}" + (f"; {len(gone)} old file(s) to the Recycle Bin" if gone else "") + "."
+                     + (f" {', '.join(unnamed)}: the game hasn't told this app the building's name yet (needs link 1.8.6, inside that "
+                        "building, any Shuffle button or Check NPC); rename the file yourself or Tidy again then." if unnamed else ""))
 
     def delete_file(self, i):
         f = self.files[i]
@@ -1000,6 +1005,31 @@ class ShuffleEditor:
                 if all(r.get(k) == ident.get(k) for k in IDENT): return f, r
         return None, None
 
+    def remember_place(self, mp, bk, name, town):
+        """Building names come from the game (link 1.8.6): rule files of one building are named after it."""
+        nm = f"{name} - {town}" if town and town.lower() not in name.lower() else name
+        k = f"{int(mp)}:{int(bk)}"; mem = self.app.cfg.setdefault("is_places", {})
+        if mem.get(k) != nm: mem[k] = nm; self.ed.save_cfg_soon()
+
+    def place_file(self, mp, bk):
+        """File name for the rules of one building: its game name, else a file that already holds only that building's
+        rules (not named after an NPC Flat Replacer file), else Building <key>.json."""
+        nm = (self.app.cfg.get("is_places") or {}).get(f"{mp}:{bk}")
+        if nm: return re.sub(r'[<>:"/\\|?*]+', "", nm).strip(" .") + ".json"
+        npcfr = {f.name.lower() for f in (getattr(self.ed, "files", None) or [])} | {OTHER_FILE.lower(), QUEST_FILE.lower()}
+        for f in self.files:
+            if f.kind != "rules" or f.path.name.lower() in npcfr: continue
+            es = f.entries()
+            if es and all(r.get("MapID") == mp and r.get("BuildingKey") == bk for r in es): return f.path.name
+        return f"Building {bk}.json"
+
+    def file_for_rule(self, r, info=None):
+        """Where a rule lives: rules about one building in that building's file (so a place you set up is one file),
+        rules for a building type or everywhere in the file named like the NPC's NPC Flat Replacer file (else Other.json)."""
+        if isinstance(r.get("BuildingKey"), int) and isinstance(r.get("MapID"), int): return self.place_file(r["MapID"], r["BuildingKey"])
+        nf, _ = self.npcfr_of(info or {"texKey": r.get("Replacement"), "replacedBy": r.get("ReplacedBy"), "vanilla": r.get("Vanilla")})
+        return nf or OTHER_FILE
+
     def rules_file(self, name):
         """The rule file of this name in the rules folder (made if missing)."""
         d = self.folder("rules")
@@ -1009,7 +1039,7 @@ class ShuffleEditor:
 
     def new_npc_rule(self, ident, info):
         nf, desc = self.npcfr_of(info)
-        f = self.rules_file(nf or OTHER_FILE)
+        f = self.rules_file(self.file_for_rule(ident, info))
         if f is None: return None, None
         r = with_description(desc or info.get("texKey") or info.get("replacedBy") or (info.get("vanilla") and f"vanilla {info['vanilla']}"), ident)
         f.entries().append(r); f.dirty = True
@@ -1203,6 +1233,7 @@ class ShuffleEditor:
 
     def on_msg(self, m):
         do = m.get("do"); msg = m.get("msg") or ""
+        if m.get("placeKey") and m.get("placeName"): self.remember_place(m["placeMap"], m["placeKey"], m["placeName"], m.get("placeTown") or "")
         if msg: self.say("Game: " + msg)
         if do == "describe":
             pend, self._this_pending = getattr(self, "_this_pending", False), False
@@ -1298,7 +1329,7 @@ class ShuffleEditor:
                     self.select_file(self.files.index(f)); self.fill_entries(f.entries().index(r))
                     if not self.save_all(): self.say(f"{f.name}: quest spot {'allowed' if use else 'not for NPCs'} now. Saved.")
                     return
-        f = self.rules_file(QUEST_FILE)
+        f = self.rules_file(self.place_file(int(mp), int(bk)))
         if f is None: return self.say("Set the folders first (Folders).")
         r = {"Description": f"Quest spot ({', '.join(f'{x:g}' for x in q)})", "MapID": int(mp), "BuildingKey": int(bk), "QuestSpot": q, "Use": bool(use)}
         f.entries().append(r); f.dirty = True

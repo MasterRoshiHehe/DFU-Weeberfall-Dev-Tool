@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.8.5";
+        public const string Version = "1.8.6";
         static Mod mod;
         public static DevLink Instance;
 
@@ -2018,6 +2018,14 @@ namespace WeeberfallDevLink
             {
                 var gm = GameManager.Instance;
                 bool inside = gm != null && gm.IsPlayerInsideBuilding;
+                if (inside)
+                {   // the building every reply is about: the editor names its rule file after it (1.8.6)
+                    var pdb = gm.PlayerEnterExit.BuildingDiscoveryData;
+                    string town = "";
+                    try { town = gm.PlayerGPS.CurrentLocation.Name ?? ""; } catch { }
+                    j.I("placeMap", gm.PlayerGPS.CurrentMapID).I("placeKey", pdb.buildingKey)
+                     .S("placeName", string.IsNullOrEmpty(pdb.displayName) ? pdb.buildingType.ToString() : pdb.displayName).S("placeTown", town);
+                }
                 switch (what)
                 {
                     case "describe":
