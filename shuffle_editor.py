@@ -886,6 +886,15 @@ class ShuffleEditor:
     def add_this_from(self, i):
         L = self.locked
         if not L: return
+        if i and str(i.get("spot")) == str(L.get("spot")) and str(i.get("buildingKey")) == str(L.get("buildingKey")):
+            # the locked NPC itself: where it stands today is a real extra place when it has moved away from home
+            who = i.get("texKey") or i.get("name") or "the locked NPC"
+            try:
+                h = [float(x) for x in i.get("homeLocal") or []]; d = [float(x) for x in i.get("dayLocal") or []]
+            except (TypeError, ValueError): h = d = []
+            if len(h) == 3 and len(d) == 3 and (d[0] - h[0]) ** 2 + (d[2] - h[2]) ** 2 > 0.25:
+                return self.add_point([round(x, 3) for x in d], f"the place {who} stands on today")
+            return self.say(f"This is {who}'s own place: it is always one of its places, no need to add it.")
         if i and str(i.get("spot")) != str(L.get("spot")):
             if str(i.get("mapId")) != str(L.get("mapId")) or str(i.get("buildingKey")) != str(L.get("buildingKey")):
                 return self.say("That NPC is in another building than the locked NPC.")
