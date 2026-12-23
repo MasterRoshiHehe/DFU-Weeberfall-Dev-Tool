@@ -111,99 +111,103 @@ def needs_migrate(npcfr_dir):
 
 
 def migrate_folder(npcfr_dir, trash_many=None):
-    """One-click migration of every NPCFR json in npcfr_dir: the CM keys move into ConversationMode/<same name>.
-    Rules (format doc section 7): everything is built in memory first; it refuses (writes nothing) when one replacer's
-    records carry different CM data or a file is not valid JSON; it checks the result twice before writing (own check
-    + the reference verify) and once more on disk afterwards, and puts the old files back if that fails. Replaced files
-    go to the Recycle Bin (trash_many); a temporary copy in the system temp folder only serves the automatic restore.
+    """One-click migration: every NPCFR json in npcfr_dir that still carries CM keys gets them moved into
+    ConversationMode/<same name>. Rules (format doc section 7 + Builder 2): everything is built in memory first; it
+    refuses (writes nothing) when one replacer's records carry different CM data, a file is not valid JSON, or a sidecar
+    it would write already exists (it never overwrites one). Three checks, all on just the files it moves: its own
+    reader-view check before writing, the reference verifier (npc_sidecar.verify, always), and both again on the files
+    as written; if any fails the old files are put back. Replaced files go to the Recycle Bin (trash_many); a temporary
+    copy in the system temp folder only serves the automatic restore. Files without CM keys are not touched.
     -> (ok, lines)."""
-    import io, os, shutil, tempfile, contextlib
+    import io, shutil, tempfile, contextlib
     d = Path(npcfr_dir); sd = d.parent / SIDE_FOLDER
     if not d.is_dir(): return False, [f"No NPC Flat Replacer folder: {d}"]
-    names = SC.json_files(str(d))
-    prior = sorted(x for x in (SC.json_files(str(sd)) if sd.is_dir() else []))
     plan, errors, notes = [], [], []
-    for name in names:
+    for name in SC.json_files(str(d)):
         try: f = NpcFile(d / name)
         except Exception as e: errors.append(f"{name}: could not be read ({e})"); continue
         if f.error: errors.append(f"{name}: not valid JSON ({f.error}); open and save it in the editor first"); continue
-        if f.side_error: errors.append(f"sidecar {f.side_error}"); continue
         raw = (d / name).read_bytes()
         try: data = json.loads(raw.decode("utf-8-sig"))
         except Exception as e:
             errors.append(f"{name}: the editor had to fix it while reading ({e}); open it, save it, then Migrate"); continue
         if not isinstance(data, list): errors.append(f"{name}: not an NPC Flat Replacer list"); continue
+        if not any(isinstance(r, dict) and any(k in r for k in CM_KEYS) for r in data): continue     # nothing to move
+        if (sd / name).exists():
+            errors.append(f"{name}: {SIDE_FOLDER}/{name} already exists and Migrate never overwrites a sidecar (open the "
+                          "file in the editor and save it instead: saving moves its keys)"); continue
         if len(f.records) != len(data):
             errors.append(f"{name}: has entries that are not records; fix it first"); continue
-        npcfr, side, nt, err = split_records(f.records, f.side, f.side_nulls, strict=True)
+        npcfr, side, nt, err = split_records(f.records, None, {}, strict=True)
         errors += [f"{name}: {e}" for e in err]; notes += [f"{name}: {x}" for x in nt]
-        ntext = f.to_text(npcfr)
-        sp = sd / name
-        stext = side_dump(side) if (side["Records"] or side["Default"] or sp.exists()) else None
-        plan.append(dict(name=name, raw=raw, data=data, side_raw=f.side_raw, side_old=f.side, ntext=ntext, stext=stext))
+        if err: continue
+        plan.append(dict(name=name, raw=raw, data=data, ntext=f.to_text(npcfr), stext=side_dump(side)))
     if errors: return False, ["Nothing was changed. Fix these first:"] + errors[:40]
-    # check 1: from the texts to write, against the files as they are
-    bad = []
-    for p in plan:
-        try:
-            an = json.loads(p["ntext"]); as_ = json.loads(p["stext"]) if p["stext"] else None
-        except Exception as e: bad.append(f"{p['name']}: would not be valid JSON ({e})"); continue
-        bad += [f"{p['name']}: {x}" for x in _views_equal(p["data"], p["side_old"], an, as_)]
+    if not plan: return True, ["Nothing to move: no CM keys left in the NPC Flat Replacer files."]
+
+    def check(nget, sget):
+        bad = []
+        for p in plan:
+            try: an = json.loads(nget(p)); as_ = json.loads(sget(p))
+            except Exception as e: bad.append(f"{p['name']}: not valid JSON ({e})"); continue
+            bad += [f"{p['name']}: {x}" for x in _views_equal(p["data"], None, an, as_)]
+        return bad
+
+    def ref_verify(o, n, s):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf): rc = SC.verify(str(o), str(n), str(s))
+        out = buf.getvalue().strip().splitlines()
+        return rc == 0, out
+
+    # check 1: the texts to write, against the files as they are
+    bad = check(lambda p: p["ntext"], lambda p: p["stext"])
     if bad: return False, ["Nothing was changed: the check before writing failed:"] + bad[:40]
     tmp = Path(tempfile.mkdtemp(prefix="npc-sidecar-"))
     try:
-        o, n, s = tmp / "orig", tmp / "new", tmp / "side"; o.mkdir(); n.mkdir(); s.mkdir(); (tmp / "oldside").mkdir()
+        o, n, s = tmp / "orig", tmp / "new", tmp / "side"
+        for x in (o, n, s): x.mkdir()
         for p in plan:
             (o / p["name"]).write_bytes(p["raw"]); (n / p["name"]).write_bytes(p["ntext"].encode("utf-8"))
-            if p["stext"]: (s / p["name"]).write_bytes(p["stext"].encode("utf-8"))
-            if p["side_raw"] is not None: (tmp / "oldside" / p["name"]).write_bytes(p["side_raw"])
-        # check 2: the reference verifier (when there were no sidecars before: it compares with the NPCFR keys alone)
-        ref = "skipped (sidecars existed before; check 1 covers them)"
-        if not prior:
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf): rc = SC.verify(str(o), str(n), str(s))
-            if rc != 0: return False, ["Nothing was changed: the reference verify failed:"] + buf.getvalue().splitlines()[-30:]
-            ref = buf.getvalue().strip().splitlines()[-1]
-        changed = [p for p in plan if p["ntext"].encode("utf-8") != p["raw"]]
-        side_changed = [p for p in plan if p["stext"] is not None and p["stext"].encode("utf-8") != (p["side_raw"] or b"")]
-        if not changed and not side_changed: return True, ["Nothing to move: no CM keys left in the NPC Flat Replacer files."]
-        # write: old files to the Recycle Bin, then the new ones
-        olds = [d / p["name"] for p in changed] + [sd / p["name"] for p in side_changed if p["side_raw"] is not None]
+            (s / p["name"]).write_bytes(p["stext"].encode("utf-8"))
+        # check 2: the reference verifier on exactly these files
+        ok, out = ref_verify(o, n, s)
+        if not ok: return False, ["Nothing was changed: the reference verify failed:"] + out[-30:]
+        ref = out[-1] if out else "?"
+        # write: old NPCFR files to the Recycle Bin, then the new ones
+        made_sd = not sd.is_dir()
         try:
-            if trash_many is not None: trash_many(olds)
+            if trash_many is not None: trash_many([d / p["name"] for p in plan])
         except Exception as e:
-            for p in changed:
-                if not (d / p["name"]).exists(): (d / p["name"]).write_bytes(p["raw"])
-            for p in side_changed:
-                if p["side_raw"] is not None and not (sd / p["name"]).exists(): (sd / p["name"]).write_bytes(p["side_raw"])
-            return False, [f"Nothing was changed: could not move the old files to the Recycle Bin ({e})."]
-        sd.mkdir(parents=True, exist_ok=True)
-        try:
-            for p in side_changed: (sd / p["name"]).write_bytes(p["stext"].encode("utf-8"))
-            for p in changed: (d / p["name"]).write_bytes(p["ntext"].encode("utf-8"))
-            # check 3: on disk
-            bad = []
             for p in plan:
-                an = json.loads((d / p["name"]).read_bytes().decode("utf-8-sig"))
-                as_ = json.loads((sd / p["name"]).read_bytes().decode("utf-8-sig")) if (sd / p["name"]).exists() else None
-                bad += [f"{p['name']}: {x}" for x in _views_equal(p["data"], p["side_old"], an, as_)]
-            if not prior:
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf): rc = SC.verify(str(o), str(d), str(sd))
-                if rc != 0: bad += buf.getvalue().splitlines()[-20:]
+                if not (d / p["name"]).exists(): (d / p["name"]).write_bytes(p["raw"])
+            return False, [f"Nothing was changed: could not move the old files to the Recycle Bin ({e})."]
+        written = []
+        try:
+            sd.mkdir(parents=True, exist_ok=True)
+            for p in plan:
+                q = sd / p["name"]
+                if q.exists(): raise IOError(f"{q} appeared while migrating; not overwritten")
+                q.write_bytes(p["stext"].encode("utf-8")); written.append(q)
+            for p in plan: (d / p["name"]).write_bytes(p["ntext"].encode("utf-8"))
+            # check 3: the files as written (own check + the reference verifier on copies of exactly these files)
+            bad = check(lambda p: (d / p["name"]).read_bytes().decode("utf-8-sig"),
+                        lambda p: (sd / p["name"]).read_bytes().decode("utf-8-sig"))
+            dn, ds = tmp / "disk_n", tmp / "disk_s"; dn.mkdir(); ds.mkdir()
+            for p in plan:
+                (dn / p["name"]).write_bytes((d / p["name"]).read_bytes()); (ds / p["name"]).write_bytes((sd / p["name"]).read_bytes())
+            ok, out = ref_verify(o, dn, ds)
+            if not ok: bad += out[-20:]
             if bad: raise IOError("; ".join(bad[:10]))
         except Exception as e:
-            for p in changed: (d / p["name"]).write_bytes(p["raw"])
-            for p in side_changed:
-                q = sd / p["name"]
-                if p["side_raw"] is not None: q.write_bytes(p["side_raw"])
-                elif q.exists(): q.unlink()
-            if not prior and sd.is_dir() and not any(sd.iterdir()): sd.rmdir()
+            for p in plan: (d / p["name"]).write_bytes(p["raw"])
+            for q in written:
+                if q.exists(): q.unlink()
+            if made_sd and sd.is_dir() and not any(sd.iterdir()): sd.rmdir()
             return False, [f"The check on disk failed, so the old files were put back ({e}). The Recycle Bin also has them."]
         nrec = sum(len(p["data"]) for p in plan)
-        return True, [f"Moved the CM keys of {len(changed)} file(s) into {len(side_changed)} sidecar file(s) in {sd}.",
+        return True, [f"Moved the CM keys of {len(plan)} file(s) into {len(plan)} sidecar file(s) in {sd}.",
                       f"Checked {len(plan)} file(s) / {nrec} record(s) three times: every reader sees exactly what it saw before.",
-                      f"Reference verify: {ref}", "The old files are in the Recycle Bin."] + notes[:10]
+                      f"Reference verify (before and after writing): {ref}", "The old files are in the Recycle Bin."] + notes[:10]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

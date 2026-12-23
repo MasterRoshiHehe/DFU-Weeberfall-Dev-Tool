@@ -125,6 +125,10 @@ def migrate(src, out_npcfr, out_side):
             r.update(cm)
             records.append(r)
         plan.append((name, new, bom, {"Version": 1, "Default": {}, "Records": records}))
+    # 2026-12-23: never overwrite a file already in the sidecar folder (it may be another CM file, or an earlier sidecar)
+    for name, new, bom, side in plan:
+        if side["Records"] and os.path.exists(os.path.join(out_side, name)):
+            errors.append("%s already exists in the sidecar folder %s" % (name, out_side))
     if errors:
         print("MIGRATION REFUSED, nothing written:")
         for e in errors:
@@ -148,9 +152,11 @@ def verify(orig, npcfr, sided):
     if json_files(npcfr) != names:
         bad.append("NPCFR file list differs: missing %s, extra %s" % (sorted(set(names) - set(json_files(npcfr))), sorted(set(json_files(npcfr)) - set(names))))
     if os.path.isdir(sided):
+        # 2026-12-23: the sidecar folder is StreamingAssets/ConversationMode (user), which may hold other CM files.
+        # Readers only open <NPCFR file name>.json there, so other names are ignored: listed, never a failure.
         extra = sorted(set(json_files(sided)) - set(names))
         if extra:
-            bad.append("sidecar files without an NPCFR file: %s" % extra)
+            print("note: %d other json file(s) in the sidecar folder, not read as sidecars: %s" % (len(extra), extra))
     records = compared = 0
     for name in names:
         o, _ = load(os.path.join(orig, name))
