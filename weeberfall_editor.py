@@ -1371,7 +1371,7 @@ class Editor:
         """(file index, record) of every editable record that uses this image (the mask is written to all of them)."""
         return self.bs_recs_for(self.bs_parse(img))
 
-    def bm_write(self, img, m, by="hand", snap=True):
+    def bm_write(self, img, m, by="hand", snap=True, refresh=True):
         """Store mask m for this image on every editable record that uses it; an empty mask removes the slot, or stays as an
         empty entry when a fallback (frame 0 / base expression / old PNG) would show through otherwise. -> records changed."""
         stem = Path(img).stem; recs = self.bm_recs(img)
@@ -1387,7 +1387,7 @@ class Editor:
                     BM.rec_set(x, stem, {"W": w_, "H": h_, "By": by, "Rows": [""] * h_})
             else: BM.rec_set(x, stem, json.loads(json.dumps(entry)))
             self.files[i].dirty = True
-        self._iss_cache = {}; self.fill_files()
+        if refresh: self._iss_cache = {}; self.fill_files()     # bulk callers (scan Apply) refresh once at the end
         self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None; self._bm_info_for = 0
         return len(recs)
 
@@ -2116,7 +2116,7 @@ class Editor:
         nmask = nrec = 0
         for r in rows:
             if r["kind"] == "mask":
-                if self.bm_write(r["job"]["path"], r["res"]["mask"], by="scan", snap=False): nmask += 1
+                if self.bm_write(r["job"]["path"], r["res"]["mask"], by="scan", snap=False, refresh=False): nmask += 1
             elif r["kind"] == "size":
                 for i, x in r["recs"]:
                     if group_tag(x, r["group"]) != r["value"]: set_group_tag(x, r["group"], r["value"]); self.files[i].dirty = True; nrec += 1
