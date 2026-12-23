@@ -43,18 +43,50 @@ SCORE_TAGS = list(dict.fromkeys(SIZE_TAGS + CLOTH_TAGS))
 BARE = "Not clothed"
 
 
+# Models we may share (Apache-2.0: the tagger) also sit on this repo's "models-1" GitHub release (made once by CI, with the
+# licence), tried before huggingface.co; that release's DfmodPacker-models.zip unpacked next to the exe (a models folder) works too.
+# booru_yolo has no licence, so it (and the crotch detector, licence unchecked) only ever comes from huggingface.co.
+GH_MODELS = "https://github.com/MasterRoshiHehe/DFU-Weeberfall-Dev-Tool/releases/download/models-1/"
+SHARED = ("tagger", "tags")
+
+
+def urls(key):
+    m = MODELS[key]
+    return ([GH_MODELS + m["file"]] if key in SHARED else []) + [m["url"]]
+
+
+def host(key):
+    return "GitHub" if key in SHARED else "huggingface.co"
+
+
 def model_dir():
     base = os.environ.get("APPDATA") or str(Path.home())
     return Path(base) / "DfmodPacker" / "models"
 
 
+def side_dirs():
+    """The models folder next to the exe (or the source files): where the release's models zip is unpacked."""
+    import sys
+    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+    return [base / "models"]
+
+
+def find(key):
+    m = MODELS[key]
+    for d in [model_dir()] + side_dirs():
+        p = d / m["file"]
+        try:
+            if p.is_file() and p.stat().st_size == m["size"]: return p
+        except OSError: pass
+    return None
+
+
 def model_path(key):
-    return model_dir() / MODELS[key]["file"]
+    return find(key) or model_dir() / MODELS[key]["file"]
 
 
 def have(key):
-    p = model_path(key)
-    return p.is_file() and p.stat().st_size == MODELS[key]["size"]
+    return find(key) is not None
 
 
 def missing(keys):
@@ -62,27 +94,34 @@ def missing(keys):
 
 
 def download(key, progress=None, cancel=None):
-    """Fetch one model file (resume-free, into a .part file, then size + sha256 check and rename).
-    progress(done_bytes, total_bytes); cancel() -> True stops it. Raises on failure."""
-    m = MODELS[key]; dst = model_path(key); dst.parent.mkdir(parents=True, exist_ok=True)
-    part = dst.with_name(dst.name + ".part"); h = hashlib.sha256(); done = 0
-    req = urllib.request.Request(m["url"], headers={"User-Agent": "DfmodPacker"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
-            while True:
-                if cancel and cancel(): raise InterruptedError("stopped")
-                b = r.read(1 << 20)
-                if not b: break
-                f.write(b); h.update(b); done += len(b)
-                if progress: progress(done, m["size"])
-        if done != m["size"]: raise IOError(f"{m['file']}: got {done} bytes, expected {m['size']}")
-        if h.hexdigest() != m["sha"]: raise IOError(f"{m['file']}: checksum does not match (download damaged?)")
-        part.replace(dst)
-    finally:
-        if part.exists():
-            try: part.unlink()
-            except OSError: pass
-    return dst
+    """Fetch one model file (GitHub release first for the shareable ones, then huggingface.co) into a .part file, then
+    size + sha256 check and rename. progress(done_bytes, total_bytes); cancel() -> True stops it. Raises on failure."""
+    m = MODELS[key]; dst = model_dir() / m["file"]; dst.parent.mkdir(parents=True, exist_ok=True)
+    part = dst.with_name(dst.name + ".part"); err = None
+    for url in urls(key):
+        h = hashlib.sha256(); done = 0
+        req = urllib.request.Request(url, headers={"User-Agent": "DfmodPacker"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+                while True:
+                    if cancel and cancel(): raise InterruptedError("stopped")
+                    b = r.read(1 << 20)
+                    if not b: break
+                    f.write(b); h.update(b); done += len(b)
+                    if progress: progress(done, m["size"])
+            if done != m["size"]: raise IOError(f"{m['file']}: got {done} bytes, expected {m['size']}")
+            if h.hexdigest() != m["sha"]: raise IOError(f"{m['file']}: checksum does not match (download damaged?)")
+            part.replace(dst)
+            return dst
+        except InterruptedError:
+            raise
+        except Exception as ex:
+            err = ex                     # try the next source
+        finally:
+            if part.exists():
+                try: part.unlink()
+                except OSError: pass
+    raise err or IOError(f"{m['file']}: no download source")
 
 
 class Scanner:

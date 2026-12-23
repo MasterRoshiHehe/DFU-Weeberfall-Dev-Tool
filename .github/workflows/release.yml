@@ -90,6 +90,35 @@ jobs:
           name: release
           path: release/*
 
+      - name: Scan models release (made once; the shareable body-scan model, Apache-2.0)
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # models-1 = the files the editor's body scan may get from GitHub instead of huggingface.co (bodyscan.py GH_MODELS).
+          # booru_yolo has no licence and the crotch detector's is unchecked: those are never uploaded here.
+          if gh release view models-1 >/dev/null 2>&1; then echo "models-1 exists"; exit 0; fi
+          mkdir -p models-dl/models && cd models-dl
+          get() { curl -fL --retry 4 -o "models/$2" "$1" && echo "$3  models/$2" | sha256sum -c -; }
+          get https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/model.onnx wd-vit-tagger-v3.onnx \
+            35f23693620b668f4d53fd3c62bf65e40af739bc52c7eb0fbc49258b58d065b6
+          get https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/selected_tags.csv wd-vit-tagger-v3-selected_tags.csv \
+            298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217
+          curl -fL --retry 4 -o models/LICENSE-wd-vit-tagger-v3.txt https://www.apache.org/licenses/LICENSE-2.0.txt
+          printf '%s\n' "wd-vit-tagger-v3 by SmilingWolf, https://huggingface.co/SmilingWolf/wd-vit-tagger-v3" \
+            "Licence: Apache License 2.0 (LICENSE-wd-vit-tagger-v3.txt). Unchanged copies of model.onnx and selected_tags.csv," \
+            "renamed for DfmodPacker's body scan." > models/NOTICE-wd-vit-tagger-v3.txt
+          7z a -tzip DfmodPacker-models.zip models >/dev/null
+          cat > notes.md <<'NOTES'
+          Model files for the NPC Editor's body scan (Body page > Scan). The app downloads them by itself on the first scan; or unzip `DfmodPacker-models.zip` next to `DfmodPacker.exe` (it makes a `models` folder) to skip that download.
+
+          Only the tagger is here: SmilingWolf/wd-vit-tagger-v3, Apache-2.0 (licence and notice included). The two detectors (deepghs booru_yolo, which states no licence, and anime_censor_detection) are not shared here; the app downloads them from huggingface.co on the first scan (about 148 MB).
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create models-1 models/* DfmodPacker-models.zip --title "Body scan models 1" --notes-file notes.md \
+            --target "$GITHUB_SHA" --latest=false
+
       - name: Publish release
         if: steps.decide.outputs.skip != 'true' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
         shell: bash
@@ -101,6 +130,8 @@ jobs:
           Built by GitHub Actions from the tagged source: anyone can check that the exe comes from the code in this repo.
 
           **Windows may warn.** The exe is not code-signed, so SmartScreen can show "Windows protected your PC / unknown publisher" (More info > Run anyway), and a few antivirus engines may flag it with a generic heuristic. It is a PyInstaller bundle that checks GitHub for updates, which is what those heuristics tend to react to. Check the file against \`SHA256SUMS.txt\` if you want to be sure it is untouched.
+
+          Body scan models: the shareable one (the tagger) is on the [models-1 release](https://github.com/$GITHUB_REPOSITORY/releases/tag/models-1); the app fetches what it needs on the first scan by itself.
 
           Files: \`DfmodPacker.exe\` (the app; the in-app updater uses this one), \`DfmodPacker-$v.zip\` (same exe + README + LICENSE + \`StreamingAssets/Mods/weeberfall dev tool link.dfmod\`), \`weeberfall dev tool link.dfmod\` (the in-game companion for the Game link panel: copy it into DFU's StreamingAssets/Mods), \`SHA256SUMS.txt\`.
 

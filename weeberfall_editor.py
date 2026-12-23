@@ -1656,9 +1656,10 @@ class Editor:
     def bs_show_models(self):
         need = self.bs_need(); miss = BS.missing(need)
         mb = sum(BS.MODELS[k]["size"] for k in miss) / 1e6
+        src = " and ".join(sorted({BS.host(k) for k in miss}))
         self.bs_models.config(text="Models: ready." if not miss else
                               f"Models: {len(need) - len(miss)} of {len(need)} downloaded; the first scan downloads {mb:.0f} MB "
-                              f"(huggingface.co) to {BS.model_dir()}.")
+                              f"({src}) to {BS.model_dir()}.")
 
     def bs_opts(self):
         th = {}
@@ -1735,9 +1736,10 @@ class Editor:
         need = self.bs_need(o); miss = BS.missing(need)
         if miss:
             mb = sum(BS.MODELS[k]["size"] for k in miss) / 1e6
-            if not messagebox.askyesno("Body scan", f"The scan needs {len(miss)} model file(s) ({mb:.0f} MB) from huggingface.co "
-                                       f"(anime detectors + tagger). They are saved in\n{BS.model_dir()}\nand only downloaded once.\n\n"
-                                       "Download now?"): return
+            lst = "\n".join(f"- {BS.MODELS[k]['file']} ({BS.MODELS[k]['size'] / 1e6:.0f} MB, {BS.host(k)})" for k in miss)
+            if not messagebox.askyesno("Body scan", f"The scan needs {len(miss)} model file(s), {mb:.0f} MB in all:\n{lst}\n\n"
+                                       f"They are saved in\n{BS.model_dir()}\nand only downloaded once. (The models zip of the "
+                                       "GitHub release, unpacked next to the exe, saves the GitHub part.)\n\nDownload now?"): return
         if not self.scan_on:
             if self._page != "body": self.show_page("body")
             self.toggle_scan(True)
