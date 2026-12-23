@@ -167,8 +167,9 @@ for _g, _vals, _tip in TAG_GROUPS:
 FIELDS.append(("CensoredHide", "Hide when censored", "flag", None, False))
 # Look (censor step 2, format research/npc-sidecar-format.md): {"Role": "Courtesan"} overrides the vanilla job (the bard
 # fix); the Censored view edits LookCen (same shape). Any Role turns the Bards guild lines/knowledge/"Bard" job answer off;
-# Courtesan also turns the Red Lantern variants on; Entertainer only turns the bard parts off. CM: NpcRole:<word>.
-LOOK_ROLES = ("Courtesan", "Entertainer")
+# Courtesan also turns the Red Lantern variants on; Entertainer only turns the bard parts off; Prisoner (user 2026-12-23) = held
+# captive where they stand (CM lines/web by Builder 2). CM: NpcRole:<word>.
+LOOK_ROLES = ("Courtesan", "Entertainer", "Prisoner")
 FIELDS.append(("Look", "Role", "look", LOOK_ROLES, False))
 # Outfit look tags (research/npc-look-tags-brainstorm.md, user 2026-12-22/23): sidecar key "Outfit" (regular art) / "OutfitCen"
 # (the _Cen version), its own key so it never overrides a file default Look Role. Object keys:
@@ -2931,7 +2932,7 @@ class Editor:
                 Tip(widget, lambda e: ("Censored version: " if self.cen_portrait.get() else "")
                     + "the role this NPC plays in Conversation Mode instead of its vanilla job (the bard fix). Any Role turns "
                       "the Bards guild lines, knowledge and \"Bard\" job answer off; Courtesan also turns the Red Lantern "
-                      "variants on; Entertainer only turns the bard parts off. - = the vanilla job, as today. With a file default, None = no Role even though the file has one. "
+                      "variants on; Entertainer only turns the bard parts off; Prisoner = held captive here (Conversation Mode reads it as NpcRole:Prisoner). - = the vanilla job, as today. With a file default, None = no Role even though the file has one. "
                       "Follows the NPC into its other records. Saved as \"" + self.K_LOOK + "\".")
             elif kind == "outfit":
                 if not hasattr(self, "of_var"):
