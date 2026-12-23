@@ -186,6 +186,13 @@ for _k, _t in (("LookOutfit", "Outfit"), ("LookExposure", "Exposure"), ("LookQua
                ("LookBareBreasts", "Bare breasts"), ("LookBare", "Bare")):
     FIELDS.append((_k, _t, "outfit", None, False))
 OUTFIT_FIELDS = ("LookOutfit", "LookExposure", "LookQuality", "LookGarment", "LookBareBreasts", "LookBare")
+# Activity (user 2026-12-23 07:27 local): what the NPC's sprite is doing; Interior Shuffle reads it for poses too. Sidecar key
+# "Activity" (regular sprite) / "ActivityCen" (the _Cen sprite, Censored view), one plain word. Follows the NPC like Role.
+ACTIVITIES = (("Standing", "Standing"), ("Sitting", "Sitting"), ("Dancing", "Dancing"), ("BentOver", "Bend over"),
+              ("PleasuringSelf", "Pleasuring self"), ("OralMale", "Pleasuring other: oral, male"),
+              ("OralFemale", "Pleasuring other: oral, female"), ("IntercourseMale", "Intercourse, male"),
+              ("IntercourseFemale", "Intercourse, female"))
+FIELDS.append(("Activity", "Activity", "activity", ACTIVITIES, False))
 # Censored view only: per mood, may the censored version borrow the regular Lower portrait (no _Low_Cen art)?
 LOWER_MOODS = (("Neutral", "Neutral"), ("Happy", "Hap"), ("Angry", "Ang"))
 FIELDS.append(("CenLowerFrom", "Lower borrow", "lowerfrom", None, False))
@@ -214,7 +221,7 @@ def set_group_tag(r, group, value):
     if value: tags.append(value)
     if tags: N.set_field(r, "NpcTags", tags)
     else: r.pop("NpcTags", None)
-SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags", "LookCen", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen"}   # body masks: Body page only
+SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags", "LookCen", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen", "ActivityCen"}   # body masks: Body page only
 NEW_RECORD = {"Replacement": "", "Category": "", "Description": "", "Regions": [-1], "FactionId": -1, "BuildingType": -1,
               "QualityMin": 1, "QualityMax": 20, "NameBank": 0, "Gender": 1, "TextureArchive": 182, "TextureRecord": 0,
               "ReplaceTextureArchive": 69000, "ReplaceTextureRecord": 0, "FlatTextureName": "-1", "UseExactDimensions": False,
@@ -2934,6 +2941,13 @@ class Editor:
                       "the Bards guild lines, knowledge and \"Bard\" job answer off; Courtesan also turns the Red Lantern "
                       "variants on; Entertainer only turns the bard parts off; Prisoner = held captive here (Conversation Mode reads it as NpcRole:Prisoner). - = the vanilla job, as today. With a file default, None = no Role even though the file has one. "
                       "Follows the NPC into its other records. Saved as \"" + self.K_LOOK + "\".")
+            elif kind == "activity":
+                widget = ttk.Combobox(cell, textvariable=var, values=["-"] + [n for _, n in ACTIVITIES], state="readonly", height=10,
+                                      width=8, style="Stone.TCombobox")
+                widget.pack(side="left", fill="x", expand=True)
+                Tip(widget, lambda e: ("Censored version: " if self.cen_portrait.get() else "")
+                    + "what this NPC is doing on its sprite. Interior Shuffle reads it for poses; Conversation Mode does not use it yet. "
+                      "- = not set. Follows the NPC into its other records. Saved as \"" + self.K_ACTIVITY + "\".")
             elif kind == "outfit":
                 if not hasattr(self, "of_var"):
                     self.of_var = dict(outfit=tk.StringVar(), exp=tk.StringVar(), qual=tk.StringVar(), garm=tk.StringVar(),
@@ -3498,6 +3512,8 @@ class Editor:
                 elif w["kind"] == "taggroup":
                     g = key.split(":", 1)[1]; t = group_tag(r, g); w["var"].set(tag_show(g, t) if t else TAG_NONE)
                 elif w["kind"] == "look": self.load_look(r, w)
+                elif w["kind"] == "activity":
+                    a_ = r.get(self.K_ACTIVITY); w["var"].set(dict(ACTIVITIES).get(a_, a_) if isinstance(a_, str) and a_ else "-")
                 elif w["kind"] == "outfit":
                     if key == "LookOutfit": self.load_outfit(r, w)
                 elif w["kind"] == "lowerfrom":
@@ -3518,6 +3534,9 @@ class Editor:
 
     @property
     def K_OUTFIT(self): return "OutfitCen" if self.cen_portrait.get() else "Outfit"
+
+    @property
+    def K_ACTIVITY(self): return "ActivityCen" if self.cen_portrait.get() else "Activity"
 
     def view_rows(self):
         """Lower borrow is a Censored-view setting: its row shows only there."""
@@ -3667,7 +3686,7 @@ class Editor:
             f = self.files[self.fi]
             fis = self.live_files(r)
             wk = (self.w.get(key) or {}).get("kind")
-            if wk in ("look", "outfit", "lowerfrom"):        # these follow the NPC: its twins' files go in the same undo step
+            if wk in ("look", "outfit", "lowerfrom", "activity"):        # these follow the NPC: its twins' files go in the same undo step
                 fis = sorted(set(fis if isinstance(fis, list) else [fis]) | {i for i, _ in self.npc_twins(r)})
             self.snap(("field", self.fi, self.ri, key), fi=fis)
         if key == "__extra__":
@@ -3695,6 +3714,15 @@ class Editor:
                     if tw:
                         for i, x in tw: self.set_look(x, self.files[i], k, role, none); self.files[i].dirty = True
                         self.say(f"Role: {role or 'none'} also set on {len(tw)} other record(s) of this NPC (not saved yet).")
+            elif w["kind"] == "activity":
+                k = self.K_ACTIVITY; word = {n: c for c, n in ACTIVITIES}.get(w["var"].get())
+                for x in [r] + ([x for _, x in self.npc_twins(r)] if pm is None else []):
+                    if word: N.set_field(x, k, word)
+                    else: x.pop(k, None)
+                if pm is None:
+                    tw = self.npc_twins(r)
+                    for i, x in tw: self.files[i].dirty = True
+                    if tw: self.say(f"Activity: {w['var'].get()} also set on {len(tw)} other record(s) of this NPC (not saved yet).")
             elif w["kind"] == "outfit":
                 w = self.w["LookOutfit"]; k = self.K_OUTFIT; vals = self.outfit_vals(w, r)
                 self.set_look_vals(r, k, vals); self.load_outfit(r, w)
@@ -6604,7 +6632,7 @@ class Editor:
 
     # ---------- Sync across replacements (in-window panel)
     SYNC_FIRST = ["NpcTag:Age", "NpcTag:Creature race", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags",
-                  "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen"]
+                  "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen", "Activity", "ActivityCen"]
     SYNC_NEVER = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "NpcTags"}
 
     def sync_fields(self):
