@@ -1,13 +1,16 @@
 """Body masks (spec research/body-mask-spec.md, user go 2026-12-23).
 
-A body mask belongs to an IMAGE (a portrait or sprite PNG), not to an NPCFR record: many records share one portrait.
-  file    Textures/BodyMasks/BodyMask_<image file name>   e.g. BodyMask_TFAC00I0.RCI_6900201_Low-0.png, BodyMask_69036_4-0.png
-  size    the image's aspect at 1/4 size (256 for 1024 art), point-sampled
-  colours Breasts red (255,0,0), Butt blue (0,0,255), Crotch green (0,255,0); transparent = nothing
-  frames  frame 0's mask covers every frame; BodyMask_<stem>-<n>.png of another frame wins for that frame
-  moods   _Hap/_Ang use their own mask, else the base mood's;  _Cen art uses its own mask only (no fallback)
-A PNG text chunk "BodyMask" says who made it: "hand" (painted in the editor; a scan never replaces it unless asked)
-or "scan". The game (Conversation Mode Touch) reads the colour under the click.
+STORAGE (user 2026-12-23 04:44: "stored inside the jsons that the NPCs' other info is stored in"): record keys in the
+ConversationMode sidecar, agreed with Conversation Mode's builder:
+  "BodyMask" (regular art) / "BodyMaskCen" (the record's _Cen art; no fallback between the two)
+  -> {slot: entry}; slot = "Sprite", "Upper", "Upper_Hap", "Upper_Ang", "Lower", "Lower_Hap", "Lower_Ang", plus "-<n>" for
+     frame n > 0 ("Lower_Hap-3")
+  entry = {"W": 64, "H": 64, "By": "hand"|"scan", "Rows": ["", "12.20B32.", ...]}: the image at 1/4 size, rows top to bottom,
+     run-length count + letter (". " nothing, B Breasts, U Butt, C Crotch), every row sums to W, "" = empty row.
+  Lookup: own slot + frame, else the slot's frame 0, else for _Hap/_Ang the base slot (same frame, then frame 0).
+A mask is in image UV (0..1), so it does not depend on the record's Width/Height. The editor writes it to every editable
+record that uses the image. Old PNG masks (Textures/BodyMasks/BodyMask_<image file name>.png, editor 0.7.34-0.7.38) are
+still read as a fallback.
 """
 import re
 from pathlib import Path
@@ -19,6 +22,9 @@ SCALE = 4
 PARTS = (("Breasts", (255, 0, 0)), ("Butt", (0, 0, 255)), ("Crotch", (0, 255, 0)))
 COLOR = dict(PARTS)
 MOODS = ("_Hap", "_Ang")
+LETTER = {"Breasts": "B", "Butt": "U", "Crotch": "C"}
+FROM_LETTER = {v: COLOR[k] for k, v in LETTER.items()}
+KEY, KEY_CEN = "BodyMask", "BodyMaskCen"
 
 
 def mask_dir(weeb_dir):
@@ -164,3 +170,88 @@ def overlay(mask, size, alpha=110):
     a = m.getchannel("A").point(lambda v: alpha if v >= 128 else 0)
     m.putalpha(a)
     return m
+
+
+# ---------- record storage (run-length rows)
+def encode(im, by="hand"):
+    """Mask image -> {"W", "H", "By", "Rows"} (count before every letter, each row sums to W)."""
+    im = im.convert("RGBA"); w, h = im.size; px = im.load(); col = {c: LETTER[p] for p, c in PARTS}; rows = []
+    for y in range(h):
+        out = []; cur = None; n = 0
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            c = col.get((r, g, b), ".") if a >= 128 else "."
+            if c == cur: n += 1
+            else:
+                if cur is not None: out.append(f"{n}{cur}")
+                cur, n = c, 1
+        out.append(f"{n}{cur}")
+        rows.append("" if len(out) == 1 and cur == "." else "".join(out))
+    return {"W": w, "H": h, "By": by, "Rows": rows}
+
+
+_RUN = re.compile(r"(\d+)([^\d])")
+
+
+def decode(e):
+    """Entry -> RGBA mask image (None when it isn't a valid entry). Rows that don't sum to W are left empty."""
+    try:
+        w, h, rows = int(e["W"]), int(e["H"]), e["Rows"]
+        if w < 1 or h < 1 or not isinstance(rows, list): return None
+    except Exception:
+        return None
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0)); px = im.load()
+    for y, row in enumerate(rows[:h]):
+        if not isinstance(row, str) or not row: continue
+        runs = [(int(n), c) for n, c in _RUN.findall(row)]
+        if sum(n for n, _ in runs) != w: continue
+        x = 0
+        for n, c in runs:
+            col = FROM_LETTER.get(c)
+            if col:
+                for i in range(x, x + n): px[i, y] = col + (255,)
+            x += n
+    return im
+
+
+def slot_of(image_stem):
+    """Image name -> (record key, slot, frame): 'TFAC00I0.RCI_6916900_Low_Hap-3' -> ('BodyMask', 'Lower_Hap', 3),
+    '69169_0_Cen-0' -> ('BodyMaskCen', 'Sprite', 0). None for names that are neither portrait nor sprite."""
+    stem = Path(str(image_stem)).name
+    if stem.lower().endswith(".png"): stem = stem[:-4]
+    chain, n = split_frame(stem); low = chain.lower()
+    key = KEY_CEN if "_cen" in low else KEY
+    if re.search(r"\.(?:rci|cif)_\d+", chain, re.I):
+        slot = ("Lower" if "_low" in low else "Upper") + ("_Hap" if "_hap" in low else "_Ang" if "_ang" in low else "")
+    elif re.match(r"^\d+_\d+", chain): slot = "Sprite"
+    else: return None
+    return key, slot, n or 0
+
+
+def slot_name(slot, frame):
+    return slot if not frame else f"{slot}-{frame}"
+
+
+def rec_lookup(r, image_stem):
+    """(entry, slot name it came from) the game uses for this image on record r, or (None, None)."""
+    so = slot_of(image_stem)
+    if so is None or not isinstance(r.get(so[0]), dict): return None, None
+    key, slot, n = so; d = r[key]
+    tries = [slot_name(slot, n), slot]
+    base = slot.split("_")[0] if slot.endswith(MOODS) else None
+    if base: tries += [slot_name(base, n), base]
+    for t in dict.fromkeys(tries):
+        e = d.get(t)
+        if isinstance(e, dict) and "Rows" in e: return e, t
+    return None, None
+
+
+def rec_set(r, image_stem, entry):
+    """Write (entry) or remove (None) this image's own slot on record r; drops the key when it ends up empty."""
+    so = slot_of(image_stem)
+    if so is None: return
+    key, slot, n = so; d = dict(r.get(key)) if isinstance(r.get(key), dict) else {}
+    if entry is None: d.pop(slot_name(slot, n), None)
+    else: d[slot_name(slot, n)] = entry
+    if d: r[key] = d
+    else: r.pop(key, None)

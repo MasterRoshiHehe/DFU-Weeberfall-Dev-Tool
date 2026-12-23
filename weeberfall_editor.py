@@ -198,7 +198,7 @@ def set_group_tag(r, group, value):
     if value: tags.append(value)
     if tags: N.set_field(r, "NpcTags", tags)
     else: r.pop("NpcTags", None)
-SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags", "LookCen"}
+SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags", "LookCen", "BodyMask", "BodyMaskCen"}   # body masks: Body page only
 NEW_RECORD = {"Replacement": "", "Category": "", "Description": "", "Regions": [-1], "FactionId": -1, "BuildingType": -1,
               "QualityMin": 1, "QualityMax": 20, "NameBank": 0, "Gender": 1, "TextureArchive": 182, "TextureRecord": 0,
               "ReplaceTextureArchive": 69000, "ReplaceTextureRecord": 0, "FlatTextureName": "-1", "UseExactDimensions": False,
@@ -1346,26 +1346,55 @@ class Editor:
         return getattr(self, "_bm_fnum", 0) if self.bm_pf.get() else 0
 
     def bm_state(self):
-        """(mask path to write, image path, mask shown now (PIL or None), where it comes from) for the current target."""
-        md = self.bm_dir(); paths = self.bm_paths()
-        if md is None or not paths: return None
-        n = min(self.bm_fnum(), len(paths) - 1); img = paths[n]
-        mp = md / BM.mask_name(Path(img).stem)
-        cache = self.__dict__.setdefault("_bm_masks", {})
-        if str(mp) in cache: return mp, img, cache[str(mp)], "own"
-        if mp.is_file():
-            cache[str(mp)] = BM.load(mp); return mp, img, cache[str(mp)], "own"
-        fb = BM.lookup(md, Path(img).stem)
-        if fb is not None:
-            return mp, img, BM.load(fb), fb.name
-        return mp, img, None, None
+        """(image name, image path, mask shown now (PIL or None), where it comes from: "own" / another slot / "old PNG ...")
+        for the current target. Masks live on the records (BodyMask / BodyMaskCen, bodymask.py)."""
+        paths = self.bm_paths(); r = self.cur()
+        if not paths or r is None: return None
+        n = min(self.bm_fnum(), len(paths) - 1); img = paths[n]; stem = Path(img).stem
+        d = getattr(self, "_bm_drag", None)
+        if d and d["stem"] == stem: return stem, img, d["m"], "own"
+        e, slot = BM.rec_lookup(r, stem)
+        if e is not None:
+            so = BM.slot_of(stem); own = BM.slot_name(so[1], so[2])
+            return stem, img, self.bm_decode(e), "own" if slot == own else f"the {slot} mask"
+        md = self.bm_dir(); fb = BM.lookup(md, stem) if md else None
+        if fb is not None: return stem, img, BM.load(fb), f"old PNG {fb.name}"
+        return stem, img, None, None
+
+    def bm_decode(self, e):
+        c = self.__dict__.setdefault("_bm_dec", {}); hit = c.get(id(e))
+        if hit is not None and hit[0] is e: return hit[1]
+        if len(c) > 400: c.clear()
+        m = BM.decode(e); c[id(e)] = (e, m); return m
+
+    def bm_recs(self, img):
+        """(file index, record) of every editable record that uses this image (the mask is written to all of them)."""
+        return self.bs_recs_for(self.bs_parse(img))
+
+    def bm_write(self, img, m, by="hand", snap=True):
+        """Store mask m for this image on every editable record that uses it; an empty mask removes the slot, or stays as an
+        empty entry when a fallback (frame 0 / base expression / old PNG) would show through otherwise. -> records changed."""
+        stem = Path(img).stem; recs = self.bm_recs(img)
+        if not recs: self.say("No editable record uses this picture (records from other mods are read-only)."); return 0
+        if snap: self.snap(fi=sorted({i for i, _ in recs}))
+        entry = None if BM.is_empty(m) else BM.encode(m, by)
+        for i, x in recs:
+            if entry is None:
+                BM.rec_set(x, stem, None)
+                md = self.bm_dir()
+                if BM.rec_lookup(x, stem)[0] is not None or (md and BM.lookup(md, stem)):
+                    w_, h_ = m.size if m is not None else (1, 1)
+                    BM.rec_set(x, stem, {"W": w_, "H": h_, "By": by, "Rows": [""] * h_})
+            else: BM.rec_set(x, stem, json.loads(json.dumps(entry)))
+            self.files[i].dirty = True
+        self._iss_cache = {}; self.fill_files()
+        self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None; self._bm_info_for = 0
+        return len(recs)
 
     def bm_toggle(self):
         on = self.bm_on.get()
-        if not on: self.bm_pf.set(False); self.bm_unfreeze(); self.bm_hide()
-        else:
-            if not self.weeb_dir.get(): self.say("Body masks are saved in the Weeberfall mod folder: set it under Folders first.")
-            self._bm_last = None
+        if not on: self.bm_pf.set(False); self.bm_unfreeze(); self.bm_hide(); self._bm_drag = None
+        else: self._bm_last = None
         self.bm_show_info(); self.cv.after_idle(self.repaint)
 
     def bm_target_set(self):
@@ -1409,15 +1438,17 @@ class Editor:
         try:
             n = len(self.bm_paths()); self.bm_flab.config(text=f"frame {self.bm_fnum()}" + (f"/{n - 1}" if n > 1 else ""))
             st = self.bm_state() if self.bm_on.get() else None
-            if not self.weeb_dir.get(): t = "Set the Weeberfall mod folder under Folders: masks are saved there."
-            elif st is None: t = "Nothing to paint on: this record has no " + ("replacement sprite." if self.bm_target.get() == "sprite" else "portrait.")
+            if st is None: t = "Nothing to paint on: this record has no " + ("replacement sprite." if self.bm_target.get() == "sprite" else "portrait.")
             else:
-                mp, img, m, src = st
+                stem, img, m, src = st
+                so = BM.slot_of(stem); where = f"{'BodyMaskCen' if so and so[0] == BM.KEY_CEN else 'BodyMask'} {BM.slot_name(so[1], so[2]) if so else '?'}"
                 parts = BM.parts_in(m) if m is not None else []
-                how = {"hand": "painted by hand", "scan": "from a scan"}.get(BM.who(mp), "") if src == "own" else ""
-                t = (f"{mp.name}: " + (", ".join(parts) if parts else "empty") + (f" ({how})" if how else "") if src == "own" else
-                     f"{mp.name}: none yet, the game uses {src} (painting makes this image its own)" if src else
-                     f"{mp.name}: none yet. Paint, or right-click the picture and scan it.")
+                e, _ = BM.rec_lookup(self.cur(), stem) if src == "own" else (None, None)
+                how = {"hand": "painted by hand", "scan": "from a scan"}.get((e or {}).get("By"), "") if src == "own" else ""
+                t = (f"{where}: " + (", ".join(parts) if parts else "empty") + (f" ({how})" if how else "") if src == "own" else
+                     f"{where}: none of its own, the game uses {src} (painting makes it its own)" if src else
+                     f"{where}: none yet. Paint, or right-click the picture and scan it.")
+                t += f"  [{Path(img).name}]"
             self.bm_info.config(text=t)
         except Exception: pass
 
@@ -1484,31 +1515,29 @@ class Editor:
         self.cv.itemconfig(I["ring"], state="hidden" if self.bm_fill.get() else "normal"); self.cv.tag_raise(I["ring"])
 
     def bm_editable(self):
-        """The mask being painted (own copy: a fallback mask is copied first), its path; None if it can't be painted."""
+        """(image path, a copy of the mask to paint on: own, fallback or blank, at the right size); None if it can't be painted."""
         st = self.bm_state()
-        if st is None:
-            self.say("Body masks are saved in the Weeberfall mod folder: set it under Folders first." if not self.weeb_dir.get()
-                     else "Nothing to paint on here."); return None
-        mp, img, m, src = st
-        if src != "own" or m is None:
-            try: size = D.open_rgba(img).size
-            except Exception: return None
-            m = m.copy() if m is not None else BM.blank(size)
-            if m.size != BM.mask_size(size): m = m.resize(BM.mask_size(size), Image.NEAREST)
-            self._bm_masks[str(mp)] = m
-        return mp, m
+        if st is None: self.say("Nothing to paint on here."); return None
+        stem, img, m, src = st
+        if not self.bm_recs(img): self.say("No editable record uses this picture (records from other mods are read-only)."); return None
+        try: size = D.open_rgba(img).size
+        except Exception: return None
+        m = m.copy() if m is not None else BM.blank(size)
+        if m.size != BM.mask_size(size): m = m.resize(BM.mask_size(size), Image.NEAREST)
+        return img, m
 
     def bm_press(self, e):
-        self._pf_click = True
-        ed = self.bm_editable(); xy = self.bm_xy(e)
-        if ed is None or xy is None: return
-        mp, m = ed; x, y = xy[0], xy[1]
-        self.bm_push_undo(mp); self.cv.focus_set()
+        self._pf_click = True; self.cv.focus_set()
+        xy = self.bm_xy(e)
+        if xy is None: return
+        ed = self.bm_editable()
+        if ed is None: return
+        img, m = ed; x, y = xy[0], xy[1]
         part = None if self.bm_part.get() == "Eraser" else self.bm_part.get()
         if self.bm_fill.get():
-            BM.fill(m, x, y, part); self._bm_drag = None; self.bm_commit(mp, m); return
+            BM.fill(m, x, y, part); self._bm_drag = None; self.bm_commit(img, m); return
         BM.brush(m, x, y, self.bm_size.get(), part)
-        self._bm_drag = dict(mp=mp, m=m, last=(x, y), part=part)
+        self._bm_drag = dict(img=img, stem=Path(img).stem, m=m, last=(x, y), part=part)
         self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self.bm_tick()
 
     def bm_motion(self, e):
@@ -1520,67 +1549,51 @@ class Editor:
         self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self.bm_tick(); self.bm_hover(e)
 
     def bm_release(self, e):
-        d = getattr(self, "_bm_drag", None); self._bm_drag = None
-        if d: self.bm_commit(d["mp"], d["m"])
+        d = getattr(self, "_bm_drag", None)
+        if d: self._bm_drag = None; self.bm_commit(d["img"], d["m"])
 
-    def bm_commit(self, mp, m):
-        """Save the mask (marked hand-made); an empty mask removes the file."""
-        try:
-            if BM.is_empty(m):
-                if mp.is_file(): D.trash(mp)
-                self._bm_masks.pop(str(mp), None)
-                self.say(f"{mp.name}: empty, so there is no mask file (Undo brings it back).")
-            else:
-                BM.save(mp, m, hand=True); self._bm_masks[str(mp)] = m; self.note_new_png(mp)
-                self.say(f"Saved {mp.name} ({', '.join(BM.parts_in(m)) or 'empty'}).")
-                if getattr(self, "gl", None) is not None and self.gl.connected: self.gl_send_images([mp])
-        except Exception as ex:
-            messagebox.showerror("Body mask", f"Could not save {mp.name}:\n{ex}")
-        self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None; self.bm_tick(); self.bm_show_info()
+    def bm_commit(self, img, m, what=None):
+        n = self.bm_write(img, m)
+        if n:
+            so = BM.slot_of(Path(img).stem)
+            self.say((what or f"BodyMask {BM.slot_name(so[1], so[2])}: {', '.join(BM.parts_in(m)) or 'empty'}")
+                     + f" on {n} record(s) that use {Path(img).name}. Save to keep it (Ctrl+Z / Undo takes it back).")
+        self.bm_tick(); self.bm_show_info()
 
     def bm_clear(self):
         st = self.bm_state()
         if st is None: return self.say("Nothing to clear here.")
-        mp = st[0]
-        if not mp.is_file() and str(mp) not in self._bm_masks: return self.say(f"{mp.name}: no mask to clear.")
-        self._bm_undo_stack = (getattr(self, "_bm_undo_stack", []) + [(mp, mp.read_bytes() if mp.is_file() else None)])[-30:]
-        try: self.bm_commit(mp, BM.blank((1, 1)))
-        except Exception: pass
+        stem, img, m, src = st
+        if m is None or BM.is_empty(m): return self.say("No mask to clear here.")
+        self.bm_commit(img, BM.blank(D.open_rgba(img).size), what="Cleared the mask")
 
     def bm_undo(self):
-        st = getattr(self, "_bm_undo_stack", [])
-        if not st: return self.say("Nothing to undo.")
-        mp, prev = st.pop()
-        try:
-            if prev is None:
-                if mp.is_file(): D.trash(mp)
-            else:
-                mp.parent.mkdir(parents=True, exist_ok=True); mp.write_bytes(prev)
-        except Exception as ex: return messagebox.showerror("Body mask", f"Could not undo {mp.name}:\n{ex}")
-        self._bm_masks.pop(str(mp), None); self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None
-        self.bm_tick(); self.bm_show_info(); self.say(f"Undone: {mp.name}.")
-
-    def bm_push_undo(self, mp):
-        self._bm_undo_stack = (getattr(self, "_bm_undo_stack", []) + [(mp, mp.read_bytes() if mp.is_file() else None)])[-30:]
+        self.undo(); self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None; self._bm_info_for = 0
+        self.bm_tick(); self.bm_show_info()
 
     def bm_from_sprite(self):
         """Portrait mask from the sprite's mask through PortraitFocus: the portrait square sits at (X, Y) on the billboard,
         side Size x billboard height (docs/portrait-focus.md)."""
         if self.bm_target.get() != "portrait": return self.say("Pick Paint on: Portrait first (this copies the sprite's mask onto it).")
-        r = self.cur(); md = self.bm_dir(); st = self.bm_state()
-        if r is None or md is None or st is None: return self.say("Nothing to paint on here.")
+        r = self.cur(); st = self.bm_state()
+        if r is None or st is None: return self.say("Nothing to paint on here.")
         ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
         sp = list(self.index.flat_frames(ra, rr)) if isinstance(ra, int) and isinstance(rr, int) and ra > 0 else []
-        sf = BM.lookup(md, Path(sp[0]).stem) if sp else None
-        sm = BM.load(sf) if sf else None
-        if sm is None: return self.say("This NPC's sprite has no body mask yet: scan or paint the sprite first.")
+        sm = None
+        if sp:
+            e_, _ = BM.rec_lookup(r, Path(sp[0]).stem)
+            if e_ is not None: sm = self.bm_decode(e_)
+            else:
+                md = self.bm_dir(); fb = BM.lookup(md, Path(sp[0]).stem) if md else None
+                sm = BM.load(fb) if fb else None
+        if sm is None or BM.is_empty(sm): return self.say("This NPC's sprite has no body mask yet: scan or paint the sprite first.")
         part, _ = self.mo_key(); X, Y, S = self.pf_get(r, part)
         R = self.pf_rect()
         if R: ratio = R[3] / max(1e-6, R[2])                 # billboard height / width as shown (stretched like in game)
         else:
             try: w0, h0 = D.open_rgba(sp[0]).size; ratio = h0 / w0
             except Exception: ratio = sm.height / sm.width
-        mp, img = st[0], st[1]
+        stem, img = st[0], st[1]
         try: art = D.open_rgba(img)
         except Exception: return self.say("Could not read the portrait.")
         mw, mh = BM.mask_size(art.size); sw, sh = sm.size
@@ -1590,8 +1603,7 @@ class Editor:
         cut = art.getchannel("A").resize((mw, mh), Image.BILINEAR).point(lambda v: 255 if v >= 128 else 0)
         m.putalpha(Image.composite(m.getchannel("A"), Image.new("L", m.size, 0), cut))
         if BM.is_empty(m): return self.say(f"The sprite's mask does not reach this portrait's {part} spot (check it on the Spots page).")
-        self.bm_push_undo(mp); self.bm_commit(mp, m)
-        self.say(f"{mp.name}: made from the sprite's mask through the {part} spot ({', '.join(BM.parts_in(m))}). Undo takes it back.")
+        self.bm_commit(img, m, what=f"Made from the sprite's mask through the {part} spot ({', '.join(BM.parts_in(m))})")
 
     def bm_copy(self):
         st = self.bm_state()
@@ -1603,9 +1615,8 @@ class Editor:
         if not clip: return self.say("Copy a mask first.")
         ed = self.bm_editable()
         if ed is None: return
-        mp, cur = ed; m = clip[0].resize(cur.size, Image.NEAREST)
-        self.bm_push_undo(mp); self.bm_commit(mp, m)
-        self.say(f"{mp.name}: pasted the mask of {clip[1]}. Undo takes it back.")
+        img, cur = ed
+        self.bm_commit(img, clip[0].resize(cur.size, Image.NEAREST), what=f"Pasted the mask of {clip[1]}")
 
     def bm_hotkey(self, e, what):
         """Body page keys: E = eraser, B = brush (Breasts <-> Butt). Not while typing in a field."""
@@ -1800,7 +1811,6 @@ class Editor:
 
     def bs_start(self, paths, what):
         if self.bs_thread is not None and self.bs_thread.is_alive(): return self.say("A body scan is already running (Stop it first).")
-        if not self.weeb_dir.get(): return self.say("Body masks are saved in the Weeberfall mod folder: set it under Folders first.")
         o = self.bs_opts()
         if not (o["masks"] or o["bsize"] or o["usize"] or o["cloth"]): return self.say("Nothing ticked to scan for (Body scan settings).")
         try: import onnxruntime  # noqa: F401
@@ -1898,7 +1908,7 @@ class Editor:
         return str(r.get("Description") or r.get("Label") or f"portrait {r.get('FlatPortrait')}")
 
     def bs_review(self, stopped=False):
-        o = self.bs_o; md = self.bm_dir(); rows = []; found = nothing = errors = male = 0
+        o = self.bs_o; rows = []; found = nothing = errors = male = 0
         sizes = {}                     # FlatPortrait -> [scores]
         for i, j in enumerate(self.bs_jobs):
             res = self.bs_res.get(i)
@@ -1910,12 +1920,17 @@ class Editor:
                 if parts: found += 1
                 else: nothing += 1
             if o["masks"] and res.get("mask") is not None:
-                mp = md / BM.mask_name(j["stem"]); who = BM.who(mp) if mp.is_file() else None
-                now = BM.parts_in(BM.load(mp)) if who else []
-                rows.append(dict(kind="mask", on=who != "hand", hand=who == "hand", job=j, res=res, mp=mp,
-                                 title=f"Mask: {', '.join(parts)}",
-                                 detail=f"{Path(j['path']).name}; now: " + (f"{', '.join(now) or 'empty'} (painted by hand, kept unless ticked)"
-                                         if who == "hand" else f"{', '.join(now) or 'empty'} (old scan, replaced)" if who else "none")))
+                tg = self.bs_recs_for(j)
+                if tg:
+                    so = BM.slot_of(j["stem"]); own = BM.slot_name(so[1], so[2])
+                    cur = [x.get(so[0], {}).get(own) if isinstance(x.get(so[0]), dict) else None for _, x in tg]
+                    hand = any(isinstance(c, dict) and c.get("By") == "hand" for c in cur)
+                    c0 = next((c for c in cur if isinstance(c, dict)), None); now = BM.parts_in(BM.decode(c0)) if c0 else []
+                    rows.append(dict(kind="mask", on=not hand, hand=hand, job=j, res=res, recs=tg,
+                                     title=f"Mask: {', '.join(parts)}",
+                                     detail=f"{Path(j['path']).name} ({len(tg)} record(s)); now: " +
+                                            (f"{', '.join(now) or 'empty'} (painted by hand, kept unless ticked)" if hand else
+                                             f"{', '.join(now) or 'empty'} (old scan, replaced)" if c0 else "none")))
             if o["cloth"] and j["kind"] == "portrait" and j["low"] and parts and res.get("scores") is not None:
                 cl = BS.cloth_from(res["scores"]); mood = self.LT_MOODS[j["mood"]]
                 key = "PortraitTagsCen" if j["cen"] else "PortraitTags"
@@ -2049,18 +2064,13 @@ class Editor:
     def bs_apply(self):
         rows = [r for r in self.bs_rows if r["on"]]
         if not rows: return self.say("No ticked rows to apply.")
-        masks, bad, fis = [], [], set()
+        fis = {i for r in rows for i, _ in r["recs"]}
+        if fis: self.snap(fi=sorted(fis))
+        nmask = nrec = 0
         for r in rows:
             if r["kind"] == "mask":
-                try:
-                    BM.save(r["mp"], r["res"]["mask"], hand=False); masks.append(r["mp"]); self.note_new_png(r["mp"])
-                    self.__dict__.setdefault("_bm_masks", {}).pop(str(r["mp"]), None)
-                except Exception as ex: bad.append(f"{r['mp'].name}: {ex}")
-            else: fis |= {i for i, _ in r["recs"]}
-        if fis: self.snap(fi=sorted(fis))
-        nrec = 0
-        for r in rows:
-            if r["kind"] == "size":
+                if self.bm_write(r["job"]["path"], r["res"]["mask"], by="scan", snap=False): nmask += 1
+            elif r["kind"] == "size":
                 for i, x in r["recs"]:
                     if group_tag(x, r["group"]) != r["value"]: set_group_tag(x, r["group"], r["value"]); self.files[i].dirty = True; nrec += 1
             elif r["kind"] == "cloth":
@@ -2069,20 +2079,16 @@ class Editor:
                     if t.get(r["mood"]) == r["entry"]: continue
                     t[r["mood"]] = json.loads(json.dumps(r["entry"])); N.set_field(x, r["key"], t); self.files[i].dirty = True; nrec += 1
         self.bs_rows = [r for r in self.bs_rows if not r["on"]]
-        if not self.bs_rows: self.bs_empty = ("Applied. Masks are saved; tag changes are in the records (Save to keep them).\n\n"
+        if not self.bs_rows: self.bs_empty = ("Applied: masks and tags are in the records now (Save to keep them, Ctrl+Z undoes it).\n\n"
                                               "The Scan button on the Body page (lit while open) closes this panel.")
         self.bs_draw(); self.bs_count()
-        if fis:
-            self._iss_cache = {}; self.fill_files()
-            try:
-                if self.cur() is not None: self.load_fields(self.cur())
-                self._lt_vis = None; self.lt_show()
-            except Exception: pass
+        self._iss_cache = {}; self.fill_files()
+        try:
+            if self.cur() is not None: self.load_fields(self.cur())
+            self._lt_vis = None; self.lt_show()
+        except Exception: pass
         self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None; self._bm_info_for = 0; self.bm_tick()
-        if masks and getattr(self, "gl", None) is not None and self.gl.connected: self.gl_send_images(masks)
-        self.say(f"Applied: {len(masks)} mask(s) saved, {nrec} record change(s)" + (" (Save to keep them)" if nrec else "")
-                 + "." + (f" {len(bad)} mask(s) failed." if bad else ""))
-        if bad: messagebox.showerror("Body scan", "Could not save:\n" + "\n".join(bad[:10]))
+        self.say(f"Applied: {nmask} mask(s) and {nrec} tag change(s) written to the records. Save to keep them (Ctrl+Z undoes it).")
 
     def bs_discard(self):
         if not self.bs_rows: return self.say("No scan results to discard.")
@@ -6320,7 +6326,7 @@ class Editor:
 
     # ---------- Sync across replacements (in-window panel)
     SYNC_FIRST = ["NpcTag:Age", "NpcTag:Creature race", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags",
-                  "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide"]
+                  "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide", "BodyMask", "BodyMaskCen"]
     SYNC_NEVER = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "NpcTags"}
 
     def sync_fields(self):
