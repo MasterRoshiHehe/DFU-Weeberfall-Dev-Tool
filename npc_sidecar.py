@@ -20,7 +20,7 @@ The merge rule here is the same as NpcSidecar.Merge in CM, DP and WeeberfallCens
 import json, os, sys
 
 KEYS = ["PortraitFocus", "PortraitFocusCen", "PortraitTags", "PortraitTagsCen", "MouthOverlay", "MouthOverlayCen",
-        "NpcTags", "CensoredHide", "Look", "LookCen", "CenLowerFrom", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen", "Activity", "ActivityCen"]
+        "NpcTags", "CensoredHide", "Look", "LookCen", "CenLowerFrom", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen", "Activity", "ActivityCen", "SecondPerson", "SecondPersonCen"]
 IDENT = ["ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "FlatTextureName"]
 
 

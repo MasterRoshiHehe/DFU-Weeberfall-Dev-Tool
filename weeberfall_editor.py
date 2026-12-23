@@ -186,13 +186,19 @@ for _k, _t in (("LookOutfit", "Outfit"), ("LookExposure", "Exposure"), ("LookQua
                ("LookBareBreasts", "Bare breasts"), ("LookBare", "Bare")):
     FIELDS.append((_k, _t, "outfit", None, False))
 OUTFIT_FIELDS = ("LookOutfit", "LookExposure", "LookQuality", "LookGarment", "LookBareBreasts", "LookBare")
-# Activity (user 2026-12-23 07:27 local): what the NPC's sprite is doing; Interior Shuffle reads it for poses too. Sidecar key
-# "Activity" (regular sprite) / "ActivityCen" (the _Cen sprite, Censored view), one plain word. Follows the NPC like Role.
+# Activity (user 2026-12-23 07:27 local, answers 07:36): what the NPC's sprite is doing, MULTI-PICK, hand-set only (no scan).
+# Interior Shuffle reads it for poses (Dancing = Stand, Bend over = Sit). Sidecar key "Activity" (regular sprite) /
+# "ActivityCen" (the _Cen sprite, Censored view): list of plain words. Follows the NPC like Role. "SecondPerson" /
+# "SecondPersonCen": Male / Female when the sprite shows a second person (= the partner of Oral / Intercourse).
+# Lewd words are never kept on a record whose Age tag is Child.
 ACTIVITIES = (("Standing", "Standing"), ("Sitting", "Sitting"), ("Dancing", "Dancing"), ("BentOver", "Bend over"),
-              ("PleasuringSelf", "Pleasuring self"), ("OralMale", "Pleasuring other: oral, male"),
-              ("OralFemale", "Pleasuring other: oral, female"), ("IntercourseMale", "Intercourse, male"),
-              ("IntercourseFemale", "Intercourse, female"))
+              ("PleasuringSelf", "Pleasuring self"), ("PleasureOral", "Pleasure oral"), ("PleasureHands", "Pleasure hands"),
+              ("Intercourse", "Intercourse"))
+ACTIVITY_LEWD = ("PleasuringSelf", "PleasureOral", "PleasureHands", "Intercourse")
+ACTIVITY_OLD = {"OralMale": "PleasureOral", "OralFemale": "PleasureOral", "OralOther": "PleasureOral", "IntercourseMale": "Intercourse",
+                "IntercourseFemale": "Intercourse"}      # editor 0.7.45 single words
 FIELDS.append(("Activity", "Activity", "activity", ACTIVITIES, False))
+FIELDS.append(("SecondPerson", "Second person", "second", None, False))
 # Censored view only: per mood, may the censored version borrow the regular Lower portrait (no _Low_Cen art)?
 LOWER_MOODS = (("Neutral", "Neutral"), ("Happy", "Hap"), ("Angry", "Ang"))
 FIELDS.append(("CenLowerFrom", "Lower borrow", "lowerfrom", None, False))
@@ -221,7 +227,7 @@ def set_group_tag(r, group, value):
     if value: tags.append(value)
     if tags: N.set_field(r, "NpcTags", tags)
     else: r.pop("NpcTags", None)
-SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags", "LookCen", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen", "ActivityCen"}   # body masks: Body page only
+SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags", "LookCen", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen", "Activity", "ActivityCen", "SecondPerson", "SecondPersonCen"}   # body masks: Body page only
 NEW_RECORD = {"Replacement": "", "Category": "", "Description": "", "Regions": [-1], "FactionId": -1, "BuildingType": -1,
               "QualityMin": 1, "QualityMax": 20, "NameBank": 0, "Gender": 1, "TextureArchive": 182, "TextureRecord": 0,
               "ReplaceTextureArchive": 69000, "ReplaceTextureRecord": 0, "FlatTextureName": "-1", "UseExactDimensions": False,
@@ -2942,12 +2948,24 @@ class Editor:
                       "variants on; Entertainer only turns the bard parts off; Prisoner = held captive here (Conversation Mode reads it as NpcRole:Prisoner). - = the vanilla job, as today. With a file default, None = no Role even though the file has one. "
                       "Follows the NPC into its other records. Saved as \"" + self.K_LOOK + "\".")
             elif kind == "activity":
-                widget = ttk.Combobox(cell, textvariable=var, values=["-"] + [n for _, n in ACTIVITIES], state="readonly", height=10,
+                self.ac_var = {c: tk.BooleanVar() for c, _ in ACTIVITIES}
+                pk = btn(cell, "Pick", lambda: self.activity_menu(self.w["Activity"]["widget"])); pk.pack(side="right", padx=(3, 0))
+                widget = tk.Label(cell, textvariable=var, bg=BG, fg=FG, anchor="w", cursor="hand2", width=1)
+                widget.pack(side="left", fill="x", expand=True, ipady=2)
+                widget.bind("<Button-1>", lambda e: self.activity_menu(self.w["Activity"]["widget"]))
+                for w_ in (widget, pk):
+                    Tip(w_, lambda e: ("Censored version: " if self.cen_portrait.get() else "")
+                        + "what this NPC's sprite shows; tick every one that fits (click Pick for each). Partner of Pleasure "
+                          "oral / hands and Intercourse = Second person below. Lewd acts are never kept on a record tagged Age Child. "
+                          "Interior Shuffle reads it for poses (Dancing counts as standing, Bend over as sitting). "
+                          "Follows the NPC into its other records. Saved as \"" + self.K_ACTIVITY + "\".")
+            elif kind == "second":
+                widget = ttk.Combobox(cell, textvariable=var, values=["-", "Male", "Female"], state="readonly", height=4,
                                       width=8, style="Stone.TCombobox")
                 widget.pack(side="left", fill="x", expand=True)
                 Tip(widget, lambda e: ("Censored version: " if self.cen_portrait.get() else "")
-                    + "what this NPC is doing on its sprite. Interior Shuffle reads it for poses; Conversation Mode does not use it yet. "
-                      "- = not set. Follows the NPC into its other records. Saved as \"" + self.K_ACTIVITY + "\".")
+                    + "the sprite also shows a second person: Male or Female (the partner of Pleasure oral / hands and Intercourse). "
+                      "- = only this NPC. Follows the NPC into its other records. Saved as \"" + self.K_SECOND + "\".")
             elif kind == "outfit":
                 if not hasattr(self, "of_var"):
                     self.of_var = dict(outfit=tk.StringVar(), exp=tk.StringVar(), qual=tk.StringVar(), garm=tk.StringVar(),
@@ -3015,7 +3033,7 @@ class Editor:
             if key == "Height":
                 sb_ = btn(cell, "Copy", lambda: self.copy_size_menu(sb_)); sb_.pack(side="right", padx=(3, 0))
                 Tip(sb_, lambda e: self.twins_tip())
-            if kind not in ("lowerfrom", "outfit"): var.trace_add("write", lambda *a, k=key: self.on_change(k))
+            if kind not in ("lowerfrom", "outfit", "activity"): var.trace_add("write", lambda *a, k=key: self.on_change(k))
             self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional, cell=cell,
                                label=None if optional else lab_)
             Tip(widget, lambda e, k=key: "\n".join(getattr(self, "_field_msgs", {}).get(k, [])))
@@ -3513,7 +3531,11 @@ class Editor:
                     g = key.split(":", 1)[1]; t = group_tag(r, g); w["var"].set(tag_show(g, t) if t else TAG_NONE)
                 elif w["kind"] == "look": self.load_look(r, w)
                 elif w["kind"] == "activity":
-                    a_ = r.get(self.K_ACTIVITY); w["var"].set(dict(ACTIVITIES).get(a_, a_) if isinstance(a_, str) and a_ else "-")
+                    on_ = self.activity_of(r)
+                    for c_, v_ in self.ac_var.items(): v_.set(c_ in on_)
+                    w["var"].set(", ".join(dict(ACTIVITIES)[c_] for c_ in on_) or "-")
+                elif w["kind"] == "second":
+                    sp_ = r.get(self.K_SECOND); w["var"].set(sp_ if sp_ in ("Male", "Female") else "-")
                 elif w["kind"] == "outfit":
                     if key == "LookOutfit": self.load_outfit(r, w)
                 elif w["kind"] == "lowerfrom":
@@ -3537,6 +3559,34 @@ class Editor:
 
     @property
     def K_ACTIVITY(self): return "ActivityCen" if self.cen_portrait.get() else "Activity"
+
+    @property
+    def K_SECOND(self): return "SecondPersonCen" if self.cen_portrait.get() else "SecondPerson"
+
+    def activity_menu(self, w):
+        """Pick list under the Activity box (above it when there is no room before the taskbar); one tick per click."""
+        r = self.cur()
+        if r is None: return
+        child = group_tag(r, "Age") == "Child"
+        m = tk.Menu(self.cv, tearoff=0, bg=BG, fg=FG, activebackground=ACCENT, activeforeground="#ffffff", selectcolor=FG)
+        for c, t in ACTIVITIES:
+            if c == ACTIVITY_LEWD[0]: m.add_separator()
+            m.add_checkbutton(label=t, variable=self.ac_var[c], command=lambda: self.on_change("Activity"),
+                              state="disabled" if child and c in ACTIVITY_LEWD else "normal")
+        m.update_idletasks()
+        x, y = w.winfo_rootx(), w.winfo_rooty() + w.winfo_height(); mh = m.winfo_reqheight()
+        if y + mh > _work_area_bottom(w): y = max(0, w.winfo_rooty() - mh)
+        try: m.tk_popup(x, y)
+        finally: m.grab_release()
+
+    def activity_of(self, r):
+        """Activity words of r in the current view (list; an editor 0.7.45 single word is read as a list of one)."""
+        v = r.get(self.K_ACTIVITY); v = [v] if isinstance(v, str) else v if isinstance(v, list) else []
+        out = []
+        for a in v:
+            a = ACTIVITY_OLD.get(a, a)
+            if a in dict(ACTIVITIES) and a not in out: out.append(a)
+        return out
 
     def view_rows(self):
         """Lower borrow is a Censored-view setting: its row shows only there."""
@@ -3686,7 +3736,7 @@ class Editor:
             f = self.files[self.fi]
             fis = self.live_files(r)
             wk = (self.w.get(key) or {}).get("kind")
-            if wk in ("look", "outfit", "lowerfrom", "activity"):        # these follow the NPC: its twins' files go in the same undo step
+            if wk in ("look", "outfit", "lowerfrom", "activity", "second"):        # these follow the NPC: its twins' files go in the same undo step
                 fis = sorted(set(fis if isinstance(fis, list) else [fis]) | {i for i, _ in self.npc_twins(r)})
             self.snap(("field", self.fi, self.ri, key), fi=fis)
         if key == "__extra__":
@@ -3714,15 +3764,25 @@ class Editor:
                     if tw:
                         for i, x in tw: self.set_look(x, self.files[i], k, role, none); self.files[i].dirty = True
                         self.say(f"Role: {role or 'none'} also set on {len(tw)} other record(s) of this NPC (not saved yet).")
-            elif w["kind"] == "activity":
-                k = self.K_ACTIVITY; word = {n: c for c, n in ACTIVITIES}.get(w["var"].get())
-                for x in [r] + ([x for _, x in self.npc_twins(r)] if pm is None else []):
-                    if word: N.set_field(x, k, word)
-                    else: x.pop(k, None)
-                if pm is None:
-                    tw = self.npc_twins(r)
-                    for i, x in tw: self.files[i].dirty = True
-                    if tw: self.say(f"Activity: {w['var'].get()} also set on {len(tw)} other record(s) of this NPC (not saved yet).")
+            elif w["kind"] in ("activity", "second"):
+                if w["kind"] == "activity":
+                    k = self.K_ACTIVITY; words = [c for c, _ in ACTIVITIES if self.ac_var[c].get()]
+                    if group_tag(r, "Age") == "Child" and any(c in ACTIVITY_LEWD for c in words):
+                        words = [c for c in words if c not in ACTIVITY_LEWD]
+                        for c in ACTIVITY_LEWD: self.ac_var[c].set(False)
+                        self.say("Lewd acts are never kept on a record tagged Age Child.")
+                    val = words or None; what = "Activity"
+                    w["var"].set(", ".join(dict(ACTIVITIES)[c] for c in words) or "-")
+                else:
+                    k = self.K_SECOND; val = w["var"].get() if w["var"].get() in ("Male", "Female") else None; what = "Second person"
+                tw = self.npc_twins(r) if pm is None else []
+                for x in [r] + [x for _, x in tw]:
+                    if val and not (w["kind"] == "activity" and x is not r and group_tag(x, "Age") == "Child"
+                                    and any(c in ACTIVITY_LEWD for c in val)):
+                        N.set_field(x, k, list(val) if isinstance(val, list) else val)
+                    elif x is r or not val: x.pop(k, None)
+                for i, x in tw: self.files[i].dirty = True
+                if tw: self.say(f"{what} also set on {len(tw)} other record(s) of this NPC (not saved yet).")
             elif w["kind"] == "outfit":
                 w = self.w["LookOutfit"]; k = self.K_OUTFIT; vals = self.outfit_vals(w, r)
                 self.set_look_vals(r, k, vals); self.load_outfit(r, w)
@@ -6632,7 +6692,7 @@ class Editor:
 
     # ---------- Sync across replacements (in-window panel)
     SYNC_FIRST = ["NpcTag:Age", "NpcTag:Creature race", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags",
-                  "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen", "Activity", "ActivityCen"]
+                  "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen", "Activity", "ActivityCen", "SecondPerson", "SecondPersonCen"]
     SYNC_NEVER = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "NpcTags"}
 
     def sync_fields(self):
