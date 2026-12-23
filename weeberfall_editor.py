@@ -152,6 +152,14 @@ for _g, _vals, _tip in TAG_GROUPS:
     FIELDS.append(("NpcTag:" + _g, _g, "taggroup", _vals, False))
 # Weeberfall DE's Censored mode skips records with "CensoredHide": true (written only when ticked; NPC Flat Replacer ignores it)
 FIELDS.append(("CensoredHide", "Hide when censored", "flag", None, False))
+# Look (censor step 2, format research/npc-sidecar-format.md): {"Role": "Courtesan"} overrides the vanilla job (the bard
+# fix); the Censored view edits LookCen (same shape). Any Role turns the Bards guild lines/knowledge/"Bard" job answer off;
+# Courtesan also turns the Red Lantern variants on; Entertainer only turns the bard parts off. CM: NpcRole:<word>.
+LOOK_ROLES = ("Courtesan", "Entertainer")
+FIELDS.append(("Look", "Role", "look", LOOK_ROLES, False))
+# Censored view only: per mood, may the censored version borrow the regular Lower portrait (no _Low_Cen art)?
+LOWER_MOODS = (("Neutral", "Neutral"), ("Happy", "Hap"), ("Angry", "Ang"))
+FIELDS.append(("CenLowerFrom", "Lower borrow", "lowerfrom", None, False))
 # NpcTags: our own list of plain words on a record (NPC Flat Replacer ignores it); Conversation Mode reads each word as
 # the web condition NpcTag:<word>, case-insensitive. Khajiit forms for now: Ohmes; untagged Khajiit = cat-folk.
 KHAJIIT_FORMS = ("Ohmes",)
@@ -177,7 +185,7 @@ def set_group_tag(r, group, value):
     if value: tags.append(value)
     if tags: N.set_field(r, "NpcTags", tags)
     else: r.pop("NpcTags", None)
-SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags"}
+SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags", "LookCen"}
 NEW_RECORD = {"Replacement": "", "Category": "", "Description": "", "Regions": [-1], "FactionId": -1, "BuildingType": -1,
               "QualityMin": 1, "QualityMax": 20, "NameBank": 0, "Gender": 1, "TextureArchive": 182, "TextureRecord": 0,
               "ReplaceTextureArchive": 69000, "ReplaceTextureRecord": 0, "FlatTextureName": "-1", "UseExactDimensions": False,
@@ -923,6 +931,9 @@ class Editor:
         bm = btn(top, "Mods", self.others_dialog); bm.pack(side="left")
         Tip(bm, lambda e: "Other mods (folders, .zip or .dfmod) to read NPCFR records and graphics from, for making patches")
         btn(top, "Check", self.check_dialog, accent=True).pack(side="right")
+        self.mig_btn = btn(top, "Migrate", self.migrate_btn)
+        Tip(self.mig_btn, lambda e: "Move the Conversation Mode / Dynamic Portraits / censor keys (portrait focus, tags, mouth, NPC tags, "
+                                    "Look...) out of your NPCFR files into FlatReplacements-CM next to them. Shown until it is done once")
         self.build_filter(f)
         self.lists = L = tk.Frame(f, bg=PANEL); L.pack(fill="both", expand=True)
         self.build_patch_mode(f)
@@ -1949,6 +1960,25 @@ class Editor:
                 if kind == "flag":
                     Tip(widget, lambda e: "Weeberfall DE, Censored on: this record is skipped, so NPC Flat Replacer uses another "
                                           "Weeberfall record or the vanilla-archive files for this NPC. Saved as \"CensoredHide\": true.")
+            elif kind == "look":
+                widget = ttk.Combobox(cell, textvariable=var, values=["-"] + list(choices), state="readonly", height=6, width=8,
+                                      style="Stone.TCombobox")
+                widget.pack(side="left", fill="x", expand=True)
+                lb_ = btn(cell, "For file", self.look_for_file); lb_.pack(side="right", padx=(3, 0))
+                Tip(lb_, lambda e: "Make this record's Role the default of the whole file (every record without its own Role "
+                                   "uses it). Saved in the file's FlatReplacements-CM sidecar (\"Default\").")
+                Tip(widget, lambda e: ("Censored version: " if self.cen_portrait.get() else "")
+                    + "the role this NPC plays in Conversation Mode instead of its vanilla job (the bard fix). Any Role turns "
+                      "the Bards guild lines, knowledge and \"Bard\" job answer off; Courtesan also turns the Red Lantern "
+                      "variants on; Entertainer only turns the bard parts off. - = the vanilla job, as today. With a file default, None = no Role even though the file has one. "
+                      "Follows the NPC into its other records. Saved as \"" + self.K_LOOK + "\".")
+            elif kind == "lowerfrom":
+                var = {m: tk.BooleanVar() for m, _ in LOWER_MOODS}; widget = cell
+                for m, _ in LOWER_MOODS:
+                    OCheck(cell, m, var[m], command=lambda: self.on_change("CenLowerFrom")).pack(side="left", padx=(0, 8))
+                Tip(cell, lambda e: "Censored version without its own _Low_Cen portrait: in these moods it may show the regular "
+                                    "Lower portrait. Nothing ticked = no Lower (as in Censored mode). Follows the NPC into its "
+                                    "other records. Saved as \"CenLowerFrom\".")
             elif kind == "regions":
                 widget = tk.Label(cell, textvariable=var, bg=BG, fg=FG, anchor="w"); widget.pack(side="left", fill="x", expand=True, ipady=2)
                 btn(cell, "…", self.regions_dialog).pack(side="right", padx=(3, 0))
@@ -1979,7 +2009,7 @@ class Editor:
             if key == "Height":
                 sb_ = btn(cell, "Copy", lambda: self.copy_size_menu(sb_)); sb_.pack(side="right", padx=(3, 0))
                 Tip(sb_, lambda e: self.twins_tip())
-            var.trace_add("write", lambda *a, k=key: self.on_change(k))
+            if kind != "lowerfrom": var.trace_add("write", lambda *a, k=key: self.on_change(k))
             self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional, cell=cell,
                                label=None if optional else lab_)
             Tip(widget, lambda e, k=key: "\n".join(getattr(self, "_field_msgs", {}).get(k, [])))
@@ -2227,6 +2257,33 @@ class Editor:
                                 + ("" if self.a2.ok else " No arena2 set (only needed for vanilla originals).")
                                 if self.files else "Set the NPCFR folder under Folders…")
         if self.files: self.flb.selection_set(0); self.pick_file()
+        self.show_migrate()
+
+    def show_migrate(self):
+        try:
+            if N.needs_migrate(self.npcfr_folder()): self.mig_btn.pack(side="right", padx=(0, 4))
+            else: self.mig_btn.pack_forget()
+        except Exception: pass
+
+    def migrate_btn(self):
+        """One click: every CM key of your NPCFR files goes into FlatReplacements-CM/<same name> (npcfr.migrate_folder
+        checks it three times and changes nothing if anything is off)."""
+        npc = self.npcfr_folder()
+        if not npc: return messagebox.showinfo("Migrate", "Set the NPCFR folder under Folders first.")
+        if any(f.dirty for f in self.files):
+            return messagebox.showinfo("Migrate", "Save or reload your changed files first, so the move starts from what is on disk.")
+        if not messagebox.askyesno("Migrate", f"Move the Conversation Mode, Dynamic Portraits and censor keys out of the files in\n{npc}\n"
+                                   f"into\n{npc.parent / N.SIDE_FOLDER}\n\nThe NPC Flat Replacer keys stay exactly as they are. "
+                                   "Everything is checked before and after writing; if any check fails nothing is changed. "
+                                   "The old files go to the Recycle Bin.\n\nThe game needs Conversation Mode 0.99.12, Dynamic "
+                                   "Portraits 1.12.1 and WeeberfallCensor 1.1.1 or newer to read the new folder.\n\nMove them now?"):
+            return
+        with self.busy("Moving the CM keys…"):
+            try: ok, lines = N.migrate_folder(npc, D.trash_many)
+            except Exception as ex: ok, lines = False, [f"Migrate stopped before writing anything: {ex}"]
+            self._reload()
+        (messagebox.showinfo if ok else messagebox.showerror)("Migrate", "\n".join(lines))
+        self.say(lines[0])
 
     def fill_files(self):
         ytop = self.flb.yview()[0]
@@ -2440,6 +2497,10 @@ class Editor:
                 elif w["kind"] == "regions": w["var"].set(self.regions_text(v))
                 elif w["kind"] == "taggroup":
                     g = key.split(":", 1)[1]; t = group_tag(r, g); w["var"].set(tag_show(g, t) if t else TAG_NONE)
+                elif w["kind"] == "look": self.load_look(r, w)
+                elif w["kind"] == "lowerfrom":
+                    lf = r.get("CenLowerFrom") if isinstance(r.get("CenLowerFrom"), dict) else {}
+                    for m, short in LOWER_MOODS: w["var"][m].set(bool(lf.get(m, lf.get(short))))
                 elif w["kind"] == "combo_int": w["var"].set("" if v is None else D.label(FIELDS_BY[key][3] or [], v) if key != "FactionId" else D.label([(-1, "Any")] + D.FACTIONS, v))
                 else: w["var"].set("" if v is None else str(v))
                 if type(w["widget"]) is tk.Entry: w["widget"].config(bg=BG)
@@ -2447,8 +2508,69 @@ class Editor:
             self.extra.delete("1.0", "end"); self.extra.insert("1.0", json.dumps(extra, ensure_ascii=False) if extra else "")
         finally:
             self._loading = False
-        self.tag_rows(r)
+        self.tag_rows(r); self.view_rows()
         self.show_msgs(); self.refresh_preview(); self.pod_btn_text()
+
+    @property
+    def K_LOOK(self): return "LookCen" if self.cen_portrait.get() else "Look"
+
+    def view_rows(self):
+        """Lower borrow is a Censored-view setting: its row shows only there."""
+        w = self.w.get("CenLowerFrom")
+        if not w: return
+        for wid in (w["label"], w["cell"]):
+            if wid is None: continue
+            if self.cen_portrait.get(): wid.grid()
+            else: wid.grid_remove()
+
+    def rec_file(self):
+        """The editable file the shown record belongs to (None in Patch mod mode)."""
+        if getattr(self, "pm", None) is not None or self.fi is None: return None
+        f = self.files[self.fi]
+        return f if getattr(f, "source", None) in (None, "Patch") else None
+
+    def look_default_role(self, f, k):
+        d = (f.side or {}).get("Default") if f is not None and isinstance(f.side, dict) else None
+        v = d.get(k) if isinstance(d, dict) else None
+        return v.get("Role") if isinstance(v, dict) else None
+
+    def load_look(self, r, w):
+        k = self.K_LOOK; f = self.rec_file(); v = r.get(k)
+        role = v.get("Role") if isinstance(v, dict) else None
+        dr = self.look_default_role(f, k)
+        if dr:
+            first = f"File default ({dr})"
+            w["widget"].config(values=[first, "None"] + list(LOOK_ROLES))
+            nulls = f.side_nulls.get(N.SC.identity(r), ()) if f is not None else ()
+            w["var"].set(role if role else "None" if (k in nulls or isinstance(v, dict)) else first)
+        else:
+            w["widget"].config(values=["-"] + list(LOOK_ROLES)); w["var"].set(role or "-")
+
+    def set_look(self, x, f, k, role, explicit_none):
+        """Role on one record (other Look keys are kept); explicit_none = no Role even though the file has a default."""
+        look = dict(x.get(k)) if isinstance(x.get(k), dict) else {}
+        if role: look["Role"] = role
+        else: look.pop("Role", None)
+        if look: N.set_field(x, k, look)
+        else: x.pop(k, None)
+        if f is not None:
+            ident = N.SC.identity(x); nl = f.side_nulls.setdefault(ident, set())
+            if explicit_none and not look: nl.add(k)
+            else: nl.discard(k)
+            if not nl: f.side_nulls.pop(ident, None)
+
+    def look_for_file(self):
+        r = self.cur(); f = self.rec_file()
+        if r is None or f is None: return self.say("Pick a record of one of your files first.")
+        if not f.side_mode():
+            return self.say("File defaults live in the FlatReplacements-CM sidecar: click Migrate (top left) first.")
+        k = self.K_LOOK; v = r.get(k); role = v.get("Role") if isinstance(v, dict) else None
+        d = f.side_default
+        if role: d[k] = {"Role": role}
+        else: d.pop(k, None)
+        f.dirty = True; self.fill_files(); self.load_fields(r)
+        self.say(f"{f.name}: file default Role {'= ' + role if role else 'removed'}"
+                 f"{' (censored version)' if k == 'LookCen' else ''}. Records without their own Role use it (not saved yet).")
 
     def tag_rows(self, r):
         """Show a tag group's picker only where it applies (TAG_GROUP_SHOW), e.g. Khajiit form only for the Khajiit name bank."""
@@ -2495,6 +2617,30 @@ class Editor:
                 g = key.split(":", 1)[1]; v = tag_word(w["var"].get()); v = None if v in ("", TAG_NONE) else v
                 set_group_tag(r, g, v)
                 if g in TAG_FOLLOWS_NPC and pm is None: self.tag_to_twins(r, g, v)
+            elif w["kind"] == "look":
+                k = self.K_LOOK; ch = w["var"].get(); role = ch if ch in LOOK_ROLES else None; none = ch == "None"
+                f0 = self.rec_file(); self.set_look(r, f0, k, role, none)
+                if pm is None:
+                    tw = [(i, x) for i, x in self.npc_twins(r) if x.get(k) != r.get(k)]
+                    if tw:
+                        others = sorted({i for i, _ in tw} - {self.fi})
+                        if others: self.snap(fi=others)
+                        for i, x in tw: self.set_look(x, self.files[i], k, role, none); self.files[i].dirty = True
+                        self.say(f"Role: {role or 'none'} also set on {len(tw)} other record(s) of this NPC (not saved yet).")
+            elif w["kind"] == "lowerfrom":
+                vals = {m: bool(w["var"][m].get()) for m, _ in LOWER_MOODS}
+                if any(vals.values()): N.set_field(r, key, vals)
+                else: r.pop(key, None)
+                if pm is None:
+                    tw = [(i, x) for i, x in self.npc_twins(r) if x.get(key) != r.get(key)]
+                    if tw:
+                        others = sorted({i for i, _ in tw} - {self.fi})
+                        if others: self.snap(fi=others)
+                        for i, x in tw:
+                            if key in r: N.set_field(x, key, dict(r[key]))
+                            else: x.pop(key, None)
+                            self.files[i].dirty = True
+                        self.say(f"Lower borrow also set on {len(tw)} other record(s) of this NPC (not saved yet).")
             elif w["kind"] == "flag":
                 if w["var"].get(): N.set_field(r, key, True)
                 else: r.pop(key, None)
@@ -2842,6 +2988,10 @@ class Editor:
             self.save_cfg_soon(); self.rewrap_index(); self.paint_cen_btn(); self.refresh_preview()
         self._lt_vis = None
         try: self.lt_show(); self.pf_view_show()
+        except Exception: pass
+        try:
+            if self.cur() is not None: self.load_fields(self.cur())
+            else: self.view_rows()
         except Exception: pass
         self.say("Portraits: Censored. You see and edit the _Cen portraits (drops are saved as _Cen, spots/mouth/tags go to the "
                  "censored settings); Up/Down without a _Low_Cen portrait stays Upper, like in game. Click the button again for Regular."
@@ -4302,7 +4452,7 @@ class Editor:
             k = str(f.path)
             if f.dirty: self._gl_watch.add(k)
             if k not in self._gl_watch and k not in force: continue
-            try: text = f.to_text()
+            try: text = f.live_text()
             except Exception as ex:
                 self.gl_log(f"{f.name}: could not write it ({ex})", True); continue
             h = hash(text)
@@ -5270,7 +5420,7 @@ class Editor:
 
     # ---------- Live sync: edits follow the replacement NPC into its other records
     LIVE_SKIP = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "Regions",
-                 "FactionId", "BuildingType", "QualityMin", "QualityMax", "LocationTypes", "SocialGroup", "Priority"}
+                 "FactionId", "BuildingType", "QualityMin", "QualityMax", "LocationTypes", "SocialGroup", "Priority", "Look", "CenLowerFrom"}
 
     def live_files(self, r):
         """File indexes one edit of r touches: its own file, plus with Live sync the files of its twins."""
@@ -5539,7 +5689,7 @@ class Editor:
                                            initialfile=f"Weeberfall-{time.strftime('%Y%m%d')}.zip")
         if not out: return
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in files: z.writestr(f"StreamingAssets/FlatReplacements/{f.name}", f.to_text().encode("utf-8"))
+            for f in files: z.writestr(f"StreamingAssets/FlatReplacements/{f.name}", f.live_text().encode("utf-8"))
             if dfmod: z.write(dfmod, f"StreamingAssets/Mods/{Path(dfmod).name}")
             for q in sounds: z.write(q, f"StreamingAssets/Sound/PortraitSounds/{q.name}")
             for q in ssf: z.write(q, f"StreamingAssets/Sound/SpriteSounds/{q.name}")

@@ -1,6 +1,226 @@
 # npcfr.py - load / validate / save Weeberfall NPC Flat Replacer JSON files (one JSON array per category file).
-import json, re
+import copy, json, re
 from pathlib import Path
+import npc_sidecar as SC          # the sidecar format's reference code (Builder 2, md5 7103aeb5): keys, identity, reader merge, verify
+
+# ---- sidecar files (censor step 2, format research/npc-sidecar-format.md): CM/DP/censor keys live in
+# <NPCFR folder>/../FlatReplacements-CM/<same file name>; the editor shows them merged into the records like before.
+CM_KEYS = list(SC.KEYS)
+SIDE_FOLDER = "FlatReplacements-CM"
+_MISSING = object()
+
+
+def side_path(npcfr_path):
+    p = Path(npcfr_path)
+    return p.parent.parent / SIDE_FOLDER / p.name
+
+
+def side_dump(side):
+    """Sidecar text, written like the reference tool (2-space JSON, CRLF)."""
+    return json.dumps(side, indent=2, ensure_ascii=False).replace("\n", "\r\n") + "\r\n"
+
+
+def ident_entry(r):
+    e = {"ReplaceTextureArchive": r.get("ReplaceTextureArchive", -1), "ReplaceTextureRecord": r.get("ReplaceTextureRecord", -1),
+         "FlatPortrait": r.get("FlatPortrait", -1)}
+    n = r.get("FlatTextureName")
+    if isinstance(n, str) and n.strip() not in ("", "-1"): e["FlatTextureName"] = n
+    return e
+
+
+def reader_view(r, default, nulls=()):
+    """CM keys of an in-memory record as the game's readers will see them (its own keys, else the file Default)."""
+    out = {}
+    for k in CM_KEYS:
+        if k in r: out[k] = r[k]
+        elif k in (default or {}) and default[k] is not None and k not in nulls: out[k] = default[k]
+    return out
+
+
+def split_records(records, old_side, nulls, strict=False):
+    """In-memory records -> (NPCFR records without the CM keys, sidecar dict, notes, errors).
+    One sidecar record per replacer identity. A key the records of one identity don't share (different values, or some
+    have it and some not) cannot go in the sidecar: strict (Migrate) refuses, otherwise it stays in those NPCFR records
+    (readers fall back to it, so nothing changes in game). Sidecar data for identities not in this file is kept."""
+    old_side = old_side if isinstance(old_side, dict) else {}
+    default = old_side.get("Default") if isinstance(old_side.get("Default"), dict) else {}
+    old_by = {SC.identity(x): x for x in old_side.get("Records") or [] if isinstance(x, dict)}
+    groups, order = {}, []
+    for r in records:
+        i = SC.identity(r)
+        if i not in groups: groups[i] = []; order.append(i)
+        groups[i].append(r)
+    keep, side_recs, notes, errors = {}, [], [], []
+    for i in order:
+        grp = groups[i]; e = ident_entry(grp[0]); base = len(e)
+        old = old_by.get(i)
+        if old:
+            for k, v in old.items():
+                if k not in CM_KEYS and k not in SC.IDENT: e[k] = v
+            base = len(e)
+        for k in CM_KEYS:
+            vals = [r.get(k, _MISSING) for r in grp]
+            if all(v is _MISSING for v in vals):
+                if k in nulls.get(i, ()): e[k] = None
+                continue
+            if all(v is not _MISSING for v in vals) and all(v == vals[0] for v in vals):
+                e[k] = copy.deepcopy(vals[0]); continue
+            msg = f"replacer {i}: {len(grp)} records differ in {k}"
+            if strict: errors.append(msg); continue
+            notes.append(msg + " (kept in the NPC Flat Replacer records)")
+            for r in grp:
+                if k in r: keep.setdefault(id(r), set()).add(k)
+        if any(k in e for k in CM_KEYS) or (old is not None and len(e) > len(ident_entry(grp[0]))): side_recs.append(e)
+    side_recs += [copy.deepcopy(x) for i, x in old_by.items() if i not in groups]
+    side = {k: v for k, v in old_side.items() if k not in ("Version", "Default", "Records")}
+    side = {"Version": old_side.get("Version", 1), "Default": copy.deepcopy(default), "Records": side_recs, **side}
+    npcfr = [{k: copy.deepcopy(v) for k, v in r.items() if k not in CM_KEYS or k in keep.get(id(r), ())} for r in records]
+    return npcfr, side, notes, errors
+
+
+def _views_equal(before_n, before_s, after_n, after_s):
+    """Problems between two (NPCFR list, sidecar) pairs read from files: every record must keep its NPCFR keys (same
+    order, same values) and give every reader the same CM keys."""
+    out = []
+    if not isinstance(before_n, list) or not isinstance(after_n, list):
+        return [] if before_n == after_n else ["not an NPCFR list"]
+    if len(before_n) != len(after_n): return [f"{len(before_n)} records before, {len(after_n)} after"]
+    for n, (a, b) in enumerate(zip(before_n, after_n), 1):
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            if a != b: out.append(f"record {n} changed")
+            continue
+        ka = [k for k in a if k not in CM_KEYS]; kb = [k for k in b if k not in CM_KEYS]
+        if ka != kb or any(a[k] != b[k] for k in ka): out.append(f"record {n}: NPC Flat Replacer keys changed")
+        va, vb = SC.merged(a, before_s), SC.merged(b, after_s)
+        if va != vb: out.append(f"record {n} ({SC.identity(a)}): {sorted(k for k in set(va) | set(vb) if va.get(k) != vb.get(k))} changed")
+    return out
+
+
+def needs_migrate(npcfr_dir):
+    """True while the folder has no FlatReplacements-CM folder yet and some record still carries a CM key (the Migrate
+    button shows only then; after the move every save keeps the keys in the sidecars)."""
+    d = Path(npcfr_dir) if npcfr_dir else None
+    if not d or not d.is_dir() or (d.parent / SIDE_FOLDER).is_dir(): return False
+    for name in SC.json_files(str(d)):
+        try: data = json.loads((d / name).read_bytes().decode("utf-8-sig"))
+        except Exception: continue
+        if isinstance(data, list) and any(isinstance(r, dict) and any(k in r for k in CM_KEYS) for r in data): return True
+    return False
+
+
+def migrate_folder(npcfr_dir, trash_many=None):
+    """One-click migration of every NPCFR json in npcfr_dir: the CM keys move into FlatReplacements-CM/<same name>.
+    Rules (format doc section 7): everything is built in memory first; it refuses (writes nothing) when one replacer's
+    records carry different CM data or a file is not valid JSON; it checks the result twice before writing (own check
+    + the reference verify) and once more on disk afterwards, and puts the old files back if that fails. Replaced files
+    go to the Recycle Bin (trash_many); a temporary copy in the system temp folder only serves the automatic restore.
+    -> (ok, lines)."""
+    import io, os, shutil, tempfile, contextlib
+    d = Path(npcfr_dir); sd = d.parent / SIDE_FOLDER
+    if not d.is_dir(): return False, [f"No NPC Flat Replacer folder: {d}"]
+    names = SC.json_files(str(d))
+    prior = sorted(x for x in (SC.json_files(str(sd)) if sd.is_dir() else []))
+    plan, errors, notes = [], [], []
+    for name in names:
+        try: f = NpcFile(d / name)
+        except Exception as e: errors.append(f"{name}: could not be read ({e})"); continue
+        if f.error: errors.append(f"{name}: not valid JSON ({f.error}); open and save it in the editor first"); continue
+        if f.side_error: errors.append(f"sidecar {f.side_error}"); continue
+        raw = (d / name).read_bytes()
+        try: data = json.loads(raw.decode("utf-8-sig"))
+        except Exception as e:
+            errors.append(f"{name}: the editor had to fix it while reading ({e}); open it, save it, then Migrate"); continue
+        if not isinstance(data, list): errors.append(f"{name}: not an NPC Flat Replacer list"); continue
+        if len(f.records) != len(data):
+            errors.append(f"{name}: has entries that are not records; fix it first"); continue
+        npcfr, side, nt, err = split_records(f.records, f.side, f.side_nulls, strict=True)
+        errors += [f"{name}: {e}" for e in err]; notes += [f"{name}: {x}" for x in nt]
+        ntext = f.to_text(npcfr)
+        sp = sd / name
+        stext = side_dump(side) if (side["Records"] or side["Default"] or sp.exists()) else None
+        plan.append(dict(name=name, raw=raw, data=data, side_raw=f.side_raw, side_old=f.side, ntext=ntext, stext=stext))
+    if errors: return False, ["Nothing was changed. Fix these first:"] + errors[:40]
+    # check 1: from the texts to write, against the files as they are
+    bad = []
+    for p in plan:
+        try:
+            an = json.loads(p["ntext"]); as_ = json.loads(p["stext"]) if p["stext"] else None
+        except Exception as e: bad.append(f"{p['name']}: would not be valid JSON ({e})"); continue
+        bad += [f"{p['name']}: {x}" for x in _views_equal(p["data"], p["side_old"], an, as_)]
+    if bad: return False, ["Nothing was changed: the check before writing failed:"] + bad[:40]
+    tmp = Path(tempfile.mkdtemp(prefix="npc-sidecar-"))
+    try:
+        o, n, s = tmp / "orig", tmp / "new", tmp / "side"; o.mkdir(); n.mkdir(); s.mkdir(); (tmp / "oldside").mkdir()
+        for p in plan:
+            (o / p["name"]).write_bytes(p["raw"]); (n / p["name"]).write_bytes(p["ntext"].encode("utf-8"))
+            if p["stext"]: (s / p["name"]).write_bytes(p["stext"].encode("utf-8"))
+            if p["side_raw"] is not None: (tmp / "oldside" / p["name"]).write_bytes(p["side_raw"])
+        # check 2: the reference verifier (when there were no sidecars before: it compares with the NPCFR keys alone)
+        ref = "skipped (sidecars existed before; check 1 covers them)"
+        if not prior:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf): rc = SC.verify(str(o), str(n), str(s))
+            if rc != 0: return False, ["Nothing was changed: the reference verify failed:"] + buf.getvalue().splitlines()[-30:]
+            ref = buf.getvalue().strip().splitlines()[-1]
+        changed = [p for p in plan if p["ntext"].encode("utf-8") != p["raw"]]
+        side_changed = [p for p in plan if p["stext"] is not None and p["stext"].encode("utf-8") != (p["side_raw"] or b"")]
+        if not changed and not side_changed: return True, ["Nothing to move: no CM keys left in the NPC Flat Replacer files."]
+        # write: old files to the Recycle Bin, then the new ones
+        olds = [d / p["name"] for p in changed] + [sd / p["name"] for p in side_changed if p["side_raw"] is not None]
+        try:
+            if trash_many is not None: trash_many(olds)
+        except Exception as e:
+            for p in changed:
+                if not (d / p["name"]).exists(): (d / p["name"]).write_bytes(p["raw"])
+            for p in side_changed:
+                if p["side_raw"] is not None and not (sd / p["name"]).exists(): (sd / p["name"]).write_bytes(p["side_raw"])
+            return False, [f"Nothing was changed: could not move the old files to the Recycle Bin ({e})."]
+        sd.mkdir(parents=True, exist_ok=True)
+        try:
+            for p in side_changed: (sd / p["name"]).write_bytes(p["stext"].encode("utf-8"))
+            for p in changed: (d / p["name"]).write_bytes(p["ntext"].encode("utf-8"))
+            # check 3: on disk
+            bad = []
+            for p in plan:
+                an = json.loads((d / p["name"]).read_bytes().decode("utf-8-sig"))
+                as_ = json.loads((sd / p["name"]).read_bytes().decode("utf-8-sig")) if (sd / p["name"]).exists() else None
+                bad += [f"{p['name']}: {x}" for x in _views_equal(p["data"], p["side_old"], an, as_)]
+            if not prior:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf): rc = SC.verify(str(o), str(d), str(sd))
+                if rc != 0: bad += buf.getvalue().splitlines()[-20:]
+            if bad: raise IOError("; ".join(bad[:10]))
+        except Exception as e:
+            for p in changed: (d / p["name"]).write_bytes(p["raw"])
+            for p in side_changed:
+                q = sd / p["name"]
+                if p["side_raw"] is not None: q.write_bytes(p["side_raw"])
+                elif q.exists(): q.unlink()
+            if not prior and sd.is_dir() and not any(sd.iterdir()): sd.rmdir()
+            return False, [f"The check on disk failed, so the old files were put back ({e}). The Recycle Bin also has them."]
+        nrec = sum(len(p["data"]) for p in plan)
+        return True, [f"Moved the CM keys of {len(changed)} file(s) into {len(side_changed)} sidecar file(s) in {sd}.",
+                      f"Checked {len(plan)} file(s) / {nrec} record(s) three times: every reader sees exactly what it saw before.",
+                      f"Reference verify: {ref}", "The old files are in the Recycle Bin."] + notes[:10]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_split(records, npcfr, side, nulls):
+    """Problems if the split files would not give every reader exactly the in-memory records."""
+    out = []
+    if len(records) != len(npcfr): return [f"{len(records)} records in the editor, {len(npcfr)} to write"]
+    default = side.get("Default") or {}
+    for n, (r, w) in enumerate(zip(records, npcfr), 1):
+        if [k for k in r if k not in CM_KEYS] != [k for k in w if k not in CM_KEYS] or \
+                any(r[k] != w[k] for k in r if k not in CM_KEYS):
+            out.append(f"record {n}: NPC Flat Replacer keys would change")
+        want = reader_view(r, default, nulls.get(SC.identity(r), ()))
+        got = SC.merged(w, side)
+        if want != got:
+            out.append(f"record {n} ({SC.identity(r)}): {sorted(k for k in set(want) | set(got) if want.get(k) != got.get(k))} would change")
+    return out
+
 
 FIELD_ORDER = ["Replacement", "Category", "Description", "Original", "Regions", "Locations", "Location", "FactionId",
                "BuildingType", "LocationTypes", "QualityMin", "QualityMax", "NameBank", "Gender", "SocialGroup",
@@ -37,6 +257,7 @@ class NpcFile:
     def __init__(self, path):
         self.path = Path(path); self.records = []; self.error = None; self.fixes = []; self.dirty = False
         self.crlf = False; self.obj_indent, self.key_indent = "", "\t"; self.archive = file_archive(path)
+        self.side = None; self.side_raw = None; self.side_error = None; self.side_nulls = {}
         self.load()
 
     @property
@@ -55,14 +276,63 @@ class NpcFile:
             except Exception: data = []
         self.records = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
         self.orig = _record_spans(text)     # [(record, its text as written)] for unchanged records
+        self.load_side()
+
+    @property
+    def side_file(self): return side_path(self.path)
+
+    def side_mode(self):
+        """Saving puts the CM keys in the sidecar once the sidecar folder exists (made by Migrate)."""
+        return self.side is not None or self.side_file.parent.is_dir()
+
+    def load_side(self):
+        """Read the sidecar and merge it into the records the way the game's readers do (sidecar key, else the NPCFR
+        record's own key; null removes it). The file Default is kept apart (self.side["Default"])."""
+        self.side = None; self.side_raw = None; self.side_error = None; self.side_nulls = {}
+        sp = self.side_file
+        if not sp.is_file(): return
+        try:
+            self.side_raw = sp.read_bytes(); side = json.loads(self.side_raw.decode("utf-8-sig"))
+        except Exception as e:
+            self.side_error = f"{sp.name}: {e}"; return
+        if not isinstance(side, dict): self.side_error = f"{sp.name}: not a JSON object"; return
+        self.side = side
+        by = {SC.identity(x): x for x in side.get("Records") or [] if isinstance(x, dict)}
+        for r in self.records:
+            s = by.get(SC.identity(r))
+            if s is None: continue
+            for k in CM_KEYS:
+                if k not in s: continue
+                if s[k] is None:
+                    r.pop(k, None); self.side_nulls.setdefault(SC.identity(r), set()).add(k)
+                else: r[k] = copy.deepcopy(s[k])
+
+    @property
+    def side_default(self):
+        if self.side is None: self.side = {"Version": 1, "Default": {}, "Records": []}
+        if not isinstance(self.side.get("Default"), dict): self.side["Default"] = {}
+        return self.side["Default"]
 
 
-    def to_text(self):
+    def live_text(self):
+        """The records as one self-contained NPCFR text, the file Default of the sidecar filled in where the game's
+        readers would use it (for the game link's live reload and the export zip, which have no sidecar beside them)."""
+        d = (self.side or {}).get("Default") if isinstance(self.side, dict) else None
+        if not isinstance(d, dict) or not d: return self.to_text()
+        recs = []
+        for r in self.records:
+            nl = (self.side_nulls or {}).get(SC.identity(r), ())
+            add = {k: copy.deepcopy(v) for k, v in d.items() if k in CM_KEYS and k not in r and v is not None and k not in nl}
+            recs.append(dict(r, **add) if add else r)
+        return self.to_text(recs)
+
+    def to_text(self, records=None):
         """Records that did not change keep their text exactly as written in the file; changed/new records are written
-        with the file's indentation, nested values (PortraitFocus, PortraitTags...) spread over indented lines."""
+        with the file's indentation, nested values (PortraitFocus, PortraitTags...) spread over indented lines.
+        Without records: the records as the editor holds them (CM keys merged in, as the game's readers see them)."""
         parts = []; hits = []; unit = self.key_indent[len(self.obj_indent):] if self.key_indent.startswith(self.obj_indent) else "\t"
         unit = unit or "\t"; used = set()
-        for r in self.records:
+        for r in (self.records if records is None else records):
             hit = next((i for i, (o, _, _) in enumerate(getattr(self, "orig", [])) if i not in used and o is not None and o == r), None)
             if hit is not None and _flat_meta(self.orig[hit][1]): hit = None   # old one-line PortraitFocus/Tags: tidy it
             hits.append(hit)
@@ -84,9 +354,41 @@ class NpcFile:
     def save(self):
         problems = [p for p in validate_record_list(self.records, self.archive) if p[0] == "error"]
         if problems: return problems
+        if self.side_mode(): return self.save_split()
         text = self.to_text(); json.loads(text)          # strict round-trip check
         tmp = self.path.with_suffix(".tmp"); tmp.write_bytes(text.encode("utf-8")); tmp.replace(self.path)
         self.error = None; self.fixes = []; self.dirty = False; self.orig = _record_spans(text)
+        return []
+
+    def save_split(self):
+        """NPCFR file without the CM keys + its sidecar with them; both checked against the editor's records before
+        and after writing (the old files come back if the check on disk fails)."""
+        if self.side_error: return [("error", f"sidecar {self.side_error}: fix or remove it first; nothing was saved")]
+        npcfr, side, notes, _ = split_records(self.records, self.side, self.side_nulls)
+        bad = check_split(self.records, npcfr, side, self.side_nulls)
+        if bad: return [("error", "sidecar check: " + b) for b in bad[:8]]
+        text = self.to_text(npcfr); json.loads(text)
+        sp = self.side_file
+        side_text = side_dump(side) if (side["Records"] or side["Default"] or sp.exists()) else None
+        old_n = self.path.read_bytes() if self.path.exists() else None
+        old_s = sp.read_bytes() if sp.exists() else None
+        try:
+            if side_text is not None:
+                sp.parent.mkdir(parents=True, exist_ok=True)
+                t2 = sp.with_suffix(".tmp"); t2.write_bytes(side_text.encode("utf-8")); t2.replace(sp)
+            tmp = self.path.with_suffix(".tmp"); tmp.write_bytes(text.encode("utf-8")); tmp.replace(self.path)
+            n2 = json.loads(self.path.read_bytes().decode("utf-8-sig"))
+            s2 = json.loads(sp.read_bytes().decode("utf-8-sig")) if sp.exists() else None
+            bad = check_split(self.records, n2, s2 or {"Default": {}, "Records": []}, self.side_nulls) if isinstance(n2, list) else ["NPCFR file unreadable"]
+            if bad: raise IOError("; ".join(bad[:4]))
+        except Exception as e:
+            if old_n is not None: self.path.write_bytes(old_n)
+            if old_s is not None: sp.write_bytes(old_s)
+            elif sp.exists() and side_text is not None: sp.unlink()
+            return [("error", f"saving with the sidecar failed, old files put back: {e}")]
+        self.side = side; self.side_raw = side_text.encode("utf-8") if side_text else None
+        self.error = None; self.fixes = []; self.dirty = False; self.orig = _record_spans(text)
+        self.notes = notes
         return []
 
 

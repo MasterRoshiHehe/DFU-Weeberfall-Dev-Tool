@@ -29,7 +29,7 @@ import weeberfall_editor
 import shuffle_editor
 
 APP = "DFMod Packer + Weeberfall Editor"
-VERSION = "0.7.30"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
+VERSION = "0.7.31"     # bump with every GitHub release (tag v<VERSION>); the update check compares against the latest release
 REPO = "MasterRoshiHehe/DFU-Weeberfall-Dev-Tool"
 DEFAULT_MODS = r"D:\Modding\DFU\mods\DFU Source Codes\daggerfall-unity-1.1.1-cve-2025\Assets\Game\Mods"
 CFG = Path(os.environ.get("APPDATA", Path.home())) / "DfmodPacker" / "settings.json"
@@ -636,6 +636,10 @@ class App(tk.Tk):
                 src = Path(src); src = sub(src, "FlatReplacements") or src
                 try: msgs.append(f"{copy(sorted(src.glob('*.json')), dst)} changed JSON(s) copied to {dst}.")
                 except Exception as ex: msgs.append(f"Could not copy the JSONs: {ex}")
+                side = src.parent / "FlatReplacements-CM"   # CM/DP/censor keys (sidecar files, same names)
+                if side.is_dir():
+                    try: msgs.append(f"{copy(sorted(side.glob('*.json')), dst.parent / side.name)} changed sidecar JSON(s) copied to {dst.parent / side.name}.")
+                    except Exception as ex: msgs.append(f"Could not copy the sidecar JSONs: {ex}")
         if ed.b_snd.get():
             snd = sub(Path(ed.weeb_dir.get()), "Sound") if ed.weeb_dir.get() else None; dst = ed.sound_dest()
             if not dst: msgs.append("Sounds not copied: no sound folder set.")
