@@ -40,7 +40,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.decide.outputs.skip != 'true'
-        run: python -m pip install pyinstaller UnityPy numpy pillow tkinterdnd2
+        run: python -m pip install pyinstaller UnityPy numpy pillow tkinterdnd2 onnxruntime
 
       - name: Build exe
         if: steps.decide.outputs.skip != 'true'
@@ -53,7 +53,8 @@ jobs:
             --add-data "src/daggerfall.otf;src" --add-data "src/portrait_bg.png;src" --add-data "src/tray.png;src" \
             --add-data "src/PlayerArrow.png;src" --add-data "src/dfui;src/dfui" \
             --add-data "src/icon.ico;src" --add-data "src/Icon.png;src" --add-data "src/mouth;src/mouth" \
-            --icon "src/icon.ico" --collect-data UnityPy --collect-all tkinterdnd2 dfmod_pack_gui.py
+            --icon "src/icon.ico" --collect-data UnityPy --collect-all tkinterdnd2 \
+            --hidden-import onnxruntime --collect-binaries onnxruntime dfmod_pack_gui.py
 
       - name: Pack the game link mod (weeberfall dev tool link.dfmod)
         if: steps.decide.outputs.skip != 'true'

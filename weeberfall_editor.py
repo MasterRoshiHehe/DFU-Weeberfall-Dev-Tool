@@ -12,6 +12,8 @@ import dfdata as D
 WEEB_DEFAULT = r"D:\Modding\DFU\mods\WeeberfallMain"
 ARENA2_DEFAULT = r"E:\SteamLibrary\steamapps\common\The Elder Scrolls Daggerfall\DF\DAGGER\ARENA2"
 import npcfr as N
+import bodymask as BM
+import bodyscan as BS
 import game_link as GL
 
 # Daggerfall UI theme: marble panels in gold frames, lighter grey boxes, yellow menu text, red/stone buttons (dfui.py)
@@ -127,22 +129,33 @@ TAG_GROUPS.append(("Creature race", ["Race:" + k for k, _ in CREATURE_RACES] + [
                    "Mode: clues, day/night behaviour and the reveal path.\n"
                    "- = the name bank's race, not a vampire. List: " + CREATURE_RACES_FROM + " (Conversation Mode's Web.txt "
                    "[List:CreatureRaces]) + Vampire."))
+# Body sizes (body-mask spec 3d, user 2026-12-23: simple words only, for custom dialogue). Set by hand or by a body scan
+# (Body page > Scan); stored as NpcTags "Breasts:<Size>" / "Butt:<Size>". Male NPCs: leave "-".
+BREAST_SIZES = ("Small", "Medium", "Large", "Huge")
+BUTT_SIZES = ("Normal", "Big")
+TAG_GROUPS.append(("Breast size", ["Breasts:" + v for v in BREAST_SIZES],
+                   "How big the breasts look: Small, Medium, Large, Huge. - = not set (men, or not judged). Conversation Mode: "
+                   "NpcTag Breasts:<size> for lines and features. A body scan (Body page > Scan) can suggest it."))
+TAG_GROUPS.append(("Butt size", ["Butt:" + v for v in BUTT_SIZES],
+                   "How big the butt looks: Normal or Big. - = not set. Conversation Mode: NpcTag Butt:<size>. A body scan "
+                   "(Body page > Scan) can suggest it."))
 # Shown in the picker next to the stored word (the JSON keeps the plain word). Ages: human-equivalent years
 # (research/age-tag-spec.md: user 2026-12-19: Young 18-25, Adult 26-39, Mature 40-59, Elderly 60+; Conversation Mode scales by race lifespan).
 TAG_DISPLAY = {"Age": {"Young": "Young (18-25)", "Adult": "Adult (26-39)", "Mature": "Mature (40-59)", "Elderly": "Elderly (60+)"},
-               "Creature race": dict({"Race:" + k: v for k, v in CREATURE_RACES}, Vampire="Vampire (secret)")}
+               "Creature race": dict({"Race:" + k: v for k, v in CREATURE_RACES}, Vampire="Vampire (secret)"),
+               "Breast size": {"Breasts:" + v: v for v in BREAST_SIZES}, "Butt size": {"Butt:" + v: v for v in BUTT_SIZES}}
 # Groups that follow the NPC: set on one record, copied to every record of the same replacement NPC in every file.
-TAG_FOLLOWS_NPC = ("Age", "Creature race")
+TAG_FOLLOWS_NPC = ("Age", "Creature race", "Breast size", "Butt size")
 
 
 def tag_show(group, word):
     return TAG_DISPLAY.get(group, {}).get(word, word)
 
 
-def tag_word(text):
+def tag_word(text, group=None):
     """Picker text -> the word stored in NpcTags (display names map back, e.g. "Daedra Seductress" -> Race:DaedraSeductress)."""
     t = (text or "").strip()
-    for d in TAG_DISPLAY.values():
+    for d in ([TAG_DISPLAY.get(group, {})] if group in TAG_DISPLAY else TAG_DISPLAY.values()):
         for word, shown in d.items():
             if shown == t: return word
     return t.split(" (", 1)[0].strip()
@@ -948,7 +961,7 @@ class Editor:
         self.view_cb.pack(side="right"); self.view.trace_add("write", lambda *a: self.apply_filter())
         Tip(self.view_cb, lambda e: "Show all files, only Weeberfall's, only one other mod's, or only your patch")
         self.nf_box = tk.Frame(L, bg=PANEL); self.nf_on = False; self.nf_hdr = hdr   # New file form, shown under the header
-        self.flb = self._listbox(L, 6); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file()); Tip(self.flb, self.file_tip)
+        self.flb = self._listbox(L, 6, "extended"); self.flb.bind("<<ListboxSelect>>", lambda e: self.pick_file()); Tip(self.flb, self.file_tip)
         olab(L, "Records").pack(anchor="w", pady=(6, 0))
         self.rlb = self._listbox(L, 6); self.rlb.config(selectmode="extended")
         self.rlb.bind("<<ListboxSelect>>", lambda e: self.pick_record()); Tip(self.rlb, self.rec_tip)
@@ -976,9 +989,9 @@ class Editor:
         row.pack(side="bottom", fill="x", pady=(4, 0), after=row2)
         self._rows = (row, row2)
 
-    def _listbox(self, parent, h):
+    def _listbox(self, parent, h, mode="browse"):
         fr = tk.Frame(parent, bg=PANEL); fr.pack(fill="both", expand=True, pady=(2, 0))
-        lb = tk.Listbox(fr, height=h, exportselection=False, bg=BG, fg=FG, relief="sunken", bd=2, selectbackground=ACCENT,
+        lb = tk.Listbox(fr, height=h, exportselection=False, selectmode=mode, bg=BG, fg=FG, relief="sunken", bd=2, selectbackground=ACCENT,
                         selectforeground="white", highlightthickness=0, activestyle="none")
         sb = ttk.Scrollbar(fr, command=lb.yview, style="Stone.Vertical.TScrollbar"); lb.config(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y"); lb.pack(side="left", fill="both", expand=True)
@@ -1069,7 +1082,7 @@ class Editor:
         tabs = tk.Frame(f, bg=PANEL); tabs.pack(anchor="w")
         body = tk.Frame(f, bg=PANEL); body.pack(anchor="w", pady=(4, 0)); self._pg_body = body
         P = {k: tk.Frame(body, bg=PANEL) for k, _ in self.PAGES}; self._pages = P
-        self.pf_on = tk.BooleanVar(value=False); self.mo_on = tk.BooleanVar(value=False)
+        self.pf_on = tk.BooleanVar(value=False); self.mo_on = tk.BooleanVar(value=False); self.bm_on = tk.BooleanVar(value=False)
         self.ss_on = tk.BooleanVar(value=False)
         # -- Preview: play reactions, what the scene shows
         pv = P["preview"]
@@ -1182,6 +1195,44 @@ class Editor:
                                        f"Copy this mouth placement (incl. roll and per-frame values) to "
                                        f"{'the other expressions' if t_ == 'All' else 'the ' + t_ + ' expression'} of this part (Up or Down). "
                                        "If a target already has its own placement, click again within 4 s to overwrite it."))
+        # -- Body: paint the body mask (BodyMask_<image>.png) on the portrait or the sprite
+        bp = P["body"]
+        self.bm_target = tk.StringVar(value=self.app.cfg.get("bm_target", "portrait"))
+        self.bm_part = tk.StringVar(value="Breasts"); self.bm_size = tk.IntVar(value=int(self.app.cfg.get("bm_size", 6)))
+        self.bm_fill = tk.BooleanVar(value=False); self.bm_pf = tk.BooleanVar(value=False)
+        b0 = tk.Frame(bp, bg=PANEL); b0.grid(row=0, column=0, sticky="w")
+        olab(b0, "Paint on:").pack(side="left")
+        for v_, t_ in (("portrait", "Portrait"), ("sprite", "Sprite")):
+            OCheck(b0, t_, self.bm_target, value=v_, command=self.bm_target_set).pack(side="left", padx=(6, 0))
+        bpf = OCheck(b0, "Per frame", self.bm_pf, command=self.bm_pf_set); bpf.pack(side="left", padx=(12, 0))
+        Tip(bpf, lambda e: "For animations where the body moves: stop on one frame and paint a mask for just that frame "
+                           "(BodyMask_<image>-<n>.png). Frames without their own mask use frame 0's.")
+        btn(b0, "<", lambda: self.bm_step(-1)).pack(side="left", padx=(6, 0))
+        self.bm_flab = olab(b0, "frame 0"); self.bm_flab.pack(side="left", padx=3)
+        btn(b0, ">", lambda: self.bm_step(1)).pack(side="left")
+        b1 = tk.Frame(bp, bg=PANEL); b1.grid(row=1, column=0, sticky="w", pady=(3, 0))
+        for t_, col_ in [(n_, c_) for n_, c_ in BM.PARTS] + [("Eraser", None)]:
+            rb_ = OCheck(b1, t_, self.bm_part, value=t_); rb_.pack(side="left", padx=(0, 8))
+            Tip(rb_, lambda e, t_=t_, col_=col_: "Rub out the mask (transparent = nothing)." if col_ is None else
+                f"Paint the {t_.lower()} ({'red' if col_ == (255, 0, 0) else 'blue' if col_ == (0, 0, 255) else 'green'} in the file).")
+        fl_ = OCheck(b1, "Fill", self.bm_fill); fl_.pack(side="left", padx=(4, 0))
+        Tip(fl_, lambda e: "Click fills the connected area of one colour (e.g. the inside of an outline) instead of painting.")
+        b2 = tk.Frame(bp, bg=PANEL); b2.grid(row=2, column=0, sticky="w", pady=(3, 0))
+        olab(b2, "Brush").pack(side="left")
+        bs_ = tk.Scale(b2, from_=1, to=40, orient="horizontal", variable=self.bm_size, length=150, showvalue=True,
+                       bg=PANEL, fg=TEXT, troughcolor=BG, highlightthickness=0, bd=0, sliderlength=14, width=10, font=("Georgia", 8),
+                       command=lambda v: (self.app.cfg.__setitem__("bm_size", int(float(v))), self.save_cfg_soon()))
+        bs_.pack(side="left", padx=(6, 0))
+        Tip(bs_, lambda e: "Brush radius in mask pixels (the mask is a quarter of the image size). Mouse wheel over the "
+                           "picture zooms as usual.")
+        bu_ = btn(b2, "Undo", self.bm_undo); bu_.pack(side="left", padx=(8, 0))
+        Tip(bu_, lambda e: "Take back the last stroke, fill or clear (this session).")
+        bc_ = btn(b2, "Clear", self.bm_clear); bc_.pack(side="left", padx=(4, 0))
+        Tip(bc_, lambda e: "Empty this mask (the file goes to the Recycle Bin; Undo brings it back).")
+        self.bm_scan_btn = btn(b2, "Scan", lambda: self.toggle_scan()); self.bm_scan_btn.pack(side="left", padx=(12, 0))
+        Tip(self.bm_scan_btn, lambda e: "Body scan settings and results (in the right column; this button closes it again). "
+                                        "Anime detectors find the breasts / butt / crotch, a tagger suggests size tags and clothing.")
+        self.bm_info = olab(bp, "", fg=DIM, wraplength=420, justify="left"); self.bm_info.grid(row=3, column=0, sticky="w", pady=(3, 0))
         # -- Files: portrait files, frames, sounds, where the original comes from
         fp = P["files"]
         r3b = tk.Frame(fp, bg=PANEL); r3b.pack(anchor="w")
@@ -1211,7 +1262,7 @@ class Editor:
         sp0 = self.app.cfg.get("ed_page")
         if sp0 in P and sp0 != "preview": self.cv.after(300, lambda: self.show_page(sp0))
 
-    PAGES = (("preview", "Preview"), ("spots", "Spots"), ("tags", "Tags"), ("mouth", "Mouth"), ("files", "Files"))
+    PAGES = (("preview", "Preview"), ("spots", "Spots"), ("tags", "Tags"), ("mouth", "Mouth"), ("body", "Body"), ("files", "Files"))
     PAGE_TIPS = {
         "preview": "Play the greeting/win/lose reactions and choose what the scene shows (censored, player height, sprite sound).",
         "spots": "Portrait spots: shows the portrait picked in Up/Down on the replacement sprite. Drag to move, corner to resize, "
@@ -1219,6 +1270,9 @@ class Editor:
         "tags": "Down portrait tags per expression (body parts + clothing) for the dialogue mod's voicelines. Saved as PortraitTags.",
         "mouth": "Mouth overlay: place the lip-sync mouth on the portrait picked in Up/Down + expression. The shapes play in a loop. "
                  "Drag to move, corners to resize, arrow keys nudge (Shift = 10 px), + / - resize, [ ] rotate. Saved as MouthOverlay.",
+        "body": "Body mask: paint where the breasts, butt and crotch are on the portrait picked in Up/Down + expression, or on "
+                "the sprite. Conversation Mode's Touch reads it. Saved as Textures/BodyMasks/BodyMask_<image>.png in the Weeberfall "
+                "mod when you let go of the mouse.",
         "files": "Portrait file list, fill missing frames, sprite sounds, and where the original NPC's art comes from.",
     }
 
@@ -1236,12 +1290,705 @@ class Editor:
             self.pf_on.set(k == "spots"); self.pf_toggle()
         if (k == "mouth") != self.mo_on.get():
             self.mo_on.set(k == "mouth"); self.mo_toggle()
+        if (k == "body") != self.bm_on.get():
+            self.bm_on.set(k == "body"); self.bm_toggle()
+        if k != "body" and getattr(self, "scan_on", False): self.toggle_scan(False)   # its button lives on the Body page
         if old is not None:
             self.app.cfg["ed_page"] = k; self.save_cfg_soon()
         self._lt_vis = None
         try: self.lt_show(); self.pf_view_show()
         except Exception: pass
         self.cv.after_idle(self.repaint)
+
+    # ---------- body masks (bodymask.py): paint on the portrait (Up/Down + expression) or the replacement sprite
+    def bm_dir(self):
+        return BM.mask_dir(self.weeb_dir.get()) if self.weeb_dir.get() else None
+
+    def bm_paths(self):
+        """Frame PNG paths of what is painted on: the shown replacement portrait or the replacement sprite."""
+        r = self.cur()
+        if r is None: return []
+        if self.bm_target.get() == "sprite":
+            ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+            if not (isinstance(ra, int) and isinstance(rr, int) and ra > 0): return []
+            return list(self.index.flat_frames(ra, rr))
+        return list(self.mo_files()[1])
+
+    def bm_player(self):
+        return self.views["repl"]["flat"] if self.bm_target.get() == "sprite" else self.mo_target()
+
+    def bm_rect(self):
+        """((x0, y0, W, H) of the whole picture on the canvas, (cx0, cy0, cx1, cy1) the part that is visible)."""
+        P = self.bm_player()
+        if self.cv.itemcget(P.item, "state") == "hidden" or not P.frames: return None
+        cw, ch = max(1, self.cv.winfo_width()), max(1, self.cv.winfo_height())
+        if self.bm_target.get() == "sprite":
+            R = self.pf_rect()
+            if R is None: return None
+            bottom = P.clip_y if P.clip_y is not None else ch
+            return R, (0, 0, cw, min(ch, bottom))
+        R = self.mo_rect()
+        if R is None: return None
+        clip = P.clip if (P.zrect and P.clip) else (0, 0, cw, ch)
+        return R, clip
+
+    def bm_fnum(self):
+        return getattr(self, "_bm_fnum", 0) if self.bm_pf.get() else 0
+
+    def bm_state(self):
+        """(mask path to write, image path, mask shown now (PIL or None), where it comes from) for the current target."""
+        md = self.bm_dir(); paths = self.bm_paths()
+        if md is None or not paths: return None
+        n = min(self.bm_fnum(), len(paths) - 1); img = paths[n]
+        mp = md / BM.mask_name(Path(img).stem)
+        cache = self.__dict__.setdefault("_bm_masks", {})
+        if str(mp) in cache: return mp, img, cache[str(mp)], "own"
+        if mp.is_file():
+            cache[str(mp)] = BM.load(mp); return mp, img, cache[str(mp)], "own"
+        fb = BM.lookup(md, Path(img).stem)
+        if fb is not None:
+            return mp, img, BM.load(fb), fb.name
+        return mp, img, None, None
+
+    def bm_toggle(self):
+        on = self.bm_on.get()
+        if not on: self.bm_pf.set(False); self.bm_unfreeze(); self.bm_hide()
+        else:
+            if not self.weeb_dir.get(): self.say("Body masks are saved in the Weeberfall mod folder: set it under Folders first.")
+            self._bm_last = None
+        self.bm_show_info(); self.cv.after_idle(self.repaint)
+
+    def bm_target_set(self):
+        self.app.cfg["bm_target"] = self.bm_target.get(); self.save_cfg_soon()
+        self.bm_pf.set(False); self.bm_unfreeze(); self._bm_last = None; self.bm_show_info()
+
+    def bm_freeze(self):
+        paths = self.bm_paths(); n = getattr(self, "_bm_fnum", 0)
+        if not paths: return
+        try: im = D.open_rgba(paths[n % len(paths)])
+        except Exception: im = None
+        if im is None: return
+        P = self.views["repl"]["flat"] if self.bm_target.get() == "sprite" else self.views["repl"]["portrait"]
+        if getattr(P, "_bm_frozen", None) is None or P.frames is not P._bm_frozen: P._bm_keep = P.frames
+        P._bm_frozen = [im]; P.frames = P._bm_frozen; P._cache = {}; P._comp = {}; P._last = None; P.draw(force=True)
+        self._bm_frozen_obj = P
+
+    def bm_unfreeze(self):
+        P = getattr(self, "_bm_frozen_obj", None)
+        if P is not None:
+            if getattr(P, "_bm_frozen", None) is not None and P.frames is P._bm_frozen:
+                P.frames = P._bm_keep; P._cache = {}; P._last = None; P.draw(force=True)
+            P._bm_frozen = None
+        self._bm_frozen_obj = None
+
+    def bm_pf_set(self):
+        if self.bm_pf.get():
+            if not self.bm_paths(): self.bm_pf.set(False); return self.say("No frames found for this picture.")
+            self._bm_fnum = 0; self.bm_freeze()
+        else: self.bm_unfreeze()
+        self._bm_last = None; self.bm_show_info()
+
+    def bm_step(self, d):
+        if not self.bm_pf.get():
+            self.bm_pf.set(True); self.bm_pf_set(); return
+        n = len(self.bm_paths())
+        if n: self._bm_fnum = (getattr(self, "_bm_fnum", 0) + d) % n; self.bm_unfreeze(); self.bm_freeze()
+        self._bm_last = None; self.bm_show_info()
+
+    def bm_show_info(self):
+        try:
+            n = len(self.bm_paths()); self.bm_flab.config(text=f"frame {self.bm_fnum()}" + (f"/{n - 1}" if n > 1 else ""))
+            st = self.bm_state() if self.bm_on.get() else None
+            if not self.weeb_dir.get(): t = "Set the Weeberfall mod folder under Folders: masks are saved there."
+            elif st is None: t = "Nothing to paint on: this record has no " + ("replacement sprite." if self.bm_target.get() == "sprite" else "portrait.")
+            else:
+                mp, img, m, src = st
+                parts = BM.parts_in(m) if m is not None else []
+                how = {"hand": "painted by hand", "scan": "from a scan"}.get(BM.who(mp), "") if src == "own" else ""
+                t = (f"{mp.name}: " + (", ".join(parts) if parts else "empty") + (f" ({how})" if how else "") if src == "own" else
+                     f"{mp.name}: none yet, the game uses {src} (painting makes this image its own)" if src else
+                     f"{mp.name}: none yet. Paint, or right-click the picture and scan it.")
+            self.bm_info.config(text=t)
+        except Exception: pass
+
+    def bm_items(self):
+        if getattr(self, "_bm_it", None): return self._bm_it
+        cv = self.cv
+        it = cv.create_image(0, 0, anchor="nw", state="hidden", tags=("edview", "bodymask"))
+        ring = cv.create_oval(0, 0, 1, 1, outline="#ffffff", width=1, state="hidden", tags=("edview", "bodymask"))
+        cv.tag_bind(it, "<ButtonPress-1>", self.bm_press); cv.tag_bind(it, "<B1-Motion>", self.bm_motion)
+        cv.tag_bind(it, "<ButtonRelease-1>", self.bm_release); cv.tag_bind(it, "<Motion>", self.bm_hover)
+        cv.tag_bind(it, "<Enter>", lambda e: cv.config(cursor="crosshair"))
+        cv.tag_bind(it, "<Leave>", lambda e: (cv.config(cursor=""), cv.itemconfig(ring, state="hidden")))
+        self._bm_it = dict(img=it, ring=ring); return self._bm_it
+
+    def bm_hide(self):
+        I = getattr(self, "_bm_it", None)
+        if I:
+            for x in I.values(): self.cv.itemconfig(x, state="hidden")
+        self._bm_last = None
+
+    def bm_tick(self):
+        if not self.bm_on.get(): return
+        RC = self.bm_rect(); st = self.bm_state() if RC else None
+        who = (str(st[0]), st[3]) if st else None
+        if who != getattr(self, "_bm_info_for", 0): self._bm_info_for = who; self.bm_show_info()   # picture changed
+        if RC is None or st is None: self.bm_hide(); return
+        (x0, y0, W, H), (c0, c1, c2, c3) = RC
+        mp, img, m, src = st
+        key = (x0, y0, W, H, c0, c1, c2, c3, str(mp), id(m), getattr(self, "_bm_ver", 0))
+        if key == getattr(self, "_bm_last", None): return
+        self._bm_last = key; I = self.bm_items()
+        vx0, vy0, vx1, vy1 = max(x0, c0), max(y0, c1), min(x0 + W, c2), min(y0 + H, c3)
+        if vx1 - vx0 < 1 or vy1 - vy0 < 1: self.cv.itemconfig(I["img"], state="hidden"); return
+        vw, vh = int(vx1 - vx0), int(vy1 - vy0)
+        if m is None: ov = Image.new("RGBA", (vw, vh), (0, 0, 0, 1))      # (nearly) clear: still catches the clicks
+        else:
+            box = ((vx0 - x0) / W * m.width, (vy0 - y0) / H * m.height, (vx1 - x0) / W * m.width, (vy1 - y0) / H * m.height)
+            ov = m.resize((vw, vh), Image.NEAREST, box=box)
+            a = ov.getchannel("A").point(lambda v: (125 if src == "own" else 70) if v >= 128 else 1)
+            ov.putalpha(a)
+        self._bm_photo = ImageTk.PhotoImage(ov)
+        self.cv.itemconfig(I["img"], image=self._bm_photo, state="normal"); self.cv.coords(I["img"], vx0, vy0)
+        self.cv.tag_raise(I["img"]); self.cv.tag_raise(I["ring"])
+
+    def bm_xy(self, e):
+        """Canvas event -> mask pixel (x, y), with the mask size; None when off the picture."""
+        RC = self.bm_rect(); st = self.bm_state()
+        if RC is None or st is None: return None
+        (x0, y0, W, H), _ = RC
+        try: iw, ih = D.open_rgba(st[1]).size
+        except Exception: return None
+        mw, mh = BM.mask_size((iw, ih))
+        return (self.cv.canvasx(e.x) - x0) / W * mw, (self.cv.canvasy(e.y) - y0) / H * mh, (mw, mh), (iw, ih)
+
+    def bm_hover(self, e):
+        I = self.bm_items(); RC = self.bm_rect(); st = self.bm_state()
+        if RC is None or st is None: return
+        (x0, y0, W, H), _ = RC
+        try: iw = D.open_rgba(st[1]).width
+        except Exception: return
+        r = max(1.0, self.bm_size.get() * W / BM.mask_size((iw, 1))[0])
+        x, y = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        self.cv.coords(I["ring"], x - r, y - r, x + r, y + r)
+        self.cv.itemconfig(I["ring"], state="hidden" if self.bm_fill.get() else "normal"); self.cv.tag_raise(I["ring"])
+
+    def bm_editable(self):
+        """The mask being painted (own copy: a fallback mask is copied first), its path; None if it can't be painted."""
+        st = self.bm_state()
+        if st is None:
+            self.say("Body masks are saved in the Weeberfall mod folder: set it under Folders first." if not self.weeb_dir.get()
+                     else "Nothing to paint on here."); return None
+        mp, img, m, src = st
+        if src != "own" or m is None:
+            try: size = D.open_rgba(img).size
+            except Exception: return None
+            m = m.copy() if m is not None else BM.blank(size)
+            if m.size != BM.mask_size(size): m = m.resize(BM.mask_size(size), Image.NEAREST)
+            self._bm_masks[str(mp)] = m
+        return mp, m
+
+    def bm_press(self, e):
+        self._pf_click = True
+        ed = self.bm_editable(); xy = self.bm_xy(e)
+        if ed is None or xy is None: return
+        mp, m = ed; x, y = xy[0], xy[1]
+        prev = mp.read_bytes() if mp.is_file() else None
+        self._bm_undo_stack = (getattr(self, "_bm_undo_stack", []) + [(mp, prev)])[-30:]
+        part = None if self.bm_part.get() == "Eraser" else self.bm_part.get()
+        if self.bm_fill.get():
+            BM.fill(m, x, y, part); self._bm_drag = None; self.bm_commit(mp, m); return
+        BM.brush(m, x, y, self.bm_size.get(), part)
+        self._bm_drag = dict(mp=mp, m=m, last=(x, y), part=part)
+        self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self.bm_tick()
+
+    def bm_motion(self, e):
+        d = getattr(self, "_bm_drag", None)
+        if not d: return
+        xy = self.bm_xy(e)
+        if xy is None: return
+        BM.line(d["m"], d["last"], (xy[0], xy[1]), self.bm_size.get(), d["part"]); d["last"] = (xy[0], xy[1])
+        self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self.bm_tick(); self.bm_hover(e)
+
+    def bm_release(self, e):
+        d = getattr(self, "_bm_drag", None); self._bm_drag = None
+        if d: self.bm_commit(d["mp"], d["m"])
+
+    def bm_commit(self, mp, m):
+        """Save the mask (marked hand-made); an empty mask removes the file."""
+        try:
+            if BM.is_empty(m):
+                if mp.is_file(): D.trash(mp)
+                self._bm_masks.pop(str(mp), None)
+                self.say(f"{mp.name}: empty, so there is no mask file (Undo brings it back).")
+            else:
+                BM.save(mp, m, hand=True); self._bm_masks[str(mp)] = m; self.note_new_png(mp)
+                self.say(f"Saved {mp.name} ({', '.join(BM.parts_in(m)) or 'empty'}).")
+                if getattr(self, "gl", None) is not None and self.gl.connected: self.gl_send_images([mp])
+        except Exception as ex:
+            messagebox.showerror("Body mask", f"Could not save {mp.name}:\n{ex}")
+        self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None; self.bm_tick(); self.bm_show_info()
+
+    def bm_clear(self):
+        st = self.bm_state()
+        if st is None: return self.say("Nothing to clear here.")
+        mp = st[0]
+        if not mp.is_file() and str(mp) not in self._bm_masks: return self.say(f"{mp.name}: no mask to clear.")
+        self._bm_undo_stack = (getattr(self, "_bm_undo_stack", []) + [(mp, mp.read_bytes() if mp.is_file() else None)])[-30:]
+        try: self.bm_commit(mp, BM.blank((1, 1)))
+        except Exception: pass
+
+    def bm_undo(self):
+        st = getattr(self, "_bm_undo_stack", [])
+        if not st: return self.say("Nothing to undo.")
+        mp, prev = st.pop()
+        try:
+            if prev is None:
+                if mp.is_file(): D.trash(mp)
+            else:
+                mp.parent.mkdir(parents=True, exist_ok=True); mp.write_bytes(prev)
+        except Exception as ex: return messagebox.showerror("Body mask", f"Could not undo {mp.name}:\n{ex}")
+        self._bm_masks.pop(str(mp), None); self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None
+        self.bm_tick(); self.bm_show_info(); self.say(f"Undone: {mp.name}.")
+
+    # ---------- body scan (bodyscan.py): settings + background scan + review (spec 2b); replaces the right menu like Build
+    BS_PARTS = tuple(n for n, _ in BM.PARTS)
+    BS_ROW_H = 48
+
+    def scan_panel(self, parent):
+        cfg = self.app.cfg; P = tk.Frame(parent, bg=PANEL)
+        self.bs_masks = tk.BooleanVar(value=cfg.get("bs_masks", True))
+        self.bs_part = {p: tk.BooleanVar(value=(cfg.get("bs_parts") or {}).get(p, True)) for p in self.BS_PARTS}
+        self.bs_bsize = tk.BooleanVar(value=cfg.get("bs_bsize", True)); self.bs_usize = tk.BooleanVar(value=cfg.get("bs_usize", True))
+        self.bs_cloth = tk.BooleanVar(value=cfg.get("bs_cloth", True)); self.bs_pad = tk.BooleanVar(value=cfg.get("bs_pad", True))
+        self.bs_frames = tk.StringVar(value=cfg.get("bs_frames", "first"))
+        th0 = cfg.get("bs_th") or {}
+        self.bs_th = {p: tk.StringVar(value=str(th0.get(p, BS.THRESH["crotch"]["Crotch"] if p == "Crotch" else BS.THRESH["parts"][p])))
+                      for p in self.BS_PARTS}
+        def keep(*a):
+            th = {}
+            for p, v in self.bs_th.items():
+                try: th[p] = min(0.95, max(0.05, float(v.get())))
+                except ValueError: pass
+            cfg.update(bs_masks=self.bs_masks.get(), bs_parts={p: v.get() for p, v in self.bs_part.items()}, bs_bsize=self.bs_bsize.get(),
+                       bs_usize=self.bs_usize.get(), bs_cloth=self.bs_cloth.get(), bs_pad=self.bs_pad.get(), bs_frames=self.bs_frames.get(), bs_th=th)
+            self.save_cfg_soon()
+        for v in (self.bs_masks, self.bs_bsize, self.bs_usize, self.bs_cloth, self.bs_pad, self.bs_frames, *self.bs_part.values(), *self.bs_th.values()):
+            v.trace_add("write", keep)
+        olab(P, "Body scan", size=16).pack(anchor="w")
+        def row(): r_ = tk.Frame(P, bg=PANEL); r_.pack(anchor="w", fill="x", pady=(3, 0)); return r_
+        def tick(parent_, text, var, tip, **kw):
+            c_ = OCheck(parent_, text, var, **kw); c_.pack(side="left", padx=(0, 8)); Tip(c_, lambda e: tip); return c_
+        r1 = row()
+        tick(r1, "Body masks", self.bs_masks, "Paint a body mask (BodyMask_<image>.png) from what the detector finds. "
+             "Conversation Mode's Touch reads it.")
+        tick(r1, "Clothing", self.bs_cloth, "Fill the Down portrait tags (Tags page): the parts that show and their clothing "
+             "(Clothed / Skimpy / Exposed / Not clothed / Covering), per expression. Skimpy is the weak spot.")
+        r1b = row(); olab(r1b, "Parts:").pack(side="left", padx=(0, 6))
+        for p in self.BS_PARTS:
+            tick(r1b, p, self.bs_part[p], f"Look for the {p.lower()} (mask colour and the Down portrait tags).")
+        r2 = row()
+        tick(r2, "Breast size", self.bs_bsize, "Suggest the NPC's Breast size tag (Small / Medium / Large / Huge) from its portraits.")
+        tick(r2, "Butt size", self.bs_usize, "Suggest the NPC's Butt size tag (Normal / Big). Rough: the tagger can't tell much more.")
+        r3 = row()
+        tick(r3, "Frame 0", self.bs_frames, "Scan only frame 0 of each picture (its mask covers every frame).", value="first")
+        tick(r3, "All frames", self.bs_frames, "Scan every frame (each frame gets its own mask: for animations where the body moves).", value="all")
+        tick(r3, "Pad", self.bs_pad, "Put a white border around the picture before detecting: finds much more on close-ups (on).")
+        olab(P, "Min score:").pack(anchor="w", pady=(3, 0)); r4 = row()
+        for p in self.BS_PARTS:
+            olab(r4, p, size=10).pack(side="left")
+            sp_ = tk.Spinbox(r4, from_=0.05, to=0.95, increment=0.05, textvariable=self.bs_th[p], width=4, bg=BG, fg=FG,
+                             buttonbackground=PANEL, insertbackground=FG, relief="sunken", bd=2, format="%.2f")
+            sp_.pack(side="left", padx=(2, 5))
+            Tip(sp_, lambda e, p=p: f"How sure the detector must be to mark the {p.lower()} (lower = more finds, more mistakes). "
+                                    f"Tested: {'0.50 (0.40 gave a false hit)' if p == 'Crotch' else '0.20'}.")
+        self.bs_models = olab(P, "", fg=DIM, wraplength=330, justify="left"); self.bs_models.pack(anchor="w", pady=(3, 0))
+        r5 = row()
+        b_ = btn(r5, "Scan files", self.bs_scan_selected); b_.pack(side="left")
+        Tip(b_, lambda e: "Scan every portrait (Up, Down, expressions, Censored) and sprite used by the JSON files selected on the "
+                          "left (Ctrl/Shift-click to pick several). Right-click files or pictures to scan them too.")
+        b_ = btn(r5, "Scan picture", self.bs_scan_shown); b_.pack(side="left", padx=(3, 0))
+        Tip(b_, lambda e: "Scan the picture the Body page paints on (portrait or sprite).")
+        self.bs_stop_btn = btn(r5, "Stop", self.bs_stop); self.bs_stop_btn.pack(side="left", padx=(3, 0))
+        self.bs_prog = olab(P, "", wraplength=330, justify="left"); self.bs_prog.pack(anchor="w", pady=(4, 0))
+        self.bs_sum = olab(P, "", fg=DIM, wraplength=330, justify="left"); self.bs_sum.pack(anchor="w", pady=(2, 0))
+        bot = tk.Frame(P, bg=PANEL); bot.pack(side="bottom", fill="x", pady=(4, 0))
+        ba_ = btn(bot, "Apply ticked", self.bs_apply, accent=True); ba_.pack(side="left")
+        Tip(ba_, lambda e: "Write the ticked rows: masks are saved at once, tags go into the records (Save to keep them).")
+        bd_ = btn(bot, "Discard", self.bs_discard); bd_.pack(side="left", padx=(3, 0))
+        Tip(bd_, lambda e: "Forget this scan's results (nothing is written).")
+        btn(bot, "All", lambda: self.bs_tick_all(True)).pack(side="right")
+        btn(bot, "None", lambda: self.bs_tick_all(False)).pack(side="right", padx=(0, 3))
+        lf = tk.Frame(P, bg=PANEL); lf.pack(fill="both", expand=True, pady=(4, 0))
+        self.bs_cv = cv = tk.Canvas(lf, bg=BG, highlightthickness=0, relief="sunken", bd=2, width=320)
+        sb = ttk.Scrollbar(lf, command=cv.yview, style="Stone.Vertical.TScrollbar"); cv.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y"); cv.pack(side="left", fill="both", expand=True)
+        cv.bind("<Configure>", lambda e: self.bs_draw()); cv.bind("<Button-1>", self.bs_click)
+        cv.bind("<MouseWheel>", lambda e: (cv.yview_scroll(-1 if e.delta > 0 else 1, "units"), "break")[1])
+        cv.bind("<Button-4>", lambda e: cv.yview_scroll(-1, "units")); cv.bind("<Button-5>", lambda e: cv.yview_scroll(1, "units"))
+        Tip(cv, lambda e: "Tick the changes to make. Click a row to show its picture on the Body page.")
+        self.bs_rows = []; self.bs_thread = None; self.bs_q = None
+        return P
+
+    def toggle_scan(self, on=None):
+        on = (not self.scan_on) if on is None else on
+        if on == self.scan_on: return
+        if on:
+            if self.br.on: self.flip_right(False)
+            if self.build_on: self.toggle_build(False)
+            self.spanel.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
+            self.bs_show_models()
+        else:
+            self.rform.pack(fill="both", expand=True, before=self.spanel); self.spanel.pack_forget()
+        self.scan_on = on
+        try:
+            img, w, h = btn_face("Scan", on, 12); self.bm_scan_btn.config(image=img, width=w, height=h)
+        except Exception: pass
+        self.repaint()
+        if on: self.cv.after_idle(self.bs_draw)
+
+    def bs_need(self, opts=None):
+        o = opts or self.bs_opts(); need = []
+        if o["masks"] or o["cloth"]: need += ["parts", "crotch"]
+        if o["bsize"] or o["usize"] or o["cloth"]: need += ["tagger", "tags"]
+        return need
+
+    def bs_show_models(self):
+        need = self.bs_need(); miss = BS.missing(need)
+        mb = sum(BS.MODELS[k]["size"] for k in miss) / 1e6
+        self.bs_models.config(text="Models: ready." if not miss else
+                              f"Models: {len(need) - len(miss)} of {len(need)} downloaded; the first scan downloads {mb:.0f} MB "
+                              f"(huggingface.co) to {BS.model_dir()}.")
+
+    def bs_opts(self):
+        th = {}
+        for p, v in self.bs_th.items():
+            try: th[p] = min(0.95, max(0.05, float(v.get())))
+            except ValueError: pass
+        parts = [p for p, v in self.bs_part.items() if v.get()]
+        return dict(masks=self.bs_masks.get() and bool(parts), parts=parts, bsize=self.bs_bsize.get(), usize=self.bs_usize.get(),
+                    cloth=self.bs_cloth.get() and bool(parts), pad=self.bs_pad.get(), all=self.bs_frames.get() == "all", th=th)
+
+    @staticmethod
+    def bs_parse(path):
+        """What a picture is, from its file name: kind, NPC numbers, Down / expression / Censored, frame."""
+        stem = Path(path).stem; chain, n = BM.split_frame(stem); low = chain.lower()
+        j = dict(path=str(path), stem=stem, chain=chain, frame=n or 0, cen="_cen" in low, low="_low" in low,
+                 mood="_Hap" if "_hap" in low else "_Ang" if "_ang" in low else "")
+        m = re.search(r"\.(?:rci|cif)_(\d+)", chain, re.I)
+        if D.is_portrait_name(stem) and m: j.update(kind="portrait", fp=int(m.group(1)))
+        else:
+            m = re.match(r"^(\d+)_(\d+)", chain)
+            j.update(kind="sprite", ra=int(m.group(1)), rr=int(m.group(2))) if m else j.update(kind="other")
+        return j
+
+    def bs_record_images(self, r, every):
+        """Loose PNGs of one record: its portraits (Up/Down, expressions, Censored) and its replacement sprite (+ _Cen)."""
+        ix = getattr(self, "unc_index", None) or self.index; out = []
+        fp = r.get("FlatPortrait")
+        if isinstance(fp, int) and fp >= 0:
+            for low in ("", "_Low"):
+                for mood in ("", "_Hap", "_Ang"):
+                    for cen in ("", "_Cen"):
+                        for cif in D.CIF_CANDIDATES:
+                            fr = ix.frames(f"{cif}_{fp}{low}{mood}{cen}")
+                            if fr: out += fr if every else fr[:1]; break
+        ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+        if isinstance(ra, int) and isinstance(rr, int) and ra > 0:
+            for cen in ("", "_Cen"):
+                fr = ix.frames(f"{ra:03d}_{rr}{cen}")
+                out += fr if every else fr[:1]
+        return out
+
+    def bs_scan_selected(self):
+        fis = [self.fmap[i] for i in self.flb.curselection() if i < len(self.fmap)] or ([self.fi] if self.fi is not None else [])
+        if not fis: return self.say("Pick one or more JSON files on the left first.")
+        self.bs_scan_files(fis)
+
+    def bs_scan_files(self, fis):
+        o = self.bs_opts(); paths = []
+        for fi in fis:
+            for r in self.files[fi].records: paths += self.bs_record_images(r, o["all"])
+        names = ", ".join(self.files[i].name for i in fis[:3]) + (f" +{len(fis) - 3}" if len(fis) > 3 else "")
+        if not paths: return self.say(f"{names}: no loose PNG portraits or sprites to scan.")
+        self.bs_start(paths, f"{len(fis)} file(s): {names}")
+
+    def bs_scan_shown(self):
+        paths = self.bm_paths()
+        if not paths: return self.say("Nothing to scan: the Body page has no picture for this record.")
+        self.bs_start(paths if self.bs_frames.get() == "all" else [paths[min(self.bm_fnum(), len(paths) - 1)]], Path(paths[0]).name)
+
+    def bs_scan_paths(self, paths, every):
+        paths = [p for p in paths if p]
+        if not paths: return
+        self.bs_start(paths if every else paths[:1], Path(paths[0]).name)
+
+    def bs_start(self, paths, what):
+        if self.bs_thread is not None and self.bs_thread.is_alive(): return self.say("A body scan is already running (Stop it first).")
+        if not self.weeb_dir.get(): return self.say("Body masks are saved in the Weeberfall mod folder: set it under Folders first.")
+        o = self.bs_opts()
+        if not (o["masks"] or o["bsize"] or o["usize"] or o["cloth"]): return self.say("Nothing ticked to scan for (Body scan settings).")
+        try: import onnxruntime  # noqa: F401
+        except Exception:
+            return messagebox.showerror("Body scan", "onnxruntime is missing. The exe includes it; when running from source: "
+                                                     "pip install onnxruntime")
+        need = self.bs_need(o); miss = BS.missing(need)
+        if miss:
+            mb = sum(BS.MODELS[k]["size"] for k in miss) / 1e6
+            if not messagebox.askyesno("Body scan", f"The scan needs {len(miss)} model file(s) ({mb:.0f} MB) from huggingface.co "
+                                       f"(anime detectors + tagger). They are saved in\n{BS.model_dir()}\nand only downloaded once.\n\n"
+                                       "Download now?"): return
+        if not self.scan_on:
+            if self._page != "body": self.show_page("body")
+            self.toggle_scan(True)
+        if self.bs_rows and not messagebox.askyesno("Body scan", "Forget the results of the last scan (not applied yet)?"): return
+        import queue, threading
+        jobs = [self.bs_parse(p) for p in dict.fromkeys(str(p) for p in paths)]
+        jobs = [j for j in jobs if j["kind"] != "other"]
+        self.bs_rows = []; self.bs_draw(); self.bs_sum.config(text="")
+        self.bs_jobs = jobs; self.bs_res = {}; self.bs_o = o; self.bs_what = what; self.bs_t0 = time.time()
+        self.bs_q = queue.Queue(); self.bs_cancel = threading.Event()
+        self.bs_thread = threading.Thread(target=self.bs_work, args=(jobs, o, miss, self.bs_q, self.bs_cancel), daemon=True)
+        self.bs_thread.start(); self.bs_prog.config(text=f"Scanning {what}…"); self.cv.after(150, self.bs_poll)
+
+    @staticmethod
+    def bs_work(jobs, o, miss, q, cancel):
+        """Background thread: download models, then detect + tag each picture. Only puts plain data on the queue."""
+        try:
+            for k in miss:
+                BS.download(k, progress=lambda d, t, k=k: q.put(("dl", k, d, t)), cancel=cancel.is_set)
+            sc = BS.Scanner(thresh=o["th"], pad=o["pad"])
+            for i, j in enumerate(jobs):
+                if cancel.is_set(): break
+                q.put(("at", i))
+                try:
+                    with Image.open(j["path"]) as im0: im = im0.convert("RGBA")
+                except Exception as ex:
+                    q.put(("img", i, dict(error=str(ex)))); continue
+                det = o["masks"] or (o["cloth"] and j["kind"] == "portrait" and j["low"])
+                boxes = [b for b in sc.detect(im) if b[0] in o["parts"]] if det else []
+                tag = j["kind"] == "portrait" and (o["bsize"] or o["usize"] or (o["cloth"] and j["low"]))
+                scores = sc.scores(im) if tag else None
+                mask = BM.from_boxes(im.size, boxes, art=im) if o["masks"] and boxes else None
+                th = im.copy(); th.thumbnail((44, 44))
+                q.put(("img", i, dict(boxes=boxes, scores=scores, mask=mask, size=im.size, thumb=th)))
+            q.put(("done", cancel.is_set()))
+        except Exception as ex:
+            q.put(("err", f"{type(ex).__name__}: {ex}"))
+
+    def bs_poll(self):
+        q = self.bs_q
+        if q is None: return
+        end = None
+        try:
+            while True:
+                m = q.get_nowait()
+                if m[0] == "dl":
+                    self.bs_prog.config(text=f"Downloading {BS.MODELS[m[1]]['file']}: {m[2] / 1e6:.0f} / {m[3] / 1e6:.0f} MB…")
+                elif m[0] == "at":
+                    j = self.bs_jobs[m[1]]
+                    self.bs_prog.config(text=f"Scanning {m[1] + 1} / {len(self.bs_jobs)}: {Path(j['path']).name}")
+                elif m[0] == "img": self.bs_res[m[1]] = m[2]
+                else: end = m
+        except Exception: pass
+        if end is None: self.cv.after(150, self.bs_poll); return
+        self.bs_q = None; self.bs_show_models()
+        if end[0] == "err":
+            self.bs_prog.config(text=f"Scan failed: {end[1]}")
+            return messagebox.showerror("Body scan", f"The scan stopped:\n{end[1]}")
+        try: self.bs_review(stopped=end[1])
+        except Exception as ex:
+            self.bs_prog.config(text=f"Review failed: {ex}"); messagebox.showerror("Body scan", f"Could not build the review:\n{ex}")
+
+    def bs_stop(self):
+        if self.bs_thread is not None and self.bs_thread.is_alive():
+            self.bs_cancel.set(); self.bs_prog.config(text="Stopping after this picture…")
+        else: self.say("No body scan running.")
+
+    # review rows: dict(kind mask|size|cloth, on, title, detail, hand, thumb (PIL), job, ...)
+    def bs_recs_for(self, j):
+        """(file index, record) of every editable record that uses this picture."""
+        out = []
+        for i, f in enumerate(self.files):
+            if getattr(f, "source", None) not in (None, "Patch"): continue
+            for x in f.records:
+                if j["kind"] == "portrait" and x.get("FlatPortrait") == j["fp"]: out.append((i, x))
+                elif j["kind"] == "sprite" and x.get("ReplaceTextureArchive") == j["ra"] and x.get("ReplaceTextureRecord") == j["rr"]:
+                    out.append((i, x))
+        return out
+
+    @staticmethod
+    def bs_name(r):
+        return str(r.get("Description") or r.get("Label") or f"portrait {r.get('FlatPortrait')}")
+
+    def bs_review(self, stopped=False):
+        o = self.bs_o; md = self.bm_dir(); rows = []; found = nothing = errors = male = 0
+        sizes = {}                     # FlatPortrait -> [scores]
+        for i, j in enumerate(self.bs_jobs):
+            res = self.bs_res.get(i)
+            if res is None: continue
+            if res.get("error"): errors += 1; continue
+            parts = sorted({b[0] for b in res["boxes"]}, key=self.BS_PARTS.index)
+            if res.get("scores") is not None and not j["cen"]: sizes.setdefault(j["fp"], []).append(res["scores"])
+            if o["masks"] or (o["cloth"] and j.get("low")):
+                if parts: found += 1
+                else: nothing += 1
+            if o["masks"] and res.get("mask") is not None:
+                mp = md / BM.mask_name(j["stem"]); who = BM.who(mp) if mp.is_file() else None
+                now = BM.parts_in(BM.load(mp)) if who else []
+                rows.append(dict(kind="mask", on=who != "hand", hand=who == "hand", job=j, res=res, mp=mp,
+                                 title=f"Mask: {', '.join(parts)}",
+                                 detail=f"{Path(j['path']).name}; now: " + (f"{', '.join(now) or 'empty'} (painted by hand, kept unless ticked)"
+                                         if who == "hand" else f"{', '.join(now) or 'empty'} (old scan, replaced)" if who else "none")))
+            if o["cloth"] and j["kind"] == "portrait" and j["low"] and parts and res.get("scores") is not None:
+                cl = BS.cloth_from(res["scores"]); mood = self.LT_MOODS[j["mood"]]
+                key = "PortraitTagsCen" if j["cen"] else "PortraitTags"
+                entry = {"Show": parts, "Clothing": {p: cl[p] for p in parts}}
+                tg = self.bs_recs_for(j)
+                if not tg: continue
+                cur = [x.get(key, {}).get(mood) if isinstance(x.get(key), dict) else None for _, x in tg]
+                if all(c == entry for c in cur): continue
+                setn = sum(1 for c in cur if c)
+                desc = ", ".join(f"{p} {cl[p]}" for p in parts)
+                rows.append(dict(kind="cloth", on=setn == 0, hand=setn > 0, job=j, res=res, key=key, mood=mood, entry=entry, recs=tg,
+                                 title=f"Down {mood}{' (Censored)' if j['cen'] else ''} tags: {desc}",
+                                 detail=f"{self.bs_name(tg[0][1])} ({len(tg)} record(s)); now: " +
+                                        (f"set on {setn} of {len(tg)} (by hand, kept unless ticked)" if setn else "not set")))
+        # one size row per NPC (same sprite + portrait), from the best scores over all its portraits
+        if o["bsize"] or o["usize"]:
+            seen = set()
+            for fp, sl in sizes.items():
+                bsz, usz = BS.sizes_from(sl)
+                if bsz is None: male += 1; continue
+                for i, f in enumerate(self.files):
+                    if getattr(f, "source", None) not in (None, "Patch"): continue
+                    for x in f.records:
+                        if x.get("FlatPortrait") != fp: continue
+                        npc = (x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord"), fp)
+                        if npc in seen: continue
+                        seen.add(npc); recs = [(i, x)] + self.npc_twins(x)
+                        thumb = next((self.bs_res[k]["thumb"] for k, j in enumerate(self.bs_jobs)
+                                      if j.get("fp") == fp and k in self.bs_res and "thumb" in self.bs_res[k]), None)
+                        for g, want, on_ in (("Breast size", f"Breasts:{bsz}", o["bsize"]), ("Butt size", f"Butt:{usz}", o["usize"])):
+                            if not on_: continue
+                            cur = {group_tag(y, g) for _, y in recs}
+                            if cur == {want}: continue
+                            now = sorted(tag_show(g, c) for c in cur if c)
+                            rows.append(dict(kind="size", on=not now, hand=bool(now), group=g, value=want, recs=recs, thumb=thumb,
+                                             job=dict(kind="portrait", fp=fp, low=False, mood="", cen=False, frame=0, recs=recs),
+                                             title=f"{g}: {tag_show(g, want)}",
+                                             detail=f"{self.bs_name(x)} ({len(recs)} record(s)); now: " +
+                                                    (f"{', '.join(now)} (set by hand, kept unless ticked)" if now else "-")))
+        self.bs_rows = rows; self.bs_draw()
+        n = len(self.bs_res); dt = time.time() - self.bs_t0
+        self.bs_prog.config(text=(f"Stopped after {n} of {len(self.bs_jobs)} picture(s)" if stopped else f"Scanned {n} picture(s)")
+                                 + f" in {dt:.0f} s ({self.bs_what}).")
+        self.bs_sum.config(text=f"{found} with parts, {nothing} with nothing found" + (f", {errors} unreadable" if errors else "")
+                                + (f", {male} male (no size tags)" if male else "") + f". {len(rows)} change(s) to review, "
+                                f"{sum(r['on'] for r in rows)} ticked. Nothing is written until Apply.")
+
+    def bs_draw(self):
+        cv = getattr(self, "bs_cv", None)
+        if cv is None: return
+        cv.delete("all"); w = max(200, cv.winfo_width() - 6)
+        self._bs_photos = []; self._bs_ys = []
+        if not self.bs_rows:
+            cv.create_text(8, 8, anchor="nw", text="Scan results show here.", fill=DIM, width=w - 16)
+            cv.config(scrollregion=(0, 0, w, 40)); return
+        y = 2
+        for n, r in enumerate(self.bs_rows):
+            bg = cv.create_rectangle(0, y, w + 10, y + 1, fill="#25201a" if n % 2 else BG, width=0)
+            t = cv.create_text(76, y + 3, anchor="nw", text=r["title"], fill=WARN_SOFT if r["hand"] else FG, width=w - 80,
+                               font=("TkDefaultFont", 9, "bold"))
+            d = cv.create_text(76, cv.bbox(t)[3] + 1, anchor="nw", text=r["detail"], fill=DIM, width=w - 80, font=("TkDefaultFont", 8))
+            h = max(self.BS_ROW_H, cv.bbox(d)[3] - y + 4); cy = y + h // 2
+            cv.coords(bg, 0, y, w + 10, y + h); cv.tag_lower(bg)
+            cv.create_rectangle(6, cy - 7, 20, cy + 7, outline=FG, width=1)
+            if r["on"]: cv.create_text(13, cy, text="✔", fill=WARN_SOFT, font=("TkDefaultFont", 10, "bold"))
+            th = r.get("thumb") or (r.get("res") or {}).get("thumb")
+            if th is not None:
+                im = th
+                if r["kind"] == "mask":
+                    im = th.copy(); im.alpha_composite(BM.overlay(r["res"]["mask"], im.size, 110))
+                ph = ImageTk.PhotoImage(im); self._bs_photos.append(ph)
+                cv.create_image(48, cy, image=ph)
+            self._bs_ys.append((y, y + h)); y += h
+        cv.config(scrollregion=(0, 0, w, y + 4))
+
+    def bs_click(self, e):
+        y = self.bs_cv.canvasy(e.y)
+        n = next((k for k, (a, b) in enumerate(getattr(self, "_bs_ys", [])) if a <= y < b), None)
+        if n is None or n >= len(self.bs_rows): return
+        r = self.bs_rows[n]
+        if e.x < 26:
+            r["on"] = not r["on"]; self.bs_draw(); self.bs_count()
+        else: self.bs_open(r)
+
+    def bs_count(self):
+        t = self.bs_sum.cget("text"); tk_ = sum(r["on"] for r in self.bs_rows)
+        self.bs_sum.config(text=re.sub(r"\d+ ticked", f"{tk_} ticked", t))
+
+    def bs_tick_all(self, on):
+        for r in self.bs_rows: r["on"] = on
+        self.bs_draw(); self.bs_count()
+
+    def bs_open(self, r):
+        """Show the row's picture on the Body page: its record, Up/Down + expression, Censored view, portrait or sprite."""
+        j = r["job"]; recs = r.get("recs") or self.bs_recs_for(j)
+        if not recs: return self.say("No editable record uses this picture.")
+        fi, x = next(((i, y) for i, y in recs if i == self.fi), recs[0])
+        self.select_file(fi)
+        ri = next((k for k, y in enumerate(self.files[fi].records) if y is x), None)
+        if ri is not None: self.select_rec(ri)
+        if bool(j.get("cen")) != self.cen_portrait.get(): self.toggle_cen_portrait()
+        tgt = "sprite" if j["kind"] == "sprite" else "portrait"
+        if self.bm_target.get() != tgt: self.bm_target.set(tgt); self.bm_target_set()
+        if tgt == "portrait": self.pick_variant(bool(j.get("low")), j.get("mood", ""))
+        if self._page != "body": self.show_page("body")
+        if j.get("frame"):
+            self.bm_pf.set(True); self.bm_pf_set(); self._bm_fnum = j["frame"]; self.bm_unfreeze(); self.bm_freeze(); self.bm_show_info()
+        self.say(f"Showing {Path(j['path']).name if 'path' in j else self.bs_name(x)} on the Body page"
+                 + (" (the scan's mask is saved when you Apply)." if r["kind"] == "mask" else "."))
+
+    def bs_apply(self):
+        rows = [r for r in self.bs_rows if r["on"]]
+        if not rows: return self.say("No ticked rows to apply.")
+        masks, bad, fis = [], [], set()
+        for r in rows:
+            if r["kind"] == "mask":
+                try:
+                    BM.save(r["mp"], r["res"]["mask"], hand=False); masks.append(r["mp"]); self.note_new_png(r["mp"])
+                    self.__dict__.setdefault("_bm_masks", {}).pop(str(r["mp"]), None)
+                except Exception as ex: bad.append(f"{r['mp'].name}: {ex}")
+            else: fis |= {i for i, _ in r["recs"]}
+        if fis: self.snap(fi=sorted(fis))
+        nrec = 0
+        for r in rows:
+            if r["kind"] == "size":
+                for i, x in r["recs"]:
+                    if group_tag(x, r["group"]) != r["value"]: set_group_tag(x, r["group"], r["value"]); self.files[i].dirty = True; nrec += 1
+            elif r["kind"] == "cloth":
+                for i, x in r["recs"]:
+                    t = json.loads(json.dumps(x.get(r["key"]))) if isinstance(x.get(r["key"]), dict) else {}
+                    if t.get(r["mood"]) == r["entry"]: continue
+                    t[r["mood"]] = json.loads(json.dumps(r["entry"])); N.set_field(x, r["key"], t); self.files[i].dirty = True; nrec += 1
+        self.bs_rows = [r for r in self.bs_rows if not r["on"]]; self.bs_draw(); self.bs_count()
+        if fis:
+            self._iss_cache = {}; self.fill_files()
+            try:
+                if self.cur() is not None: self.load_fields(self.cur())
+                self._lt_vis = None; self.lt_show()
+            except Exception: pass
+        self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None; self._bm_info_for = 0; self.bm_tick()
+        if masks and getattr(self, "gl", None) is not None and self.gl.connected: self.gl_send_images(masks)
+        self.say(f"Applied: {len(masks)} mask(s) saved, {nrec} record change(s)" + (" (Save to keep them)" if nrec else "")
+                 + "." + (f" {len(bad)} mask(s) failed." if bad else ""))
+        if bad: messagebox.showerror("Body scan", "Could not save:\n" + "\n".join(bad[:10]))
+
+    def bs_discard(self):
+        if not self.bs_rows: return self.say("No scan results to discard.")
+        n = len(self.bs_rows); self.bs_rows = []; self.bs_draw(); self.bs_sum.config(text="")
+        self.say(f"Discarded {n} scan result(s); nothing was written.")
 
     def pick_variant(self, low, mood):
         if low and self.pf_on.get() and not self.has_low():
@@ -1913,6 +2660,7 @@ class Editor:
         self.br = SpriteBrowser(self, outer, "br_right_mode", self.br_pick, lambda k: self.br_frame0(k, "repl"),
                                 tip=lambda it: self.br_tip(it, "repl"), on_double=lambda it: self.flip_right(False))
         self.bpanel = self.build_panel(outer); self.build_on = False
+        self.spanel = self.scan_panel(outer); self.scan_on = False
         self.gpanel = self.game_panel(outer); self.game_on = False
         self.br_all_btn = btn(self.br.bar, "Show all", self.br_show_all)
         Tip(self.br_all_btn, lambda e: "Show every replacer in the view, not only the ones for the NPC picked on the left")
@@ -2438,7 +3186,10 @@ class Editor:
     def pick_file(self):
         s = self.flb.curselection()
         if not s: return
-        self.fi = self.fmap[s[0]]; f = self.files[self.fi]; self.fill_records()
+        a = self.flb.index("active")          # several selected (for a body scan): show the last clicked one
+        row = a if a in s else (self.fmap.index(self.fi) if self.fi in self.fmap and self.fmap.index(self.fi) in s else s[0])
+        if len(s) > 1 and self.fmap[row] == self.fi: return     # only the selection grew
+        self.fi = self.fmap[row]; f = self.files[self.fi]; self.fill_records()
         if f.error:
             self.msg.config(text=f"{f.name} is not valid JSON ({f.error}). Read with fixes: {', '.join(f.fixes) or 'none'}. "
                                  "Saving writes strict JSON.")
@@ -2614,7 +3365,7 @@ class Editor:
         else:
             w = self.w[key]
             if w["kind"] == "taggroup":
-                g = key.split(":", 1)[1]; v = tag_word(w["var"].get()); v = None if v in ("", TAG_NONE) else v
+                g = key.split(":", 1)[1]; v = tag_word(w["var"].get(), g); v = None if v in ("", TAG_NONE) else v
                 set_group_tag(r, g, v)
                 if g in TAG_FOLLOWS_NPC and pm is None: self.tag_to_twins(r, g, v)
             elif w["kind"] == "look":
@@ -3801,6 +4552,7 @@ class Editor:
     def flip_right(self, on=None):
         on = (not self.br.on) if on is None else on
         if on and self.build_on: self.toggle_build(False)
+        if on and self.scan_on: self.toggle_scan(False)
         if on == self.br.on: return
         if on:
             self.br.frame.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
@@ -3949,6 +4701,7 @@ class Editor:
         if on == self.build_on: return
         if on:
             if self.br.on: self.flip_right(False)
+            if self.scan_on: self.toggle_scan(False)
             self.bpanel.pack(fill="both", expand=True, after=self.rform); self.rform.pack_forget()
         else:
             self.rform.pack(fill="both", expand=True, before=self.bpanel); self.bpanel.pack_forget()
@@ -6081,6 +6834,12 @@ class Editor:
             m.add_command(label="Edit (Paint or your image editor)", command=R("Edit", lambda: (self._shell(cur, "edit"), self.ctx_watch(paths))))
             m.add_command(label="Open with…", command=R("Open with", lambda: (self.open_with(cur), self.ctx_watch(paths))))
             m.add_separator()
+            if self.bs_parse(cur)["kind"] != "other":
+                m.add_command(label="Scan body areas (this image)", command=R("Scan body areas", lambda: self.bs_scan_paths([cur], False)))
+                if len(paths) > 1:
+                    m.add_command(label=f"Scan body areas (all {len(paths)} frames)",
+                                  command=R("Scan body areas", lambda: self.bs_scan_paths(list(paths), True)))
+                m.add_separator()
             m.add_command(label="Highlight JSONs using it", command=R("Highlight", lambda: self.highlight_users(cur)))
             if getattr(self, "_hl", None): m.add_command(label="Clear highlight", command=self.clear_highlight)
             m.add_separator()
@@ -6148,8 +6907,12 @@ class Editor:
         i = self.flb.nearest(e.y); bb = self.flb.bbox(i)
         if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or i >= len(self.fmap): return
         fi = self.fmap[i]; f = self.files[fi]; p = Path(f.path); R = lambda t, fn: (lambda: self.ctx_run(t, fn))
-        if fi != self.fi: self.flb.selection_clear(0, "end"); self.flb.selection_set(i); self.pick_file()
+        if i not in self.flb.curselection(): self.flb.selection_clear(0, "end"); self.flb.selection_set(i); self.pick_file()
+        sel = [self.fmap[k] for k in self.flb.curselection() if k < len(self.fmap)] or [fi]
         m = self._menu()
+        m.add_command(label="Scan body areas" + (f" ({len(sel)} files)" if len(sel) > 1 else ""),
+                      command=R("Scan body areas", lambda: self.bs_scan_files(sel)))
+        m.add_separator()
         sh = getattr(self.app, "shuffle", None)
         if sh is not None:
             m.add_command(label="Open in Shuffle editor", command=R("Open in Shuffle editor", lambda: sh.open_rules_file(p.name)))
@@ -6256,7 +7019,7 @@ class Editor:
             if not any_item:
                 cur = c.find_withtag("current"); tags = c.gettags(cur[0]) if cur else ()
                 if cur and ((cur[0] == self.views["repl"]["flat"].item and not self.pf_on.get()) or "pfocus" in tags or "bigbtn" in tags
-                            or "var" in tags or "pmark" in tags): return
+                            or "var" in tags or "pmark" in tags or "bodymask" in tags): return
             self._pan = dict(x=e.x, y=e.y, dx=getattr(self, "zoom_dx", 0.0), dy=getattr(self, "zoom_dy", 0.0), moved=False)
         def move(e):
             p = getattr(self, "_pan", None)
@@ -6717,6 +7480,7 @@ class Editor:
                 for v in self.views.values(): v["flat"].draw(); v["portrait"].draw()
                 if self.ss_on.get(): self.ss_frame_tick()
                 self.mo_tick()
+                self.bm_tick()
         except Exception:
             pass
         self.cv.after(20, self.tick)
