@@ -1,6 +1,6 @@
 """Body scan: anime detectors find breasts / butt / crotch boxes (-> body mask), a booru tagger gives breast / butt size
 (-> NpcTags "Breasts:<Size>" / "Butt:<Size>"). Models and settings from tools/body-scan/MODELS.md (tested 2026-12-23).
-The models are downloaded on first use into %APPDATA%/DfmodPacker/models (never bundled: booru_yolo has no licence
+The models are downloaded on first use into a models folder next to the exe (never bundled: booru_yolo has no licence
 for redistribution) and checked by size + sha256. onnxruntime runs them on the CPU.
 """
 import csv, hashlib, os, urllib.request
@@ -44,7 +44,7 @@ BARE = "Not clothed"
 
 
 # Models we may share (Apache-2.0: the tagger) also sit on this repo's "models-1" GitHub release (made once by CI, with the
-# licence), tried before huggingface.co; that release's DfmodPacker-models.zip unpacked next to the exe (a models folder) works too.
+# licence), tried before huggingface.co; that release's DfmodPacker-models.zip unpacked next to the exe (its models folder) works too.
 # booru_yolo has no licence, so it (and the crotch detector, licence unchecked) only ever comes from huggingface.co.
 GH_MODELS = "https://github.com/MasterRoshiHehe/DFU-Weeberfall-Dev-Tool/releases/download/models-1/"
 SHARED = ("tagger", "tags")
@@ -60,24 +60,17 @@ def host(key):
 
 
 def model_dir():
-    base = os.environ.get("APPDATA") or str(Path.home())
-    return Path(base) / "DfmodPacker" / "models"
-
-
-def side_dirs():
-    """The models folder next to the exe (or the source files): where the release's models zip is unpacked."""
+    """The models folder next to the exe (or next to the source files when run from source). User 12-23: never AppData."""
     import sys
     base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
-    return [base / "models"]
+    return base / "models"
 
 
 def find(key):
-    m = MODELS[key]
-    for d in [model_dir()] + side_dirs():
-        p = d / m["file"]
-        try:
-            if p.is_file() and p.stat().st_size == m["size"]: return p
-        except OSError: pass
+    m = MODELS[key]; p = model_dir() / m["file"]
+    try:
+        if p.is_file() and p.stat().st_size == m["size"]: return p
+    except OSError: pass
     return None
 
 
