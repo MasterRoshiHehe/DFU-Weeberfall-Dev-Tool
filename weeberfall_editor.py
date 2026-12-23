@@ -1232,7 +1232,17 @@ class Editor:
         self.bm_scan_btn = btn(b2, "Scan", lambda: self.toggle_scan()); self.bm_scan_btn.pack(side="left", padx=(12, 0))
         Tip(self.bm_scan_btn, lambda e: "Body scan settings and results (in the right column; this button closes it again). "
                                         "Anime detectors find the breasts / butt / crotch, a tagger suggests size tags and clothing.")
-        self.bm_info = olab(bp, "", fg=DIM, wraplength=420, justify="left"); self.bm_info.grid(row=3, column=0, sticky="w", pady=(3, 0))
+        b3 = tk.Frame(bp, bg=PANEL); b3.grid(row=3, column=0, sticky="w", pady=(3, 0))
+        bfs_ = btn(b3, "From sprite", self.bm_from_sprite); bfs_.pack(side="left")
+        Tip(bfs_, lambda e: "Make this portrait's mask from the sprite's mask, using the portrait spot (Spots page) that places "
+                            "this portrait (Up or Down) on the sprite. Cut to where the portrait has art. Undo takes it back.")
+        bcp_ = btn(b3, "Copy", self.bm_copy); bcp_.pack(side="left", padx=(8, 0))
+        Tip(bcp_, lambda e: "Copy the mask shown now (portrait or sprite) to paste it on another picture.")
+        bps_ = btn(b3, "Paste", self.bm_paste); bps_.pack(side="left", padx=(4, 0))
+        Tip(bps_, lambda e: "Paste the copied mask on the picture shown now (scaled to its size). Undo takes it back. "
+                            "Happy/Angry and later frames already use the Neutral / frame 0 mask when they have none of their own.")
+        olab(b3, "Keys: E eraser, B breasts/butt, Ctrl+wheel brush", fg=DIM, size=10).pack(side="left", padx=(10, 0))
+        self.bm_info = olab(bp, "", fg=DIM, wraplength=640, justify="left"); self.bm_info.grid(row=4, column=0, sticky="w", pady=(3, 0))
         # -- Files: portrait files, frames, sounds, where the original comes from
         fp = P["files"]
         r3b = tk.Frame(fp, bg=PANEL); r3b.pack(anchor="w")
@@ -1272,7 +1282,7 @@ class Editor:
                  "Drag to move, corners to resize, arrow keys nudge (Shift = 10 px), + / - resize, [ ] rotate. Saved as MouthOverlay.",
         "body": "Body mask: paint where the breasts, butt and crotch are on the portrait picked in Up/Down + expression, or on "
                 "the sprite. Conversation Mode's Touch reads it. Saved as Textures/BodyMasks/BodyMask_<image>.png in the Weeberfall "
-                "mod when you let go of the mouse.",
+                "mod when you let go of the mouse. Keys: E eraser, B breasts/butt, Ctrl+wheel brush size.",
         "files": "Portrait file list, fill missing frames, sprite sounds, and where the original NPC's art comes from.",
     }
 
@@ -1493,8 +1503,7 @@ class Editor:
         ed = self.bm_editable(); xy = self.bm_xy(e)
         if ed is None or xy is None: return
         mp, m = ed; x, y = xy[0], xy[1]
-        prev = mp.read_bytes() if mp.is_file() else None
-        self._bm_undo_stack = (getattr(self, "_bm_undo_stack", []) + [(mp, prev)])[-30:]
+        self.bm_push_undo(mp); self.cv.focus_set()
         part = None if self.bm_part.get() == "Eraser" else self.bm_part.get()
         if self.bm_fill.get():
             BM.fill(m, x, y, part); self._bm_drag = None; self.bm_commit(mp, m); return
@@ -1550,6 +1559,71 @@ class Editor:
         except Exception as ex: return messagebox.showerror("Body mask", f"Could not undo {mp.name}:\n{ex}")
         self._bm_masks.pop(str(mp), None); self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None
         self.bm_tick(); self.bm_show_info(); self.say(f"Undone: {mp.name}.")
+
+    def bm_push_undo(self, mp):
+        self._bm_undo_stack = (getattr(self, "_bm_undo_stack", []) + [(mp, mp.read_bytes() if mp.is_file() else None)])[-30:]
+
+    def bm_from_sprite(self):
+        """Portrait mask from the sprite's mask through PortraitFocus: the portrait square sits at (X, Y) on the billboard,
+        side Size x billboard height (docs/portrait-focus.md)."""
+        if self.bm_target.get() != "portrait": return self.say("Pick Paint on: Portrait first (this copies the sprite's mask onto it).")
+        r = self.cur(); md = self.bm_dir(); st = self.bm_state()
+        if r is None or md is None or st is None: return self.say("Nothing to paint on here.")
+        ra, rr = r.get("ReplaceTextureArchive"), r.get("ReplaceTextureRecord")
+        sp = list(self.index.flat_frames(ra, rr)) if isinstance(ra, int) and isinstance(rr, int) and ra > 0 else []
+        sf = BM.lookup(md, Path(sp[0]).stem) if sp else None
+        sm = BM.load(sf) if sf else None
+        if sm is None: return self.say("This NPC's sprite has no body mask yet: scan or paint the sprite first.")
+        part, _ = self.mo_key(); X, Y, S = self.pf_get(r, part)
+        R = self.pf_rect()
+        if R: ratio = R[3] / max(1e-6, R[2])                 # billboard height / width as shown (stretched like in game)
+        else:
+            try: w0, h0 = D.open_rgba(sp[0]).size; ratio = h0 / w0
+            except Exception: ratio = sm.height / sm.width
+        mp, img = st[0], st[1]
+        try: art = D.open_rgba(img)
+        except Exception: return self.say("Could not read the portrait.")
+        mw, mh = BM.mask_size(art.size); sw, sh = sm.size
+        a, c = S * ratio * sw / mw, (X - 0.5 * S * ratio) * sw
+        e, f = S * sh / mh, (Y - 0.5 * S) * sh
+        m = sm.transform((mw, mh), Image.AFFINE, (a, 0, c, 0, e, f), resample=Image.NEAREST, fillcolor=(0, 0, 0, 0))
+        cut = art.getchannel("A").resize((mw, mh), Image.BILINEAR).point(lambda v: 255 if v >= 128 else 0)
+        m.putalpha(Image.composite(m.getchannel("A"), Image.new("L", m.size, 0), cut))
+        if BM.is_empty(m): return self.say(f"The sprite's mask does not reach this portrait's {part} spot (check it on the Spots page).")
+        self.bm_push_undo(mp); self.bm_commit(mp, m)
+        self.say(f"{mp.name}: made from the sprite's mask through the {part} spot ({', '.join(BM.parts_in(m))}). Undo takes it back.")
+
+    def bm_copy(self):
+        st = self.bm_state()
+        if st is None or st[2] is None or BM.is_empty(st[2]): return self.say("No mask here to copy.")
+        self._bm_clip = (st[2].copy(), Path(st[1]).name); self.say(f"Copied the mask of {Path(st[1]).name}. Paste puts it on another picture.")
+
+    def bm_paste(self):
+        clip = getattr(self, "_bm_clip", None)
+        if not clip: return self.say("Copy a mask first.")
+        ed = self.bm_editable()
+        if ed is None: return
+        mp, cur = ed; m = clip[0].resize(cur.size, Image.NEAREST)
+        self.bm_push_undo(mp); self.bm_commit(mp, m)
+        self.say(f"{mp.name}: pasted the mask of {clip[1]}. Undo takes it back.")
+
+    def bm_hotkey(self, e, what):
+        """Body page keys: E = eraser, B = brush (Breasts <-> Butt). Not while typing in a field."""
+        if not self.bm_on.get() or not self.cv.winfo_ismapped(): return None
+        w = self.app.focus_get()
+        if isinstance(w, (tk.Entry, tk.Text, tk.Spinbox, ttk.Entry, ttk.Combobox)): return None
+        if what == "eraser": self.bm_part.set("Eraser")
+        else: self.bm_part.set("Butt" if self.bm_part.get() == "Breasts" else "Breasts")
+        self.say(f"Body mask: {self.bm_part.get()}"); return "break"
+
+    def bm_wheel(self, e, d):
+        """Ctrl+wheel on the Body page = brush size; elsewhere it zooms as before."""
+        if not self.bm_on.get(): return self.wheel_zoom(e, d)
+        self.bm_size.set(min(40, max(1, self.bm_size.get() + (1 if d > 0 else -1))))
+        self.app.cfg["bm_size"] = self.bm_size.get(); self.save_cfg_soon()
+        try: self.bm_hover(e)
+        except Exception: pass
+        return "break"
 
     # ---------- body scan (bodyscan.py): settings + background scan + review (spec 2b); replaces the right menu like Build
     BS_PARTS = tuple(n for n, _ in BM.PARTS)
@@ -6674,6 +6748,11 @@ class Editor:
                 self.cv.tag_bind(self.views[k][part].item, "<Double-Button-1>", lambda e, k=k, p=part: self.edit_image(k, p))
         # zoom: wheel over either sprite; right-click a sprite = back to fit
         self.cv.bind("<MouseWheel>", lambda e: self.wheel_zoom(e, 1 if e.delta > 0 else -1), add="+")
+        self.cv.bind("<Control-MouseWheel>", lambda e: self.bm_wheel(e, 1 if e.delta > 0 else -1))
+        self.cv.bind("<Control-Button-4>", lambda e: self.bm_wheel(e, 1)); self.cv.bind("<Control-Button-5>", lambda e: self.bm_wheel(e, -1))
+        top = self.cv.winfo_toplevel()
+        for k_, w_ in (("e", "eraser"), ("E", "eraser"), ("b", "brush"), ("B", "brush")):
+            top.bind(f"<KeyPress-{k_}>", lambda e, w_=w_: self.bm_hotkey(e, w_), add="+")
         self.cv.bind("<Button-4>", lambda e: self.wheel_zoom(e, 1), add="+")
         self.cv.bind("<Button-5>", lambda e: self.wheel_zoom(e, -1), add="+")
         self.bind_ctx()
