@@ -933,7 +933,7 @@ class Editor:
         btn(top, "Check", self.check_dialog, accent=True).pack(side="right")
         self.mig_btn = btn(top, "Migrate", self.migrate_btn)
         Tip(self.mig_btn, lambda e: "Move the Conversation Mode / Dynamic Portraits / censor keys (portrait focus, tags, mouth, NPC tags, "
-                                    "Look...) out of your NPCFR files into FlatReplacements-CM next to them. Shown until it is done once")
+                                    "Look...) out of your NPCFR files into ConversationMode next to them. Shown until it is done once")
         self.build_filter(f)
         self.lists = L = tk.Frame(f, bg=PANEL); L.pack(fill="both", expand=True)
         self.build_patch_mode(f)
@@ -1966,7 +1966,7 @@ class Editor:
                 widget.pack(side="left", fill="x", expand=True)
                 lb_ = btn(cell, "For file", self.look_for_file); lb_.pack(side="right", padx=(3, 0))
                 Tip(lb_, lambda e: "Make this record's Role the default of the whole file (every record without its own Role "
-                                   "uses it). Saved in the file's FlatReplacements-CM sidecar (\"Default\").")
+                                   "uses it). Saved in the file's ConversationMode sidecar (\"Default\").")
                 Tip(widget, lambda e: ("Censored version: " if self.cen_portrait.get() else "")
                     + "the role this NPC plays in Conversation Mode instead of its vanilla job (the bard fix). Any Role turns "
                       "the Bards guild lines, knowledge and \"Bard\" job answer off; Courtesan also turns the Red Lantern "
@@ -2266,7 +2266,7 @@ class Editor:
         except Exception: pass
 
     def migrate_btn(self):
-        """One click: every CM key of your NPCFR files goes into FlatReplacements-CM/<same name> (npcfr.migrate_folder
+        """One click: every CM key of your NPCFR files goes into ConversationMode/<same name> (npcfr.migrate_folder
         checks it three times and changes nothing if anything is off)."""
         npc = self.npcfr_folder()
         if not npc: return messagebox.showinfo("Migrate", "Set the NPCFR folder under Folders first.")
@@ -2275,8 +2275,8 @@ class Editor:
         if not messagebox.askyesno("Migrate", f"Move the Conversation Mode, Dynamic Portraits and censor keys out of the files in\n{npc}\n"
                                    f"into\n{npc.parent / N.SIDE_FOLDER}\n\nThe NPC Flat Replacer keys stay exactly as they are. "
                                    "Everything is checked before and after writing; if any check fails nothing is changed. "
-                                   "The old files go to the Recycle Bin.\n\nThe game needs Conversation Mode 0.99.12, Dynamic "
-                                   "Portraits 1.12.1 and WeeberfallCensor 1.1.1 or newer to read the new folder.\n\nMove them now?"):
+                                   "The old files go to the Recycle Bin.\n\nThe game needs the versions of Conversation Mode, "
+                                   "Dynamic Portraits, WeeberfallCensor and the game link that read this folder.\n\nMove them now?"):
             return
         with self.busy("Moving the CM keys…"):
             try: ok, lines = N.migrate_folder(npc, D.trash_many)
@@ -2563,7 +2563,7 @@ class Editor:
         r = self.cur(); f = self.rec_file()
         if r is None or f is None: return self.say("Pick a record of one of your files first.")
         if not f.side_mode():
-            return self.say("File defaults live in the FlatReplacements-CM sidecar: click Migrate (top left) first.")
+            return self.say("File defaults live in the ConversationMode sidecar: click Migrate (top left) first.")
         k = self.K_LOOK; v = r.get(k); role = v.get("Role") if isinstance(v, dict) else None
         d = f.side_default
         if role: d[k] = {"Role": role}

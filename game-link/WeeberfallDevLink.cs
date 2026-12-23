@@ -38,7 +38,7 @@ namespace WeeberfallDevLink
 {
     public class DevLink : MonoBehaviour
     {
-        public const string Version = "1.8.8";
+        public const string Version = "1.8.9";
         static Mod mod;
         public static DevLink Instance;
 
@@ -538,7 +538,7 @@ namespace WeeberfallDevLink
                 foreach (var f in Directory.GetFiles(dir))
                 {
                     var n = Path.GetFileName(f);
-                    // 1.8.8: CM / DP / censor keys may live in FlatReplacements-CM/<same name> (sidecar files); merge them
+                    // 1.8.8 (folder renamed 1.8.9): CM / DP / censor keys may live in ConversationMode/<same name> (sidecar files); merge them
                     // in like CM and DP do, so a live reload keeps them. The tool's own texts (Overlay) already have them.
                     try { texts[n] = NpcSidecar.Merge(n, File.ReadAllText(f)); names.Add(n); } catch { }
                 }
@@ -2228,7 +2228,7 @@ namespace WeeberfallDevLink
 
     // NPC SIDECAR FILES (censor step 2, user go 2026-12-23 03:04; format doc research/npc-sidecar-format.md).
     // Everything that is not NPC Flat Replacer's own data (portrait spots, tags, mouth places, NPC tags, censor keys,
-    // look, Lower borrow) lives in StreamingAssets/FlatReplacements-CM/<same file name as the NPCFR json>, so the NPCFR
+    // look, Lower borrow) lives in StreamingAssets/ConversationMode/<same file name as the NPCFR json>, so the NPCFR
     // JSONs stay plain NPCFR. A reader calls Merge(npcfrFileName, npcfrText) and parses the result as before: each
     // record gets the sidecar keys merged in. Order per key: the sidecar record (matched by replacer identity:
     // ReplaceTextureArchive + ReplaceTextureRecord + FlatPortrait, + FlatTextureName for custom-name records), then the
@@ -2240,7 +2240,7 @@ namespace WeeberfallDevLink
         // Ported from Builder 2's NpcSidecar.template.cs (format doc research/npc-sidecar-format.md) for link 1.8.8, plus a
         // cache of the merged text (the tool rebuilds NPCFR's table on every edit).
         static readonly Dictionary<string, KeyValuePair<string, string>> mergedCache = new Dictionary<string, KeyValuePair<string, string>>(StringComparer.OrdinalIgnoreCase);
-        public const string Folder = "FlatReplacements-CM";
+        public const string Folder = "ConversationMode";
         public static readonly string[] Keys = {
             "PortraitFocus", "PortraitFocusCen", "PortraitTags", "PortraitTagsCen", "MouthOverlay", "MouthOverlayCen",
             "NpcTags", "CensoredHide", "Look", "LookCen", "CenLowerFrom" };

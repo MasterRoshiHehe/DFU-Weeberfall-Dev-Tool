@@ -4,9 +4,9 @@ from pathlib import Path
 import npc_sidecar as SC          # the sidecar format's reference code (Builder 2, md5 7103aeb5): keys, identity, reader merge, verify
 
 # ---- sidecar files (censor step 2, format research/npc-sidecar-format.md): CM/DP/censor keys live in
-# <NPCFR folder>/../FlatReplacements-CM/<same file name>; the editor shows them merged into the records like before.
+# <NPCFR folder>/../ConversationMode/<same file name>; the editor shows them merged into the records like before.
 CM_KEYS = list(SC.KEYS)
-SIDE_FOLDER = "FlatReplacements-CM"
+SIDE_FOLDER = "ConversationMode"
 _MISSING = object()
 
 
@@ -97,11 +97,13 @@ def _views_equal(before_n, before_s, after_n, after_s):
 
 
 def needs_migrate(npcfr_dir):
-    """True while the folder has no FlatReplacements-CM folder yet and some record still carries a CM key (the Migrate
-    button shows only then; after the move every save keeps the keys in the sidecars)."""
+    """True while some NPCFR file still carries a CM key and has no sidecar of its own in ConversationMode yet (the
+    Migrate button shows only then; after the move every save keeps the keys in the sidecars)."""
     d = Path(npcfr_dir) if npcfr_dir else None
-    if not d or not d.is_dir() or (d.parent / SIDE_FOLDER).is_dir(): return False
+    if not d or not d.is_dir(): return False
+    sd = d.parent / SIDE_FOLDER
     for name in SC.json_files(str(d)):
+        if (sd / name).is_file(): continue
         try: data = json.loads((d / name).read_bytes().decode("utf-8-sig"))
         except Exception: continue
         if isinstance(data, list) and any(isinstance(r, dict) and any(k in r for k in CM_KEYS) for r in data): return True
@@ -109,7 +111,7 @@ def needs_migrate(npcfr_dir):
 
 
 def migrate_folder(npcfr_dir, trash_many=None):
-    """One-click migration of every NPCFR json in npcfr_dir: the CM keys move into FlatReplacements-CM/<same name>.
+    """One-click migration of every NPCFR json in npcfr_dir: the CM keys move into ConversationMode/<same name>.
     Rules (format doc section 7): everything is built in memory first; it refuses (writes nothing) when one replacer's
     records carry different CM data or a file is not valid JSON; it checks the result twice before writing (own check
     + the reference verify) and once more on disk afterwards, and puts the old files back if that fails. Replaced files
