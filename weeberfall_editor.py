@@ -1647,6 +1647,7 @@ class Editor:
         self.bs_bsize = tk.BooleanVar(value=cfg.get("bs_bsize", True)); self.bs_usize = tk.BooleanVar(value=cfg.get("bs_usize", True))
         self.bs_cloth = tk.BooleanVar(value=cfg.get("bs_cloth", True)); self.bs_pad = tk.BooleanVar(value=cfg.get("bs_pad", True))
         self.bs_frames = tk.StringVar(value=cfg.get("bs_frames", "first"))
+        self.bs_fem = tk.BooleanVar(value=cfg.get("bs_fem", True)); self.bs_male = tk.BooleanVar(value=cfg.get("bs_male", False))
         th0 = cfg.get("bs_th") or {}
         self.bs_th = {p: tk.StringVar(value=str(th0.get(p, BS.THRESH["crotch"]["Crotch"] if p == "Crotch" else BS.THRESH["parts"][p])))
                       for p in self.BS_PARTS}
@@ -1656,9 +1657,11 @@ class Editor:
                 try: th[p] = min(0.95, max(0.05, float(v.get())))
                 except ValueError: pass
             cfg.update(bs_masks=self.bs_masks.get(), bs_parts={p: v.get() for p, v in self.bs_part.items()}, bs_bsize=self.bs_bsize.get(),
-                       bs_usize=self.bs_usize.get(), bs_cloth=self.bs_cloth.get(), bs_pad=self.bs_pad.get(), bs_frames=self.bs_frames.get(), bs_th=th)
+                       bs_usize=self.bs_usize.get(), bs_cloth=self.bs_cloth.get(), bs_pad=self.bs_pad.get(), bs_frames=self.bs_frames.get(), bs_th=th,
+                       bs_fem=self.bs_fem.get(), bs_male=self.bs_male.get())
             self.save_cfg_soon()
-        for v in (self.bs_masks, self.bs_bsize, self.bs_usize, self.bs_cloth, self.bs_pad, self.bs_frames, *self.bs_part.values(), *self.bs_th.values()):
+        for v in (self.bs_masks, self.bs_bsize, self.bs_usize, self.bs_cloth, self.bs_pad, self.bs_frames, self.bs_fem, self.bs_male,
+                  *self.bs_part.values(), *self.bs_th.values()):
             v.trace_add("write", keep)
         olab(P, "Body scan", size=16).pack(anchor="w")
         def row(): r_ = tk.Frame(P, bg=PANEL); r_.pack(anchor="w", fill="x", pady=(3, 0)); return r_
@@ -1679,6 +1682,11 @@ class Editor:
         tick(r3, "Frame 0", self.bs_frames, "Scan only frame 0 of each picture (its mask covers every frame).", value="first")
         tick(r3, "All frames", self.bs_frames, "Scan every frame (each frame gets its own mask: for animations where the body moves).", value="all")
         tick(r3, "Pad", self.bs_pad, "Put a white border around the picture before detecting: finds much more on close-ups (on).")
+        r3b = row(); olab(r3b, "Records:").pack(side="left", padx=(0, 6))
+        tick(r3b, "Female", self.bs_fem, "Scan records whose NPC is female (Gender, or the replaced vanilla NPC's gender when the "
+             "record has none). Scan files / Scan records only; Scan picture always scans.")
+        tick(r3b, "Male", self.bs_male, "Scan records whose NPC is male (Gender, or the replaced vanilla NPC's gender when the "
+             "record has none). Off: male records are skipped.")
         olab(P, "Min score:").pack(anchor="w", pady=(3, 0)); r4 = row()
         for p in self.BS_PARTS:
             olab(r4, p, size=10).pack(side="left")
@@ -1692,9 +1700,13 @@ class Editor:
         b_ = btn(r5, "Scan files", self.bs_scan_selected); b_.pack(side="left")
         Tip(b_, lambda e: "Scan every portrait (Up, Down, expressions, Censored) and sprite used by the JSON files selected on the "
                           "left (Ctrl/Shift-click to pick several). Right-click files or pictures to scan them too.")
-        b_ = btn(r5, "Scan picture", self.bs_scan_shown); b_.pack(side="left", padx=(3, 0))
+        b_ = btn(r5, "Scan records", self.bs_scan_sel_recs); b_.pack(side="left", padx=(3, 0))
+        Tip(b_, lambda e: "Scan the portraits and sprites of the records selected in the record list (Ctrl/Shift-click to pick "
+                          "several). Right-click records to scan them too.")
+        r5b = row()
+        b_ = btn(r5b, "Scan picture", self.bs_scan_shown); b_.pack(side="left")
         Tip(b_, lambda e: "Scan the picture the Body page paints on (portrait or sprite).")
-        self.bs_stop_btn = btn(r5, "Stop", self.bs_stop); self.bs_stop_btn.pack(side="left", padx=(3, 0))
+        self.bs_stop_btn = btn(r5b, "Stop", self.bs_stop); self.bs_stop_btn.pack(side="left", padx=(3, 0))
         self.bs_prog = olab(P, "", wraplength=330, justify="left"); self.bs_prog.pack(anchor="w", pady=(4, 0))
         self.bs_sum = olab(P, "", fg=DIM, wraplength=330, justify="left"); self.bs_sum.pack(anchor="w", pady=(2, 0))
         bot = tk.Frame(P, bg=PANEL); bot.pack(side="bottom", fill="x", pady=(4, 0))
@@ -1786,18 +1798,53 @@ class Editor:
                 out += fr if every else fr[:1]
         return out
 
+    def bs_gender(self, r):
+        """0 male / 1 female / None unknown: the record's Gender, else the replaced vanilla flat's (FLATS.CFG; FlatReplacer
+        keeps the vanilla gender when Gender is missing or -1)."""
+        g = r.get("Gender")
+        if g in (0, 1): return g
+        ta, tr = r.get("TextureArchive"), r.get("TextureRecord")
+        if isinstance(ta, int) and isinstance(tr, int) and getattr(self, "a2", None) is not None and self.a2.ok:
+            try: return self.a2.flat_gender(ta, tr)
+            except Exception: return None
+        return None
+
+    def bs_scan_recs(self, recs, what):
+        """Scan the pictures of these records (list of record dicts), skipping the genders that are unticked."""
+        o = self.bs_opts(); paths = []; skipped = {0: 0, 1: 0}; unknown = 0
+        want = {0: self.bs_male.get(), 1: self.bs_fem.get()}
+        if not (want[0] or want[1]): return self.say("Tick Female and/or Male under Records in the scan settings first.")
+        for r in recs:
+            g = self.bs_gender(r)
+            if g is None: unknown += 1
+            elif not want[g]: skipped[g] += 1; continue
+            paths += self.bs_record_images(r, o["all"])
+        note = "; ".join(t for t in (f"{skipped[0]} male record(s) skipped" if skipped[0] else "",
+                                     f"{skipped[1]} female record(s) skipped" if skipped[1] else "",
+                                     f"{unknown} with unknown gender scanned" if unknown else "") if t)
+        self.bs_skip_note = note
+        if not paths: return self.say(f"{what}: no loose PNG portraits or sprites to scan" + (f" ({note})." if note else "."))
+        self.bs_start(paths, what + (f" ({note})" if note else ""))
+
+    def bs_scan_sel_recs(self):
+        if self.fi is None: return self.say("Pick a JSON file and select records on the left first.")
+        ris = [self.rmap[i] for i in self.rlb.curselection() if i < len(self.rmap)] or ([self.ri] if self.ri is not None else [])
+        if not ris: return self.say("Select one or more records in the record list first.")
+        self.bs_scan_record_ids(self.fi, ris)
+
+    def bs_scan_record_ids(self, fi, ris):
+        f = self.files[fi]; recs = [f.records[i] for i in ris if i < len(f.records)]
+        names = ", ".join(str(r.get("Description") or f"record {i + 1}") for i, r in zip(ris, recs[:3])) + (f" +{len(recs) - 3}" if len(recs) > 3 else "")
+        self.bs_scan_recs(recs, f"{len(recs)} record(s) in {f.name}: {names}")
+
     def bs_scan_selected(self):
         fis = [self.fmap[i] for i in self.flb.curselection() if i < len(self.fmap)] or ([self.fi] if self.fi is not None else [])
         if not fis: return self.say("Pick one or more JSON files on the left first.")
         self.bs_scan_files(fis)
 
     def bs_scan_files(self, fis):
-        o = self.bs_opts(); paths = []
-        for fi in fis:
-            for r in self.files[fi].records: paths += self.bs_record_images(r, o["all"])
         names = ", ".join(self.files[i].name for i in fis[:3]) + (f" +{len(fis) - 3}" if len(fis) > 3 else "")
-        if not paths: return self.say(f"{names}: no loose PNG portraits or sprites to scan.")
-        self.bs_start(paths, f"{len(fis)} file(s): {names}")
+        self.bs_scan_recs([r for fi in fis for r in self.files[fi].records], f"{len(fis)} file(s): {names}")
 
     def bs_scan_shown(self):
         paths = self.bm_paths()
@@ -6983,14 +7030,19 @@ class Editor:
         if start: self.cv.after(1000, self.check_watch)
 
     def ctx_record(self, e):
-        """Right-click a record: open its Interior Shuffle rules."""
+        """Right-click a record (or several selected): scan body areas, open its Interior Shuffle rules."""
         row = self.rlb.nearest(e.y); bb = self.rlb.bbox(row)
         if bb is None or not (bb[1] <= e.y <= bb[1] + bb[3]) or row >= len(self.rmap): return
-        if self.ri != self.rmap[row]: self.rlb.selection_clear(0, "end"); self.rlb.selection_set(row); self.pick_record()
+        if row not in self.rlb.curselection(): self.rlb.selection_clear(0, "end"); self.rlb.selection_set(row); self.pick_record()
         r = self.cur(); sh = getattr(self.app, "shuffle", None)
-        if r is None or sh is None: return
+        if r is None: return
+        fi = self.fi; ris = [self.rmap[i] for i in self.rlb.curselection() if i < len(self.rmap)] or [self.ri]
         m = self._menu()
-        m.add_command(label="Open in Shuffle editor", command=lambda: self.ctx_run("Open in Shuffle editor", lambda: sh.open_rule_for_record(r)))
+        m.add_command(label="Scan body areas" + (f" ({len(ris)} records)" if len(ris) > 1 else " (this record)"),
+                      command=lambda: self.ctx_run("Scan body areas", lambda: self.bs_scan_record_ids(fi, ris)))
+        if sh is not None:
+            m.add_separator()
+            m.add_command(label="Open in Shuffle editor", command=lambda: self.ctx_run("Open in Shuffle editor", lambda: sh.open_rule_for_record(r)))
         self._ctx = m
         try: m.tk_popup(e.x_root, e.y_root)
         finally: m.grab_release()

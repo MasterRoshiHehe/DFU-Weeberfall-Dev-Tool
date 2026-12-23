@@ -532,13 +532,19 @@ class Arena2:
                 for block in re.split(r"\r?\n\s*\r?\n", p.read_text("latin-1")):
                     ls = [l.strip() for l in block.strip().splitlines()]
                     try:
-                        a, r = (int(x) for x in ls[0].split()[:2]); self._flats[(a, r)] = (ls[1], int(re.match(r"-?\d+", ls[5]).group()))
+                        a, r = (int(x) for x in ls[0].split()[:2]); self._flats[(a, r)] = (ls[1], int(re.match(r"-?\d+", ls[5]).group()), ls[2])
                     except Exception: pass
         v = self._flats.get((archive, record))
         return v[1] if v else None
 
     def caption(self, archive, record):
         self.face_index(0, 0); v = self._flats.get((archive, record)); return v[0] if v else ""
+
+    def flat_gender(self, archive, record):
+        """FLATS.CFG gender of a vanilla flat: 0 male, 1 female (GENDERS), None if unknown ("1"/"2", "?" = ChildGard censored)."""
+        self.face_index(0, 0); v = self._flats.get((archive, record))
+        g = v[2].strip().lstrip("?").strip() if v and len(v) > 2 else ""
+        return {"1": 0, "2": 1}.get(g[:1])
 
 
 # ---- loose / mod files ----
