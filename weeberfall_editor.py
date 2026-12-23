@@ -1747,7 +1747,7 @@ class Editor:
         import queue, threading
         jobs = [self.bs_parse(p) for p in dict.fromkeys(str(p) for p in paths)]
         jobs = [j for j in jobs if j["kind"] != "other"]
-        self.bs_rows = []; self.bs_draw(); self.bs_sum.config(text="")
+        self.bs_rows = []; self.bs_empty = ""; self.bs_draw(); self.bs_sum.config(text="")
         self.bs_jobs = jobs; self.bs_res = {}; self.bs_o = o; self.bs_what = what; self.bs_t0 = time.time()
         self.bs_q = queue.Queue(); self.bs_cancel = threading.Event()
         self.bs_thread = threading.Thread(target=self.bs_work, args=(jobs, o, miss, self.bs_q, self.bs_cancel), daemon=True)
@@ -1881,13 +1881,31 @@ class Editor:
                                              title=f"{g}: {tag_show(g, want)}",
                                              detail=f"{self.bs_name(x)} ({len(recs)} record(s)); now: " +
                                                     (f"{', '.join(now)} (set by hand, kept unless ticked)" if now else "-")))
-        self.bs_rows = rows; self.bs_draw()
         n = len(self.bs_res); dt = time.time() - self.bs_t0
+        kinds = {j["kind"] for j in self.bs_jobs}
+        if rows: self.bs_empty = ""
+        elif not found:
+            self.bs_empty = (f"Nothing found in {n} picture(s): the detector saw no {' / '.join(p.lower() for p in o['parts'])} "
+                             "(a lower Min score finds more, with more mistakes). Nothing to apply.")
+        else:
+            self.bs_empty = (f"Parts found in {found} picture(s), but nothing to change: every mask, tag and clothing value "
+                             "already matches. Nothing to apply.")
+        if not rows and kinds == {"sprite"}:
+            self.bs_empty += "\n\nSprites only get masks; Breast size, Butt size and Clothing come from portraits."
+        if not rows: self.bs_empty += "\n\nThe Scan button on the Body page (lit while open) closes this panel."
+        self.bs_rows = rows; self.bs_draw()
         self.bs_prog.config(text=(f"Stopped after {n} of {len(self.bs_jobs)} picture(s)" if stopped else f"Scanned {n} picture(s)")
                                  + f" in {dt:.0f} s ({self.bs_what}).")
         self.bs_sum.config(text=f"{found} with parts, {nothing} with nothing found" + (f", {errors} unreadable" if errors else "")
                                 + (f", {male} male (no size tags)" if male else "") + f". {len(rows)} change(s) to review, "
                                 f"{sum(r['on'] for r in rows)} ticked. Nothing is written until Apply.")
+        self.cv.after(60, self.bs_relabel)
+
+    def bs_relabel(self):
+        """Draw the panel's text lines again once their new size is laid out (a label that grows can keep a blank image)."""
+        for lb in (self.bs_models, self.bs_prog, self.bs_sum):
+            try: lb.render()
+            except Exception: pass
 
     def bs_draw(self):
         cv = getattr(self, "bs_cv", None)
@@ -1895,7 +1913,9 @@ class Editor:
         cv.delete("all"); w = max(200, cv.winfo_width() - 6)
         self._bs_photos = []; self._bs_ys = []
         if not self.bs_rows:
-            cv.create_text(8, 8, anchor="nw", text="Scan results show here.", fill=DIM, width=w - 16)
+            t = getattr(self, "bs_empty", "") or ("Scan results show here. Nothing is written until Apply ticked.\n\n"
+                                                  "The Scan button on the Body page (lit while open) closes this panel.")
+            cv.create_text(8, 8, anchor="nw", text=t, fill=FG if getattr(self, "bs_empty", "") else DIM, width=w - 16)
             cv.config(scrollregion=(0, 0, w, 40)); return
         y = 2
         for n, r in enumerate(self.bs_rows):
@@ -1974,7 +1994,10 @@ class Editor:
                     t = json.loads(json.dumps(x.get(r["key"]))) if isinstance(x.get(r["key"]), dict) else {}
                     if t.get(r["mood"]) == r["entry"]: continue
                     t[r["mood"]] = json.loads(json.dumps(r["entry"])); N.set_field(x, r["key"], t); self.files[i].dirty = True; nrec += 1
-        self.bs_rows = [r for r in self.bs_rows if not r["on"]]; self.bs_draw(); self.bs_count()
+        self.bs_rows = [r for r in self.bs_rows if not r["on"]]
+        if not self.bs_rows: self.bs_empty = ("Applied. Masks are saved; tag changes are in the records (Save to keep them).\n\n"
+                                              "The Scan button on the Body page (lit while open) closes this panel.")
+        self.bs_draw(); self.bs_count()
         if fis:
             self._iss_cache = {}; self.fill_files()
             try:
@@ -1989,7 +2012,7 @@ class Editor:
 
     def bs_discard(self):
         if not self.bs_rows: return self.say("No scan results to discard.")
-        n = len(self.bs_rows); self.bs_rows = []; self.bs_draw(); self.bs_sum.config(text="")
+        n = len(self.bs_rows); self.bs_rows = []; self.bs_empty = ""; self.bs_draw(); self.bs_sum.config(text="")
         self.say(f"Discarded {n} scan result(s); nothing was written.")
 
     def pick_variant(self, low, mood):
