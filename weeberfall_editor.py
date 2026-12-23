@@ -395,8 +395,9 @@ class OText(tk.Label):
     Optional tick box / radio dot in front (see OCheck). config(text=, fg=) and cget work like a Label."""
     BOX = 13
 
-    def __init__(self, parent, text="", fg=TEXT, size=12, wraplength=0, anchor="w", justify="left", indicator=None, **kw):
+    def __init__(self, parent, text="", fg=TEXT, size=12, wraplength=0, anchor="w", justify="left", indicator=None, solid=False, **kw):
         super().__init__(parent, bd=0, highlightthickness=0, padx=0, pady=0, bg=PANEL, **kw)
+        self._solid = solid            # plain panel colour behind the text (boxes floating over the scene)
         self._text, self._fg, self._wrap, self._anchor, self._justify = text, fg, wraplength, anchor, justify
         self._font = df_font(size); self._ind = indicator; self._img = None; self._size = (0, 0)
         self.bind("<Configure>", self._on_conf)
@@ -450,7 +451,7 @@ class OText(tk.Label):
         if not lines and not self._ind: nw, nh = 1, 1
         aw, ah = (self.winfo_width(), self.winfo_height()) if self.winfo_ismapped() else (1, 1)
         W, H = max(nw, aw if aw > 1 else 0), max(nh, ah if ah > 1 else 0)
-        im = Glass.crop(self, W, H) if self.winfo_ismapped() else None
+        im = Glass.crop(self, W, H) if self.winfo_ismapped() and not getattr(self, "_solid", False) else None
         if im is None: im = Image.new("RGBA", (W, H), PANEL)
         dr = ImageDraw.Draw(im)
         x0 = 0 if self._anchor in ("w", "nw", "sw") else (W - nw) // 2 if self._anchor in ("center", "n", "s") else W - nw
@@ -2111,30 +2112,36 @@ class Editor:
     def bs_apply(self):
         rows = [r for r in self.bs_rows if r["on"]]
         if not rows: return self.say("No ticked rows to apply.")
-        fis = {i for r in rows for i, _ in r["recs"]}
-        if fis: self.snap(fi=sorted(fis))
-        nmask = nrec = 0
-        for r in rows:
-            if r["kind"] == "mask":
-                if self.bm_write(r["job"]["path"], r["res"]["mask"], by="scan", snap=False, refresh=False): nmask += 1
-            elif r["kind"] == "size":
-                for i, x in r["recs"]:
-                    if group_tag(x, r["group"]) != r["value"]: set_group_tag(x, r["group"], r["value"]); self.files[i].dirty = True; nrec += 1
-            elif r["kind"] == "cloth":
-                for i, x in r["recs"]:
-                    t = json.loads(json.dumps(x.get(r["key"]))) if isinstance(x.get(r["key"]), dict) else {}
-                    if t.get(r["mood"]) == r["entry"]: continue
-                    t[r["mood"]] = json.loads(json.dumps(r["entry"])); N.set_field(x, r["key"], t); self.files[i].dirty = True; nrec += 1
-        self.bs_rows = [r for r in self.bs_rows if not r["on"]]
-        if not self.bs_rows: self.bs_empty = ("Applied: masks and tags are in the records now (Save to keep them, Ctrl+Z undoes it).\n\n"
-                                              "The Scan button on the Body page (lit while open) closes this panel.")
-        self.bs_draw(); self.bs_count()
-        self._iss_cache = {}; self.fill_files()
-        try:
-            if self.cur() is not None: self.load_fields(self.cur())
-            self._lt_vis = None; self.lt_show()
-        except Exception: pass
-        self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None; self._bm_info_for = 0; self.bm_tick()
+        nm = sum(1 for r in rows if r["kind"] == "mask"); nt = len(rows) - nm
+        with self.busy("Applying the scan results…", tasks=[t for t, n in (("Body masks", nm), ("Tags", nt)) if n] + ["Refreshing the lists"]) as B:
+            fis = {i for r in rows for i, _ in r["recs"]}
+            if fis: self.snap(fi=sorted(fis))
+            nmask = nrec = km = kt = 0
+            for r in rows:
+                if r["kind"] == "mask":
+                    if self.bm_write(r["job"]["path"], r["res"]["mask"], by="scan", snap=False, refresh=False): nmask += 1
+                    km += 1; B.step("Body masks", km, nm, Path(r["job"]["path"]).name)
+                    continue
+                if r["kind"] == "size":
+                    for i, x in r["recs"]:
+                        if group_tag(x, r["group"]) != r["value"]: set_group_tag(x, r["group"], r["value"]); self.files[i].dirty = True; nrec += 1
+                elif r["kind"] == "cloth":
+                    for i, x in r["recs"]:
+                        t = json.loads(json.dumps(x.get(r["key"]))) if isinstance(x.get(r["key"]), dict) else {}
+                        if t.get(r["mood"]) == r["entry"]: continue
+                        t[r["mood"]] = json.loads(json.dumps(r["entry"])); N.set_field(x, r["key"], t); self.files[i].dirty = True; nrec += 1
+                kt += 1; B.step("Tags", kt, nt)
+            self.bs_rows = [r for r in self.bs_rows if not r["on"]]
+            if not self.bs_rows: self.bs_empty = ("Applied: masks and tags are in the records now (Save to keep them, Ctrl+Z undoes it).\n\n"
+                                                  "The Scan button on the Body page (lit while open) closes this panel.")
+            self.bs_draw(); self.bs_count()
+            self._iss_cache = {}; self.fill_files()
+            try:
+                if self.cur() is not None: self.load_fields(self.cur())
+                self._lt_vis = None; self.lt_show()
+            except Exception: pass
+            self._bm_ver = getattr(self, "_bm_ver", 0) + 1; self._bm_last = None; self._bm_info_for = 0; self.bm_tick()
+            B.done("Refreshing the lists")
         self.say(f"Applied: {nmask} mask(s) and {nrec} tag change(s) written to the records. Save to keep them (Ctrl+Z undoes it).")
 
     def bs_discard(self):
@@ -3141,8 +3148,13 @@ class Editor:
         if npc and npc.is_dir() and npc.name.lower() != "flatreplacements" and (npc / "FlatReplacements").is_dir():
             npc = npc / "FlatReplacements"
         self.status.config(text="Scanning folders…"); self.cv.update_idletasks()
-        self.a2 = D.Arena2(self.arena2_dir.get()); self.reload_index_only()
-        self.files = [N.NpcFile(p) for p in sorted(npc.glob("*.json"))] if npc and npc.is_dir() else []
+        with self.busy("Loading NPC files and textures…", tasks=["Scanning textures", "Reading NPC files"]) as B:
+            self.a2 = D.Arena2(self.arena2_dir.get()); self.reload_index_only(); B.done("Scanning textures", f"{len(self.index.files)} PNG/WAV")
+            js = sorted(npc.glob("*.json")) if npc and npc.is_dir() else []; files = []
+            for k, p_ in enumerate(js, 1):
+                files.append(N.NpcFile(p_)); B.step("Reading NPC files", k, len(js), p_.name)
+            if not js: B.done("Reading NPC files", "none")
+            self.files = files               # swapped in whole: repaints during the load still see the old list
         for f in self.files: f.source = None
         self.load_others()
         cats = sorted({r.get("Category") for f in self.files for r in f.records if r.get("Category")})
@@ -3774,11 +3786,13 @@ class Editor:
 
     def save_all(self):
         """Saves every changed Weeberfall / patch file. -> list of 'file: problem' for files that were not saved."""
-        bad = []; n = 0
-        for f in self.dirty_files():
-            probs = f.save()
-            if probs: bad.append(f"{f.name}: {probs[0][1]}")
-            else: n += 1
+        bad = []; n = 0; todo = self.dirty_files()
+        with self.busy("Saving…", tasks=["Saving files"]) as B:
+            for k, f in enumerate(todo, 1):
+                probs = f.save()
+                if probs: bad.append(f"{f.name}: {probs[0][1]}")
+                else: n += 1
+                B.step("Saving files", k, len(todo), f.name)
         ri = self.ri; self.fill_files(); self.fill_records()
         if ri is not None and ri in self.rmap: self.rlb.selection_set(self.rmap.index(ri))
         self.status.config(text=f"Saved {n} file(s)." + (f" {len(bad)} not saved: " + "; ".join(bad[:3]) if bad else "") + self.unbuilt_note())
@@ -3972,32 +3986,90 @@ class Editor:
         if sa: roots.append(sa / "Textures")
         return roots
 
-    def busy(self, text="Loading…"):
-        """In-window 'Loading' box over the editor while a slow step runs on the UI thread (no extra window)."""
+    def busy(self, text="Loading…", tasks=()):
+        """In-window progress box over the editor while a slow step runs on the UI thread (no extra window, user rule).
+        One bar per task: tasks named up front, or added by the first step() for a new name. step(task, done, total, detail)
+        moves a bar and lets Windows repaint (at most every 60 ms), so the window never shows "Not responding". While the box
+        is up it holds the mouse and keys, so nothing can be changed halfway. Nested busy() calls share the outer box."""
         ed = self
 
         class _Busy:
             def __enter__(self_):
                 ed._busy_n = getattr(ed, "_busy_n", 0) + 1
                 if ed._busy_n == 1:
+                    ed._busy_rows = {}; ed._busy_t = 0.0
                     try:
                         box = tk.Frame(ed.app, bg="#000000", bd=0)
-                        inner = tk.Frame(box, bg=PANEL, padx=26, pady=14); inner.pack(padx=2, pady=2)
-                        olab(inner, text, size=16).pack()
+                        inner = tk.Frame(box, bg=PANEL, padx=22, pady=12); inner.pack(padx=2, pady=2)
+                        ed._busy_title = olab(inner, text, size=16, solid=True); ed._busy_title.pack(anchor="w")
+                        ed._busy_inner = inner
                         box.place(relx=0.5, rely=0.45, anchor="center"); box.lift()
                         ed._busy_box = box; ed.app.config(cursor="watch")
-                        ed.app.update_idletasks(); ed.app.update()
+                        try: box.grab_set(); box.focus_set()
+                        except Exception: pass
                     except Exception: ed._busy_box = None
+                elif getattr(ed, "_busy_box", None) is not None and text:
+                    try: self_._prev = ed._busy_title.cget("text"); ed._busy_title.config(text=text)
+                    except Exception: pass
+                for t in tasks: self_.step(t, 0, 0)
+                self_.pump(force=True)
                 return self_
+
+            def row(self_, task):
+                r = ed._busy_rows.get(task)
+                if r is None and getattr(ed, "_busy_box", None) is not None:
+                    f = tk.Frame(ed._busy_inner, bg=PANEL); f.pack(anchor="w", fill="x", pady=(6, 0))
+                    lab = olab(f, task, size=12, solid=True); lab.pack(anchor="w")
+                    try:
+                        st = ttk.Style(); st.configure("Busy.Horizontal.TProgressbar", background="#b02020", troughcolor=BG,
+                                                       bordercolor="#000000", lightcolor="#d03030", darkcolor="#801010")
+                    except Exception: pass
+                    bar = ttk.Progressbar(f, orient="horizontal", mode="determinate", maximum=1, length=420,
+                                          style="Busy.Horizontal.TProgressbar")
+                    bar.pack(anchor="w", pady=(2, 0))
+                    r = ed._busy_rows[task] = dict(lab=lab, bar=bar, name=task)
+                return r
+
+            def step(self_, task, done, total, detail=""):
+                """Move the bar of this task (done of total; total 0 = waiting) and repaint now and then."""
+                r = self_.row(task)
+                if r is not None:
+                    try:
+                        r["bar"].config(maximum=max(1, total), value=min(done, max(1, total)) if total else 0)
+                        r["lab"].config(text=f"{task}: {done}/{total}" + (f"  {detail}" if detail else "") if total else
+                                        f"{task}: waiting" if done == 0 else f"{task}: done")
+                    except Exception: pass
+                self_.pump(force=bool(total) and done >= total)
+
+            def done(self_, task, detail=""):
+                r = self_.row(task)
+                if r is not None:
+                    try: r["bar"].config(maximum=1, value=1); r["lab"].config(text=f"{task}: done" + (f"  {detail}" if detail else ""))
+                    except Exception: pass
+                self_.pump(force=True)
+
+            def pump(self_, force=False):
+                if getattr(ed, "_busy_box", None) is None: return
+                now = time.time()
+                if not force and now - ed._busy_t < 0.06: return
+                ed._busy_t = now
+                try: ed.app.update_idletasks(); ed.app.update()
+                except Exception: pass
 
             def __exit__(self_, *a):
                 ed._busy_n -= 1
+                if ed._busy_n > 0 and getattr(self_, "_prev", None) is not None:
+                    try: ed._busy_title.config(text=self_._prev)
+                    except Exception: pass
                 if ed._busy_n == 0:
                     try:
-                        if ed._busy_box: ed._busy_box.destroy()
+                        if ed._busy_box:
+                            try: ed._busy_box.grab_release()
+                            except Exception: pass
+                            ed._busy_box.destroy()
                         ed.app.config(cursor="")
                     except Exception: pass
-                    ed._busy_box = None
+                    ed._busy_box = None; ed._busy_rows = {}
                 return False
         return _Busy()
 
