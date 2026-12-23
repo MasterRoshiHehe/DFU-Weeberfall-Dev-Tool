@@ -170,6 +170,21 @@ FIELDS.append(("CensoredHide", "Hide when censored", "flag", None, False))
 # Courtesan also turns the Red Lantern variants on; Entertainer only turns the bard parts off. CM: NpcRole:<word>.
 LOOK_ROLES = ("Courtesan", "Entertainer")
 FIELDS.append(("Look", "Role", "look", LOOK_ROLES, False))
+# Outfit look tags (research/npc-look-tags-brainstorm.md, user 2026-12-22/23): sidecar key "Outfit" (regular art) / "OutfitCen"
+# (the _Cen version), its own key so it never overrides a file default Look Role. Object keys:
+# "Type": Armour / Leather / Clothing / None (nude); "Exposure": Full / Partial / Bikini (one 3-step scale, named per outfit);
+# "Quality": Fine / Common / Ragged; "Garment" (Clothing only); "Exposed": bare parts ["Breasts:One"|"Breasts:Both", "Butt", "Crotch"].
+OUTFITS = (("Armour", "Armour"), ("Leather", "Leather armour"), ("Clothing", "Clothing"), ("None", "None (nude)"))
+EXPOSURES = ("Full", "Partial", "Bikini")
+EXPOSURE_NAMES = {"Armour": ("Full plate", "Partial", "Bikini armour"), "Leather": ("Full", "Partial", "Bikini"),
+                  "Clothing": ("Full", "Revealing", "Bikini")}
+QUALITIES = ("Fine", "Common", "Ragged")
+GARMENTS = ("Dress", "Robe", "Tunic", "Shirt+Trousers", "Skirt", "Wrap")
+OUTFIT_KEYS = ("Type", "Exposure", "Quality", "Garment", "Exposed")
+for _k, _t in (("LookOutfit", "Outfit"), ("LookExposure", "Exposure"), ("LookQuality", "Quality"), ("LookGarment", "Garment"),
+               ("LookBareBreasts", "Bare breasts"), ("LookBare", "Bare")):
+    FIELDS.append((_k, _t, "outfit", None, False))
+OUTFIT_FIELDS = ("LookOutfit", "LookExposure", "LookQuality", "LookGarment", "LookBareBreasts", "LookBare")
 # Censored view only: per mood, may the censored version borrow the regular Lower portrait (no _Low_Cen art)?
 LOWER_MOODS = (("Neutral", "Neutral"), ("Happy", "Hap"), ("Angry", "Ang"))
 FIELDS.append(("CenLowerFrom", "Lower borrow", "lowerfrom", None, False))
@@ -198,7 +213,7 @@ def set_group_tag(r, group, value):
     if value: tags.append(value)
     if tags: N.set_field(r, "NpcTags", tags)
     else: r.pop("NpcTags", None)
-SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags", "LookCen", "BodyMask", "BodyMaskCen"}   # body masks: Body page only
+SPEC_KEYS = {f[0] for f in FIELDS} | {"NpcTags", "LookCen", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen"}   # body masks: Body page only
 NEW_RECORD = {"Replacement": "", "Category": "", "Description": "", "Regions": [-1], "FactionId": -1, "BuildingType": -1,
               "QualityMin": 1, "QualityMax": 20, "NameBank": 0, "Gender": 1, "TextureArchive": 182, "TextureRecord": 0,
               "ReplaceTextureArchive": 69000, "ReplaceTextureRecord": 0, "FlatTextureName": "-1", "UseExactDimensions": False,
@@ -1647,6 +1662,7 @@ class Editor:
         self.bs_part = {p: tk.BooleanVar(value=(cfg.get("bs_parts") or {}).get(p, True)) for p in self.BS_PARTS}
         self.bs_bsize = tk.BooleanVar(value=cfg.get("bs_bsize", True)); self.bs_usize = tk.BooleanVar(value=cfg.get("bs_usize", True))
         self.bs_cloth = tk.BooleanVar(value=cfg.get("bs_cloth", True)); self.bs_pad = tk.BooleanVar(value=cfg.get("bs_pad", True))
+        self.bs_outfit = tk.BooleanVar(value=cfg.get("bs_outfit", True))
         self.bs_frames = tk.StringVar(value=cfg.get("bs_frames", "first"))
         self.bs_fem = tk.BooleanVar(value=cfg.get("bs_fem", True)); self.bs_male = tk.BooleanVar(value=cfg.get("bs_male", False))
         th0 = cfg.get("bs_th") or {}
@@ -1659,9 +1675,9 @@ class Editor:
                 except ValueError: pass
             cfg.update(bs_masks=self.bs_masks.get(), bs_parts={p: v.get() for p, v in self.bs_part.items()}, bs_bsize=self.bs_bsize.get(),
                        bs_usize=self.bs_usize.get(), bs_cloth=self.bs_cloth.get(), bs_pad=self.bs_pad.get(), bs_frames=self.bs_frames.get(), bs_th=th,
-                       bs_fem=self.bs_fem.get(), bs_male=self.bs_male.get())
+                       bs_fem=self.bs_fem.get(), bs_male=self.bs_male.get(), bs_outfit=self.bs_outfit.get())
             self.save_cfg_soon()
-        for v in (self.bs_masks, self.bs_bsize, self.bs_usize, self.bs_cloth, self.bs_pad, self.bs_frames, self.bs_fem, self.bs_male,
+        for v in (self.bs_masks, self.bs_bsize, self.bs_usize, self.bs_cloth, self.bs_pad, self.bs_frames, self.bs_fem, self.bs_male, self.bs_outfit,
                   *self.bs_part.values(), *self.bs_th.values()):
             v.trace_add("write", keep)
         olab(P, "Body scan", size=16).pack(anchor="w")
@@ -1673,6 +1689,8 @@ class Editor:
              "Conversation Mode's Touch reads it.")
         tick(r1, "Clothing", self.bs_cloth, "Fill the Down portrait tags (Tags page): the parts that show and their clothing "
              "(Clothed / Skimpy / Exposed / Not clothed / Covering), per expression. Skimpy is the weak spot.")
+        tick(r1, "Outfit", self.bs_outfit, "Suggest the Outfit tags (record panel: Outfit, Exposure, Quality, Garment, Bare parts) "
+             "from the sprite and the Up portraits, per regular / censored version. Rough guesses: check them.")
         r1b = row(); olab(r1b, "Parts:").pack(side="left", padx=(0, 6))
         for p in self.BS_PARTS:
             tick(r1b, p, self.bs_part[p], f"Look for the {p.lower()} (mask colour and the Down portrait tags).")
@@ -1748,7 +1766,7 @@ class Editor:
     def bs_need(self, opts=None):
         o = opts or self.bs_opts(); need = []
         if o["masks"] or o["cloth"]: need += ["parts", "crotch"]
-        if o["bsize"] or o["usize"] or o["cloth"]: need += ["tagger", "tags"]
+        if o["bsize"] or o["usize"] or o["cloth"] or o.get("outfit"): need += ["tagger", "tags"]
         return need
 
     def bs_show_models(self):
@@ -1766,7 +1784,8 @@ class Editor:
             except ValueError: pass
         parts = [p for p, v in self.bs_part.items() if v.get()]
         return dict(masks=self.bs_masks.get() and bool(parts), parts=parts, bsize=self.bs_bsize.get(), usize=self.bs_usize.get(),
-                    cloth=self.bs_cloth.get() and bool(parts), pad=self.bs_pad.get(), all=self.bs_frames.get() == "all", th=th)
+                    cloth=self.bs_cloth.get() and bool(parts), pad=self.bs_pad.get(), all=self.bs_frames.get() == "all", th=th,
+                    outfit=self.bs_outfit.get())
 
     @staticmethod
     def bs_parse(path):
@@ -1860,7 +1879,7 @@ class Editor:
     def bs_start(self, paths, what):
         if self.bs_thread is not None and self.bs_thread.is_alive(): return self.say("A body scan is already running (Stop it first).")
         o = self.bs_opts()
-        if not (o["masks"] or o["bsize"] or o["usize"] or o["cloth"]): return self.say("Nothing ticked to scan for (Body scan settings).")
+        if not (o["masks"] or o["bsize"] or o["usize"] or o["cloth"] or o["outfit"]): return self.say("Nothing ticked to scan for (Body scan settings).")
         try: import onnxruntime  # noqa: F401
         except Exception:
             return messagebox.showerror("Body scan", "onnxruntime is missing. The exe includes it; when running from source: "
@@ -1901,7 +1920,8 @@ class Editor:
                     q.put(("img", i, dict(error=str(ex)))); continue
                 det = o["masks"] or (o["cloth"] and j["kind"] == "portrait" and j["low"])
                 boxes = [b for b in sc.detect(im) if b[0] in o["parts"]] if det else []
-                tag = j["kind"] == "portrait" and (o["bsize"] or o["usize"] or (o["cloth"] and j["low"]))
+                tag = (j["kind"] == "portrait" and (o["bsize"] or o["usize"] or (o["cloth"] and j["low"]))) or \
+                      (o.get("outfit") and (j["kind"] == "sprite" or (j["kind"] == "portrait" and not j["low"])))
                 scores = sc.scores(im) if tag else None
                 mask = BM.from_boxes(im.size, boxes, art=im) if o["masks"] and boxes else None
                 th = im.copy(); th.thumbnail((44, 44))
@@ -1958,12 +1978,16 @@ class Editor:
     def bs_review(self, stopped=False):
         o = self.bs_o; rows = []; found = nothing = errors = male = 0
         sizes = {}                     # FlatPortrait -> [scores]
+        osp, opo = {}, {}              # outfit: (ra, rr, cen) / (fp, cen) -> [scores] from sprites and Up portraits
         for i, j in enumerate(self.bs_jobs):
             res = self.bs_res.get(i)
             if res is None: continue
             if res.get("error"): errors += 1; continue
             parts = sorted({b[0] for b in res["boxes"]}, key=self.BS_PARTS.index)
-            if res.get("scores") is not None and not j["cen"]: sizes.setdefault(j["fp"], []).append(res["scores"])
+            if res.get("scores") is not None and not j["cen"] and j["kind"] == "portrait": sizes.setdefault(j["fp"], []).append(res["scores"])
+            if res.get("scores") is not None and o.get("outfit"):
+                if j["kind"] == "sprite": osp.setdefault((j["ra"], j["rr"], j["cen"]), []).append(res["scores"])
+                elif j["kind"] == "portrait" and not j["low"]: opo.setdefault((j["fp"], j["cen"]), []).append(res["scores"])
             if o["masks"] or (o["cloth"] and j.get("low")):
                 if parts: found += 1
                 else: nothing += 1
@@ -2018,6 +2042,32 @@ class Editor:
                                              title=f"{g}: {tag_show(g, want)}",
                                              detail=f"{self.bs_name(x)} ({len(recs)} record(s)); now: " +
                                                     (f"{', '.join(now)} (set by hand, kept unless ticked)" if now else "-")))
+        if o.get("outfit") and (osp or opo):
+            seen = set()
+            for i, f in enumerate(self.files):
+                if getattr(f, "source", None) not in (None, "Patch"): continue
+                for x in f.records:
+                    ra, rr, fp = x.get("ReplaceTextureArchive"), x.get("ReplaceTextureRecord"), x.get("FlatPortrait")
+                    for cen in (False, True):
+                        if (ra, rr, fp, cen) in seen: continue
+                        sl = osp.get((ra, rr, cen), []) + opo.get((fp, cen), [])
+                        if not sl: continue
+                        seen.add((ra, rr, fp, cen))
+                        want = BS.outfit_from(sl)
+                        if not want: continue
+                        recs = [(i, x)] + self.npc_twins(x); key = "OutfitCen" if cen else "Outfit"
+                        curs = [self.outfit_of(y.get(key)) for _, y in recs]
+                        if all(c == want for c in curs): continue
+                        hand = any(curs)
+                        thumb = next((self.bs_res[k]["thumb"] for k, j in enumerate(self.bs_jobs) if k in self.bs_res
+                                      and "thumb" in self.bs_res[k] and j["cen"] == cen and
+                                      ((j["kind"] == "sprite" and (j["ra"], j["rr"]) == (ra, rr)) or (j["kind"] == "portrait" and j.get("fp") == fp))), None)
+                        now = next((c for c in curs if c), None)
+                        rows.append(dict(kind="outfit", on=not hand, hand=hand, key=key, value=want, recs=recs, thumb=thumb,
+                                         job=dict(kind="sprite", ra=ra, rr=rr, low=False, mood="", cen=cen, frame=0, recs=recs),
+                                         title=f"Outfit{' (Censored)' if cen else ''}: {self.outfit_text(want)}",
+                                         detail=f"{self.bs_name(x)} ({len(recs)} record(s)); now: " +
+                                                (f"{self.outfit_text(now)} (set by hand, kept unless ticked)" if now else "-")))
         n = len(self.bs_res); dt = time.time() - self.bs_t0
         kinds = {j["kind"] for j in self.bs_jobs}
         if rows: self.bs_empty = ""
@@ -2028,7 +2078,7 @@ class Editor:
             self.bs_empty = (f"Parts found in {found} picture(s), but nothing to change: every mask, tag and clothing value "
                              "already matches. Nothing to apply.")
         if not rows and kinds == {"sprite"}:
-            self.bs_empty += "\n\nSprites only get masks; Breast size, Butt size and Clothing come from portraits."
+            self.bs_empty += "\n\nSprites only get masks and Outfit; Breast size, Butt size and Clothing come from portraits."
         if not rows: self.bs_empty += "\n\nThe Scan button on the Body page (lit while open) closes this panel."
         self.bs_rows = rows; self.bs_draw()
         self.bs_prog.config(text=(f"Stopped after {n} of {len(self.bs_jobs)} picture(s)" if stopped else f"Scanned {n} picture(s)")
@@ -2125,6 +2175,10 @@ class Editor:
                 if r["kind"] == "size":
                     for i, x in r["recs"]:
                         if group_tag(x, r["group"]) != r["value"]: set_group_tag(x, r["group"], r["value"]); self.files[i].dirty = True; nrec += 1
+                elif r["kind"] == "outfit":
+                    vals = {k: r["value"].get(k) for k in OUTFIT_KEYS}
+                    for i, x in r["recs"]:
+                        if self.outfit_of(x.get(r["key"])) != r["value"]: self.set_look_vals(x, r["key"], vals); self.files[i].dirty = True; nrec += 1
                 elif r["kind"] == "cloth":
                     for i, x in r["recs"]:
                         t = json.loads(json.dumps(x.get(r["key"]))) if isinstance(x.get(r["key"]), dict) else {}
@@ -2879,6 +2933,36 @@ class Editor:
                       "the Bards guild lines, knowledge and \"Bard\" job answer off; Courtesan also turns the Red Lantern "
                       "variants on; Entertainer only turns the bard parts off. - = the vanilla job, as today. With a file default, None = no Role even though the file has one. "
                       "Follows the NPC into its other records. Saved as \"" + self.K_LOOK + "\".")
+            elif kind == "outfit":
+                if not hasattr(self, "of_var"):
+                    self.of_var = dict(outfit=tk.StringVar(), exp=tk.StringVar(), qual=tk.StringVar(), garm=tk.StringVar(),
+                                       br=tk.StringVar(), butt=tk.BooleanVar(), crotch=tk.BooleanVar())
+                    for k_ in ("outfit", "exp", "qual", "garm", "br"):
+                        self.of_var[k_].trace_add("write", lambda *a: self.on_change("LookOutfit"))
+                var = self.of_var; widget = cell
+                def cb_(v_, vals, tip):
+                    c_ = ttk.Combobox(cell, textvariable=v_, values=vals, state="readonly", height=8, width=8, style="Stone.TCombobox")
+                    c_.pack(side="left", fill="x", expand=True); Tip(c_, tip); return c_
+                if key == "LookOutfit":
+                    self.of_outfit = cb_(var["outfit"], ["-"] + [n for _, n in OUTFITS],
+                                         lambda e: self.of_tip("What this NPC wears: Armour, Leather armour, Clothing or None (nude)."))
+                elif key == "LookExposure":
+                    self.of_exp = cb_(var["exp"], ["-"],
+                                      lambda e: self.of_tip("How much the outfit covers: Full (Full plate for armour) / Partial "
+                                                            "(Revealing for clothes) / Bikini."))
+                elif key == "LookQuality":
+                    self.of_qual = cb_(var["qual"], ["-"] + list(QUALITIES),
+                                       lambda e: self.of_tip("Fine / Common / Ragged (wealth reads: nobles, merchants, beggars)."))
+                elif key == "LookGarment":
+                    self.of_garm = cb_(var["garm"], ["-"] + list(GARMENTS),
+                                       lambda e: self.of_tip("Clothing only: what the garment is, so lines can name it (dress, robe, ...)."))
+                elif key == "LookBareBreasts":
+                    self.of_br = cb_(var["br"], ["-", "One", "Both"],
+                                     lambda e: self.of_tip("Breasts that are actually bare in this outfit (topless = Both)."))
+                else:
+                    for k_, t_ in (("butt", "Butt"), ("crotch", "Crotch")):
+                        c_ = OCheck(cell, t_, var[k_], command=lambda: self.on_change("LookOutfit")); c_.pack(side="left", padx=(0, 4))
+                        Tip(c_, lambda e, t_=t_: self.of_tip(f"The {t_.lower()} is actually bare in this outfit."))
             elif kind == "lowerfrom":
                 var = {m: tk.BooleanVar() for m, _ in LOWER_MOODS}; widget = cell
                 for m, _ in LOWER_MOODS:
@@ -2916,7 +3000,7 @@ class Editor:
             if key == "Height":
                 sb_ = btn(cell, "Copy", lambda: self.copy_size_menu(sb_)); sb_.pack(side="right", padx=(3, 0))
                 Tip(sb_, lambda e: self.twins_tip())
-            if kind != "lowerfrom": var.trace_add("write", lambda *a, k=key: self.on_change(k))
+            if kind not in ("lowerfrom", "outfit"): var.trace_add("write", lambda *a, k=key: self.on_change(k))
             self.w[key] = dict(var=var, use=use, kind=kind, widget=widget, optional=optional, cell=cell,
                                label=None if optional else lab_)
             Tip(widget, lambda e, k=key: "\n".join(getattr(self, "_field_msgs", {}).get(k, [])))
@@ -3413,6 +3497,8 @@ class Editor:
                 elif w["kind"] == "taggroup":
                     g = key.split(":", 1)[1]; t = group_tag(r, g); w["var"].set(tag_show(g, t) if t else TAG_NONE)
                 elif w["kind"] == "look": self.load_look(r, w)
+                elif w["kind"] == "outfit":
+                    if key == "LookOutfit": self.load_outfit(r, w)
                 elif w["kind"] == "lowerfrom":
                     lf = r.get("CenLowerFrom") if isinstance(r.get("CenLowerFrom"), dict) else {}
                     for m, short in LOWER_MOODS: w["var"][m].set(bool(lf.get(m, lf.get(short))))
@@ -3428,6 +3514,9 @@ class Editor:
 
     @property
     def K_LOOK(self): return "LookCen" if self.cen_portrait.get() else "Look"
+
+    @property
+    def K_OUTFIT(self): return "OutfitCen" if self.cen_portrait.get() else "Outfit"
 
     def view_rows(self):
         """Lower borrow is a Censored-view setting: its row shows only there."""
@@ -3474,6 +3563,67 @@ class Editor:
             else: nl.discard(k)
             if not nl: f.side_nulls.pop(ident, None)
 
+    @staticmethod
+    def outfit_text(o):
+        o = o or {}; on = o.get("Type"); bits = [dict(OUTFITS).get(on, on or "-")]
+        if o.get("Exposure") in EXPOSURES and on in EXPOSURE_NAMES: bits.append(EXPOSURE_NAMES[on][EXPOSURES.index(o["Exposure"])])
+        bits += [o[k] for k in ("Quality", "Garment") if o.get(k)]
+        if o.get("Exposed"): bits.append("bare " + ", ".join(e.replace("Breasts:", "breasts ").lower() for e in o["Exposed"]))
+        return ", ".join(bits)
+
+    def of_tip(self, t):
+        return (("Censored version: " if self.cen_portrait.get() else "") + t + " Follows the NPC into its other records. "
+                "Saved as \"" + self.K_OUTFIT + "\" (Type, Exposure, Quality, Garment, Exposed). Conversation Mode does not read these yet.")
+
+    @staticmethod
+    def outfit_of(v):
+        """Outfit keys of a Look object -> dict with only the keys that are set (canonical words)."""
+        v = v if isinstance(v, dict) else {}
+        return {k: v[k] for k in OUTFIT_KEYS if v.get(k) not in (None, "", [])}
+
+    def outfit_vals(self, w, r=None):
+        """Form -> {key: value or None}. Exposure/Quality/Garment only where they fit the outfit; switching the outfit keeps
+        the Exposure step (its name changes with the outfit)."""
+        V = w["var"]; on = {n: c for c, n in OUTFITS}.get(V["outfit"].get())
+        names = EXPOSURE_NAMES.get(on, ())
+        cur = self.outfit_of(r.get(self.K_OUTFIT)) if r is not None else {}
+        ex = (EXPOSURES[names.index(V["exp"].get())] if V["exp"].get() in names else
+              cur.get("Exposure") if V["exp"].get() != "-" and cur.get("Exposure") in EXPOSURES and names else None)
+        q = V["qual"].get() if V["qual"].get() in QUALITIES and on not in (None, "None") else None
+        g = V["garm"].get() if V["garm"].get() in GARMENTS and on == "Clothing" else None
+        bare = []
+        if V["br"].get() == "One": bare.append("Breasts:One")
+        elif V["br"].get() == "Both": bare.append("Breasts:Both")
+        if V["butt"].get(): bare.append("Butt")
+        if V["crotch"].get(): bare.append("Crotch")
+        if on == "None": ex = q = g = None
+        return dict(Type=on, Exposure=ex if on else None, Quality=q, Garment=g, Exposed=bare or None)
+
+    def set_look_vals(self, x, k, vals):
+        """Set / remove these keys in record x's object k (Outfit / OutfitCen; other keys in it are kept)."""
+        look = dict(x.get(k)) if isinstance(x.get(k), dict) else {}
+        for kk, vv in vals.items():
+            if vv in (None, "", []): look.pop(kk, None)
+            else: look[kk] = list(vv) if isinstance(vv, list) else vv
+        if look: N.set_field(x, k, look)
+        else: x.pop(k, None)
+
+    def load_outfit(self, r, w):
+        V = w["var"]; o = self.outfit_of(r.get(self.K_OUTFIT)); on = o.get("Type")
+        name = dict(OUTFITS).get(on, "-")
+        names = EXPOSURE_NAMES.get(on, ())
+        was = self._loading; self._loading = True
+        try:
+            V["outfit"].set(name)
+            self.of_exp.config(values=["-"] + list(names), state="readonly" if names else "disabled")
+            ex = o.get("Exposure"); V["exp"].set(names[EXPOSURES.index(ex)] if ex in EXPOSURES and names else "-")
+            self.of_qual.config(state="readonly" if on and on != "None" else "disabled"); V["qual"].set(o.get("Quality") or "-")
+            self.of_garm.config(state="readonly" if on == "Clothing" else "disabled"); V["garm"].set(o.get("Garment") or "-")
+            bare = o.get("Exposed") or []
+            V["br"].set("One" if "Breasts:One" in bare else "Both" if "Breasts:Both" in bare else "-")
+            V["butt"].set("Butt" in bare); V["crotch"].set("Crotch" in bare)
+        finally: self._loading = was
+
     def look_for_file(self):
         r = self.cur(); f = self.rec_file()
         if r is None or f is None: return self.say("Pick a record of one of your files first.")
@@ -3514,7 +3664,11 @@ class Editor:
         pm = getattr(self, "pm", None)
         if pm is None:
             f = self.files[self.fi]
-            self.snap(("field", self.fi, self.ri, key), fi=self.live_files(r))
+            fis = self.live_files(r)
+            wk = (self.w.get(key) or {}).get("kind")
+            if wk in ("look", "outfit", "lowerfrom"):        # these follow the NPC: its twins' files go in the same undo step
+                fis = sorted(set(fis if isinstance(fis, list) else [fis]) | {i for i, _ in self.npc_twins(r)})
+            self.snap(("field", self.fi, self.ri, key), fi=fis)
         if key == "__extra__":
             txt = self.extra.get("1.0", "end").strip()
             try:
@@ -3538,10 +3692,16 @@ class Editor:
                 if pm is None:
                     tw = [(i, x) for i, x in self.npc_twins(r) if x.get(k) != r.get(k)]
                     if tw:
-                        others = sorted({i for i, _ in tw} - {self.fi})
-                        if others: self.snap(fi=others)
                         for i, x in tw: self.set_look(x, self.files[i], k, role, none); self.files[i].dirty = True
                         self.say(f"Role: {role or 'none'} also set on {len(tw)} other record(s) of this NPC (not saved yet).")
+            elif w["kind"] == "outfit":
+                w = self.w["LookOutfit"]; k = self.K_OUTFIT; vals = self.outfit_vals(w, r)
+                self.set_look_vals(r, k, vals); self.load_outfit(r, w)
+                if pm is None:
+                    tw = [(i, x) for i, x in self.npc_twins(r) if x.get(k) != r.get(k)]
+                    if tw:
+                        for i, x in tw: self.set_look_vals(x, k, vals); self.files[i].dirty = True
+                        self.say(f"Outfit also set on {len(tw)} other record(s) of this NPC (not saved yet).")
             elif w["kind"] == "lowerfrom":
                 vals = {m: bool(w["var"][m].get()) for m, _ in LOWER_MOODS}
                 if any(vals.values()): N.set_field(r, key, vals)
@@ -3549,8 +3709,6 @@ class Editor:
                 if pm is None:
                     tw = [(i, x) for i, x in self.npc_twins(r) if x.get(key) != r.get(key)]
                     if tw:
-                        others = sorted({i for i, _ in tw} - {self.fi})
-                        if others: self.snap(fi=others)
                         for i, x in tw:
                             if key in r: N.set_field(x, key, dict(r[key]))
                             else: x.pop(key, None)
@@ -6445,7 +6603,7 @@ class Editor:
 
     # ---------- Sync across replacements (in-window panel)
     SYNC_FIRST = ["NpcTag:Age", "NpcTag:Creature race", "NpcTag:Khajiit form", "MouthOverlay", "PortraitFocus", "PortraitTags",
-                  "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide", "BodyMask", "BodyMaskCen"]
+                  "MouthOverlayCen", "PortraitFocusCen", "PortraitTagsCen", "CensoredHide", "BodyMask", "BodyMaskCen", "Outfit", "OutfitCen"]
     SYNC_NEVER = {"TextureArchive", "TextureRecord", "ReplaceTextureArchive", "ReplaceTextureRecord", "FlatPortrait", "NpcTags"}
 
     def sync_fields(self):

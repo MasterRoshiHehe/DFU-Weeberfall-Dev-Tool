@@ -39,7 +39,14 @@ CLOTH_TAGS = ["nipples", "underwear", "panties", "bikini", "nude", "open_clothes
               "see-through", "sideboob", "underboob", "no_panties", "bottomless", "topless", "breasts_out", "lingerie",
               "revealing_clothes", "covering_privates", "areola_slip", "covering_breasts", "pasties", "nipple_slip",
               "covering_crotch", "panty_peek", "pussy_peek", "naked_cloak", "ass", "thong"]
-SCORE_TAGS = list(dict.fromkeys(SIZE_TAGS + CLOTH_TAGS))
+# Outfit look tags (editor record panel "Outfit"), guessed from the sprite + Up portraits of one NPC version
+ARMOUR_TAGS = ["armor", "plate_armor", "breastplate", "bikini_armor", "armored_dress", "pauldrons", "shoulder_armor", "gauntlets",
+               "japanese_armor"]
+OUTFIT_TAGS = ARMOUR_TAGS + ["leather", "dress", "robe", "tunic", "skirt", "shirt", "pants", "loincloth", "bikini", "harem_outfit",
+                             "revealing_clothes", "cleavage", "midriff", "underboob", "sideboob", "pelvic_curtain", "torn_clothes",
+                             "one_breast_out", "breasts_out", "topless", "bottomless", "nude", "completely_nude"]
+SCORE_TAGS = list(dict.fromkeys(SIZE_TAGS + CLOTH_TAGS + OUTFIT_TAGS))
+OUTFIT_T = 0.35
 BARE = "Not clothed"
 
 
@@ -200,6 +207,35 @@ def sizes_from(scores_list):
 
 def _g(v, *ks):
     return max(v.get(k, 0.0) for k in ks)
+
+
+def outfit_from(scores_list):
+    """Best tagger scores over the sprite + Up portraits of one NPC version -> Outfit look tags (only the keys it can tell):
+    {"Type": Armour|Leather|Clothing|None, "Exposure": Full|Partial|Bikini, "Quality": "Ragged", "Garment": ..., "Exposed": [...]}.
+    Rough: armour/nude/bikini are the reliable reads; Fine/Common quality can't be told."""
+    if not scores_list: return {}
+    v = {t: max(s.get(t, 0.0) for s in scores_list) for t in OUTFIT_TAGS}
+    T = OUTFIT_T; g = lambda *ts: max(v.get(t, 0.0) for t in ts)
+    out = {}
+    if g("completely_nude") > 0.5 or g("nude") > 0.6: out["Type"] = "None"
+    elif g(*ARMOUR_TAGS) > T: out["Type"] = "Leather" if g("leather") > T and g("plate_armor", "breastplate", "armor") < 0.5 else "Armour"
+    else: out["Type"] = "Clothing"
+    if out["Type"] != "None":
+        if g("bikini_armor", "bikini", "harem_outfit") > T: out["Exposure"] = "Bikini"
+        elif g("revealing_clothes", "underboob", "sideboob", "pelvic_curtain", "midriff") > T or g("cleavage") > 0.6: out["Exposure"] = "Partial"
+        else: out["Exposure"] = "Full"
+        if g("torn_clothes") > T: out["Quality"] = "Ragged"
+    if out["Type"] == "Clothing":
+        best = max((("Dress", g("dress")), ("Robe", g("robe")), ("Tunic", g("tunic")), ("Skirt", g("skirt")),
+                    ("Shirt+Trousers", min(g("shirt"), g("pants"))), ("Wrap", g("loincloth"))), key=lambda t: t[1])
+        if best[1] > T: out["Garment"] = best[0]
+    bare = []
+    if out["Type"] != "None":
+        if g("one_breast_out") > T: bare.append("Breasts:One")
+        elif g("breasts_out", "topless") > T: bare.append("Breasts:Both")
+        if g("bottomless") > T: bare.append("Crotch")
+    if bare: out["Exposed"] = bare
+    return out
 
 
 def cloth_from(v):
